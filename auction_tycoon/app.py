@@ -345,7 +345,9 @@ class AuctionApp(ZApplication):
         if self.ctx.ocr is None:
             return self.round_fail('一条龙 OCR 尚未初始化')
 
-        if getattr(self, 'final_anchors', None) is not None and self.settlement_last is None:
+        if (getattr(self, 'final_anchors', None) is not None
+                and self.final_anchors.confirm is not None
+                and self.settlement_last is None):
             def read_fast_line(crop, threshold: float) -> str:
                 return self.ctx.ocr.run_ocr_single_line(crop, threshold=threshold)
 
@@ -459,8 +461,8 @@ class AuctionApp(ZApplication):
         if self.maybe_open_clues(view, previous, captured_at):
             return self.round_wait(wait_round_time=0.24)
         if view.phase == 'final':
-            if (view.add is not None and view.subtract is not None and view.leader_is_self is not None
-                    and self.board_value is not None):
+            if (view.add is not None and view.subtract is not None and view.confirm is not None
+                    and view.leader_is_self is not None and self.board_value is not None):
                 self.final_anchors = FinalRoiAnchors(
                     view.round_no or self.last_round_no,
                     view.spend, view.balance, view.starting,

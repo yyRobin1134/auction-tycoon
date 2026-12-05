@@ -452,7 +452,7 @@ def read_final_fast_view(image, anchors: FinalRoiAnchors, read_line, *, digit_oc
     leader = player_badge(image, 1755, 290)
     if leader not in ('red', 'rival'):
         return None
-    if anchors.add is None or anchors.subtract is None:
+    if anchors.add is None or anchors.subtract is None or anchors.confirm is None:
         return None
 
     def _read_roi(crop, threshold: float, kind: str) -> str:
@@ -462,30 +462,34 @@ def read_final_fast_view(image, anchors: FinalRoiAnchors, read_line, *, digit_oc
                 return pred
         return read_line(crop, threshold)
 
-    highest = amount(clean(_read_roi(image[268:316, 1540:1715], 0.78, 'money')))
+    highest = amount(clean(_read_roi(image[268:316, 1540:1715], 0.78, 'money')).rsplit(':', 1)[-1])
     sec_text = clean(_read_roi(image[38:88, 926:988], 0.78, 'timer')).rstrip(')秒')
     seconds = amount(sec_text)
     if seconds is not None and seconds > 60:
         seconds = None
-    draft = amount(clean(_read_roi(image[672:730, 1455:1645], 0.75, 'money')))
-    rem_raw = clean(_read_roi(image[885:948, 1525:1605], 0.75, 'remaining'))
-    rem_match = re.search(r'([0-5])', rem_raw)
-    remaining = int(rem_match[1]) if rem_match else None
+    draft_raw = clean(_read_roi(image[672:730, 1464:1665], 0.75, 'money')).rsplit(':', 1)[-1]
+    draft = amount(draft_raw)
+    rem_raw = clean(_read_roi(image[885:948, 1545:1620], 0.75, 'remaining'))
+    rem_token = rem_raw.rsplit(':', 1)[-1].rstrip('次')
+    rem_match = re.fullmatch(r'[0-5]', rem_token)
+    remaining = int(rem_match[0]) if rem_match else None
     if highest is None or seconds is None or draft is None or remaining is None:
         return None
 
-    own_offer: int | None = None
+    own_offer: int | None = highest if (leader == 'red' and highest > 0) else None
     if leader == 'rival':
         for y in (290, 397, 504, 611):
             if player_badge(image, 1755, y) == 'red':
-                own_offer = amount(clean(_read_roi(image[y - 26:y + 26, 1535:1715], 0.76, 'money')))
+                own_offer = amount(clean(_read_roi(image[y - 26:y + 26, 1535:1715], 0.76, 'money')).rsplit(':', 1)[-1])
                 break
 
     add_pt = anchors.add if button_is_lit(image, *anchors.add) else None
-    add_large_pt = (anchors.add_large if (add_pt and anchors.add_large and button_is_lit(image, *anchors.add_large))
+    if add_pt is None:
+        return None
+    add_large_pt = (anchors.add_large if (anchors.add_large and button_is_lit(image, *anchors.add_large))
                     else None)
     sub_pt = anchors.subtract if button_is_lit(image, *anchors.subtract) else None
-    conf_pt = anchors.confirm if (add_pt and anchors.confirm and button_is_lit(image, *anchors.confirm)) else None
+    conf_pt = anchors.confirm if button_is_lit(image, *anchors.confirm) else None
     return View(
         'final',
         anchors.evidence,

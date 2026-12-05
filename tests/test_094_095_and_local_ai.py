@@ -249,6 +249,125 @@ class Test094095AndLocalAi(unittest.TestCase):
             self.assertAlmostEqual(res[2], 0.035, places=3)
             self.assertEqual(full_ocr_calls, 0)
 
+    def test_s1_final_anchors_requires_confirm_and_fast_loop_guard(self) -> None:
+        from unittest.mock import patch
+
+        img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        img[154:188, 86:120] = (235, 35, 35)
+        img[273:307, 1738:1772] = (235, 35, 35)
+        for bx, by in ((1481, 783), (1270, 783), (1646, 996)):
+            img[by - 12:by + 12, bx - 40:bx + 40] = (240, 240, 240)
+
+        ev = Evidence(board_low=4_000_000, board_prediction=4_800_000, board_bid_value=4_600_000, board_cells=80)
+        view_leading_no_confirm = read_final_fast_view(
+            img,
+            FinalRoiAnchors(4, 0, 20_000_000, 600_000, (1481, 783), None, (1270, 783), (1646, 996), ev),
+            lambda c, th: '5,600,000' if c.shape[1] > 100 else ('11' if c.shape[1] <= 70 else '4'),
+        )
+        self.assertIsNotNone(view_leading_no_confirm)
+        from dataclasses import replace as dc_replace
+        v_no_conf = dc_replace(view_leading_no_confirm, confirm=None)
+        v_with_conf = dc_replace(view_leading_no_confirm, confirm=(1646, 996))
+
+        # S1-a: 确认按钮为 None 时不能允许进入极速 fast view。
+        self.assertIsNone(read_final_fast_view(
+            img, FinalRoiAnchors(4, 0, 20_000_000, 600_000, (1481, 783), None, (1270, 783), None, ev),
+            lambda c, th: '5',
+        ))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            full_ocr_calls = 0
+
+            class DummyWin:
+                is_win_active = True
+
+            class DummyCtrl:
+                is_game_window_ready = True
+                game_win = DummyWin()
+
+            class DummyOcr:
+                @staticmethod
+                def run_ocr(*args, **kwargs):
+                    nonlocal full_ocr_calls
+                    full_ocr_calls += 1
+                    return {}
+
+                @staticmethod
+                def run_ocr_single_line(crop, threshold=0.8):
+                    return '5'
+
+            class DummyCtx:
+                controller = DummyCtrl()
+                ocr = DummyOcr()
+
+                @staticmethod
+                def get_plugin_data_dir(app_id: str) -> Path:
+                    return data_dir
+
+            app = AuctionApp(DummyCtx(), AuctionConfig(0, 'auction_tycoon'))
+            app.handle_init()
+            app.screenshot = lambda: img
+            app.board_value = summarize_distribution(
+                simulate_board_scenarios(self.board_0857, self.facts_0857, self.catalog)
+            )
+
+            seq = iter((v_no_conf, v_with_conf))
+            with patch('auction_tycoon.app.read_view', side_effect=lambda *a, **kw: next(seq)), \
+                 patch('auction_tycoon.app.read_board', return_value=()):
+                # 首次进入终拍恰逢已领先 (confirm=None)：不得冻结 final_anchors。
+                app.read_auction()
+                self.assertIsNone(app.final_anchors)
+                # 强制塞入缺失 confirm 的锚点也不会误走极速路径，依然安全走全屏 OCR。
+                app.final_anchors = FinalRoiAnchors(
+                    4, 0, 20_000_000, 600_000, (1481, 783), None, (1270, 783), None, ev
+                )
+                prev_calls = full_ocr_calls
+                app.read_auction()
+                self.assertEqual(full_ocr_calls, prev_calls + 1)
+                self.assertIsNotNone(app.final_anchors)
+                self.assertEqual(app.final_anchors.confirm, (1646, 996))
+
+    def test_s2_s3_colon_parsing_own_offer_and_add_unlit_fallback(self) -> None:
+        img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        img[154:188, 86:120] = (235, 35, 35)
+        img[273:307, 1738:1772] = (235, 35, 35)
+        for bx, by in ((1481, 783), (1270, 783), (1646, 996)):
+            img[by - 12:by + 12, bx - 40:bx + 40] = (240, 240, 240)
+        anchors = FinalRoiAnchors(
+            4, 0, 20_000_000, 600_000,
+            (1481, 783), None, (1270, 783), (1646, 996), Evidence(),
+        )
+
+        # S2+S3: 带前导冒号与汉字残影如 ': 600,000' 和 '1:5' / '：4' 能正确解析；己方领先高价同步填充 own_offer。
+        def colon_noise_ocr(crop: np.ndarray, threshold: float) -> str:
+            h, w = crop.shape[:2]
+            if w <= 65:  # timer (62px)
+                return '29'
+            if w <= 90:  # remaining (75px)
+                return '1:5'
+            if h >= 55:  # draft
+                return ': 600,000'
+            return '5,600,000'
+
+        v = read_final_fast_view(img, anchors, colon_noise_ocr)
+        self.assertIsNotNone(v)
+        self.assertEqual(v.draft, 600_000)
+        self.assertEqual(v.remaining, 5)
+        self.assertEqual(v.highest, 5_600_000)
+        self.assertEqual(v.own_offer, 5_600_000)
+
+        # S2: 无法确认为单数字余次的残串必须返回 None 触发全屏 OCR。
+        self.assertIsNone(read_final_fast_view(
+            img, anchors,
+            lambda c, th: '次数' if 65 < c.shape[1] <= 90 else colon_noise_ocr(c, th),
+        ))
+
+        # S3: 当 +500,000 按钮因弹窗遮罩变暗时必须返回 None，不得滞留在极速模式。
+        dim_add = img.copy()
+        dim_add[771:795, 1441:1521] = (45, 45, 45)
+        self.assertIsNone(read_final_fast_view(dim_add, anchors, colon_noise_ocr))
+
     def test_r1_r2_r3_r5_local_ai_features_and_bundle(self) -> None:
         dist = simulate_board_scenarios(self.board_0857, self.facts_0857, self.catalog)
         bv = summarize_distribution(dist)
