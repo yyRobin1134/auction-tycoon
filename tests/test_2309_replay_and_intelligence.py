@@ -26,14 +26,24 @@ if 'one_dragon' not in sys.modules:
     od_res.OperationRoundResult = type('OperationRoundResult', (), {})
     od_app = types.ModuleType('one_dragon.base.operation.application')
     od_app_cfg = types.ModuleType('one_dragon.base.operation.application.application_config')
-    od_app_cfg.ApplicationConfig = type('ApplicationConfig', (), {})
+    od_app_cfg.ApplicationConfig = type('ApplicationConfig', (), {
+        '__init__': lambda self, *a, **kw: None,
+        'get': lambda self, name, default=None: default,
+    })
     od_utils = types.ModuleType('one_dragon.utils')
     od_log = types.ModuleType('one_dragon.utils.log_utils')
     od_log.log = logging.getLogger('test_auction_tycoon_2309')
     zzz_od = types.ModuleType('zzz_od')
     zzz_app = types.ModuleType('zzz_od.application')
     zzz_zapp = types.ModuleType('zzz_od.application.zzz_application')
-    zzz_zapp.ZApplication = type('ZApplication', (), {})
+    zzz_zapp.ZApplication = type('ZApplication', (), {
+        '__init__': lambda self, ctx=None, *a, **kw: setattr(self, 'ctx', ctx),
+        'handle_init': lambda self: None,
+        'round_wait': lambda self, msg='', wait=0.2, wait_round_time=None: ('wait', msg, wait_round_time or wait),
+        'round_fail': lambda self, msg='': ('fail', msg),
+        'round_success': lambda self, msg='': ('success', msg),
+        'screenshot': lambda self: None,
+    })
     for mod_name, mod in (
         ('one_dragon', od), ('one_dragon.base', od_base), ('one_dragon.base.geometry', od_geom),
         ('one_dragon.base.geometry.point', od_point), ('one_dragon.base.operation', od_op),
@@ -49,6 +59,7 @@ if 'one_dragon' not in sys.modules:
 from auction_tycoon.app import AuctionApp
 from auction_tycoon.board import BoardItem
 from auction_tycoon.clue_policy import select_clue_plan
+from auction_tycoon.config import AuctionConfig
 from auction_tycoon.facts import Fact
 from auction_tycoon.recorder import MatchRecorder, render_match_review
 from auction_tycoon.screen import View
@@ -342,6 +353,54 @@ class Test2309ReplayAndIntelligence(unittest.TestCase):
         cases = load_backtest_cases(ROOT / 'tests' / 'fixtures' / 'backtest_cases.json')
         comp = compare_strategies(cases, self.catalog)
         self.assertEqual(comp['ev_optimal'].unsafe_count, 0)
+
+    def test_handle_init_real_startup_and_read_auction(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+
+            class DummyWin:
+                is_win_active = False
+
+            class DummyCtrl:
+                is_game_window_ready = True
+                game_win = DummyWin()
+
+            class DummyOcr:
+                @staticmethod
+                def run_ocr(*args, **kwargs):
+                    return {}
+
+                @staticmethod
+                def run_ocr_single_line(*args, **kwargs):
+                    return ''
+
+            class DummyCtx:
+                controller = DummyCtrl()
+                ocr = DummyOcr()
+
+                @staticmethod
+                def get_plugin_data_dir(app_id: str) -> Path:
+                    return data_dir
+
+            cfg = AuctionConfig(0, 'auction_tycoon')
+            app = AuctionApp(DummyCtx(), cfg)
+            app.handle_init()
+
+            for attr in (
+                'revealed_observations', 'board', 'visible_board', 'stable_board',
+                'known_facts', 'catalog', 'recorder', 'scanned_clues',
+                'continued_phases', 'settlement_stable_sig', 'reconciled_live_count',
+            ):
+                self.assertTrue(hasattr(app, attr), f'handle_init 遗漏初始化字段: {attr}')
+
+            res_inactive = app.read_auction()
+            self.assertEqual(res_inactive, ('wait', '等待游戏窗口置前', 0.5))
+
+            DummyWin.is_win_active = True
+            blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            app.screenshot = lambda: blank
+            res_active = app.read_auction()
+            self.assertEqual(res_active, ('wait', '等待可识别的拍卖画面', 0.15))
 
 
 if __name__ == '__main__':

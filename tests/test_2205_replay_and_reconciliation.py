@@ -26,14 +26,24 @@ if 'one_dragon' not in sys.modules:
     od_res.OperationRoundResult = type('OperationRoundResult', (), {})
     od_app = types.ModuleType('one_dragon.base.operation.application')
     od_app_cfg = types.ModuleType('one_dragon.base.operation.application.application_config')
-    od_app_cfg.ApplicationConfig = type('ApplicationConfig', (), {})
+    od_app_cfg.ApplicationConfig = type('ApplicationConfig', (), {
+        '__init__': lambda self, *a, **kw: None,
+        'get': lambda self, name, default=None: default,
+    })
     od_utils = types.ModuleType('one_dragon.utils')
     od_log = types.ModuleType('one_dragon.utils.log_utils')
     od_log.log = logging.getLogger('test_auction_tycoon')
     zzz_od = types.ModuleType('zzz_od')
     zzz_app = types.ModuleType('zzz_od.application')
     zzz_zapp = types.ModuleType('zzz_od.application.zzz_application')
-    zzz_zapp.ZApplication = type('ZApplication', (), {})
+    zzz_zapp.ZApplication = type('ZApplication', (), {
+        '__init__': lambda self, ctx=None, *a, **kw: setattr(self, 'ctx', ctx),
+        'handle_init': lambda self: None,
+        'round_wait': lambda self, msg='', wait=0.2, wait_round_time=None: ('wait', msg, wait_round_time or wait),
+        'round_fail': lambda self, msg='': ('fail', msg),
+        'round_success': lambda self, msg='': ('success', msg),
+        'screenshot': lambda self: None,
+    })
     for mod_name, mod in (
         ('one_dragon', od), ('one_dragon.base', od_base), ('one_dragon.base.geometry', od_geom),
         ('one_dragon.base.geometry.point', od_point), ('one_dragon.base.operation', od_op),

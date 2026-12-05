@@ -149,19 +149,6 @@ class AuctionApp(ZApplication):
         self.final_round_no: int | None = None
         self.reconciled_live_count = self._count_reconciled_matches()
         self._last_runtime_sig: tuple | None = None
-
-    def _count_reconciled_matches(self) -> int:
-        data_dir = self._data_dir()
-        if data_dir is None:
-            return 0
-        ds = data_dir / 'settlements' / 'dataset.jsonl'
-        if not ds.is_file():
-            return 0
-        try:
-            return sum(1 for line in ds.read_text(encoding='utf-8').splitlines()
-                       if line.strip() and '"reconciled": true' in line)
-        except OSError:
-            return 0
         self.board: tuple[BoardItem, ...] = ()
         self.visible_board: tuple[BoardItem, ...] = ()
         self.stable_board: tuple[BoardItem, ...] = ()
@@ -186,6 +173,19 @@ class AuctionApp(ZApplication):
         self.settlement_last: tuple[SettlementSummary, list[Text], object] | None = None
         self.settlement_stable_sig: tuple | None = None
         log.info('%s：%s', APP_NAME, '自动购买和出价' if self.limits.auto_actions else '只分析')
+
+    def _count_reconciled_matches(self) -> int:
+        data_dir = self._data_dir()
+        if data_dir is None:
+            return 0
+        ds = data_dir / 'settlements' / 'dataset.jsonl'
+        if not ds.is_file():
+            return 0
+        try:
+            return sum(1 for line in ds.read_text(encoding='utf-8').splitlines()
+                       if line.strip() and '"reconciled": true' in line)
+        except OSError:
+            return 0
 
     def _data_dir(self):
         getter = getattr(self.ctx, 'get_plugin_data_dir', None)
