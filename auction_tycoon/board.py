@@ -27,6 +27,7 @@ class BoardItem:
     revealed: bool = False
     exact_price: int | None = None
     highest_quality: bool = False
+    highest_value: bool = False
 
 
 def new_solid_outline(before: tuple[BoardItem, ...], after: tuple[BoardItem, ...]) -> BoardItem | None:
@@ -47,6 +48,29 @@ def new_solid_outline(before: tuple[BoardItem, ...], after: tuple[BoardItem, ...
     if occupied.intersection(item.visible_cells):
         return None
     return item
+
+
+def revealed_target_item(before: tuple[BoardItem, ...], after: tuple[BoardItem, ...]) -> BoardItem | None:
+    """找出唯一新增轮廓，或在原轮廓基础上唯一补充了属性的藏品。"""
+    added = new_solid_outline(before, after)
+    if added is not None:
+        return added
+    old = {item.visible_cells: item for item in before if item.outline_confirmed}
+    current = {item.visible_cells: item for item in after if item.outline_confirmed}
+    if old.keys() != current.keys():
+        return None
+    changed: list[BoardItem] = []
+    for cells, prev in old.items():
+        cur = current[cells]
+        if prev == cur:
+            continue
+        if ((prev.grade is not None and cur.grade != prev.grade)
+                or (prev.category is not None and cur.category != prev.category)
+                or (prev.revealed and not cur.revealed)):
+            return None
+        if (prev.grade, prev.category, prev.revealed) != (cur.grade, cur.category, cur.revealed):
+            changed.append(cur)
+    return changed[0] if len(changed) == 1 else None
 
 
 # 按游戏图鉴的品类标签核对过的六种盘面图标。

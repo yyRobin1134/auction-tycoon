@@ -113,6 +113,7 @@ def clue_priority(text: str) -> int:
 def choose_clue(
     clues: tuple[Clue, ...], remaining: int, budget: int, tracked_slot: int | None = None,
     reserved: int = 0, *, priorities: Mapping[str, int] | None = None, price_limits: Mapping[str, int] | None = None,
+    sort_keys: Mapping[int, tuple[int, ...]] | None = None,
 ) -> Clue | None:
     choices = []
     for clue in clues:
@@ -120,13 +121,17 @@ def choose_clue(
         limit = price_limits.get(clue.text) if price_limits is not None else None
         if clue_rejection(clue, priority, limit, remaining, budget, tracked_slot, reserved):
             continue
-        choices.append((*clue_sort_key(clue, priority), clue))
-    return max(choices, default=(0, 0, 0, 0, None))[-1]
+        key = sort_keys[clue.slot] if sort_keys is not None and clue.slot in sort_keys else clue_sort_key(clue, priority)
+        choices.append((key, clue))
+    return max(choices, key=lambda pair: pair[0])[1] if choices else None
+
+
+def clue_reveal_count(text: str) -> int:
+    return next((n for n in range(8, 0, -1) if f'显示{n}件' in text), 1)
 
 
 def clue_sort_key(clue: Clue, priority: int) -> tuple[int, int, int, int]:
-    reveal_count = next((n for n in range(8, 0, -1) if f'显示{n}件' in clue.text), 1)
-    return priority, reveal_count, -clue.price, -clue.slot
+    return priority, clue_reveal_count(clue.text), -clue.price, -clue.slot
 
 
 def clue_rejection(clue: Clue, priority: int, price_limit: int | None, remaining: int, budget: int,

@@ -2,40 +2,29 @@ from collections import Counter
 from dataclasses import dataclass, replace
 from time import monotonic
 
+from typing import Literal
+
 from one_dragon.base.geometry.point import Point
 from one_dragon.base.operation.operation_node import operation_node
 from one_dragon.base.operation.operation_round_result import OperationRoundResult
 from one_dragon.utils.log_utils import log
 from zzz_od.application.zzz_application import ZApplication
 
-from .board import BoardItem, new_solid_outline, read_board
+from .board import BoardItem, read_board, revealed_target_item
+from .clue_policy import assess_clue, qualifies_for_final_bid_buffer, select_clue_plan
 from .config import AuctionConfig
 from .const import APP_ID, APP_NAME
-from .facts import (COMPLEMENT, METRIC_NAMES, Fact, assessed_clue, clue_scope, clue_title_key, is_all_grade_outlines,
-                    is_highest_complete_clue, is_highest_shape_clue, match_highest_item_cells, question_metric,
-                    read_facts)
+from .facts import (METRIC_NAMES, Fact, ParsedFact, clue_title_key, is_highest_complete_clue, is_highest_shape_clue,
+                    is_highest_value_reveal_clue, read_fact_details, read_facts, validate_fact)
+from .recorder import MatchRecorder
 from .revealed_matcher import recognize_revealed
 from .screen import Text, View, read_view, red_outline
-from .strategy import (BID_STEP, BOARD_CAPACITY, ENTRY_FEE, MAX_FINAL_BIDS, STARTING_BID, Evidence, Phase, choose_clue,
+from .settlement import SettlementSummary, parse_settlement_summary, reconcile_settlement, save_settlement_sample
+from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, STARTING_BID, Evidence, Phase, choose_clue,
                        clue_rejection, clue_sort_key, final_bid_window, next_bid)
-from .valuation import (BoardValue, catalog_rates, complete_scope_dimensions, estimate_board, highest_outline_candidates,
-                        highest_outline_information, known_scope_amount, load_catalog, possible_highest_grades)
-
-
-SINGLE_HIGHEST_CELLS_LIMIT = 5_000
-SINGLE_ATTRIBUTE_LIMIT = 10_000
-MULTIPLE_ATTRIBUTES_LIMIT = 15_000
-
-
-def qualifies_for_final_bid_buffer(board: BoardValue) -> bool:
-    """盘面覆盖充分且高品质价差可控时，可计入一小部分有依据的估值。"""
-    known_grade_cells = sum(cells for _, cells in board.grade_cells)
-    if (board.cells < 70 or known_grade_cells * 10 < board.cells * 9
-            or board.whole_total is not None or board.supported_prediction is None):
-        return False
-    single = board.premium_range[3] - board.premium_range[2] if board.premium_range else 0
-    joint = board.premium_joint_range[1] - board.premium_joint_range[0] if board.premium_joint_range else 0
-    return max(single, joint) < 2 * BID_STEP
+from .valuation import (RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution, estimate_board,
+                        highest_outline_candidates, load_catalog, possible_highest_grades,
+                        simulate_board_scenarios, summarize_distribution)
 
 
 @dataclass(frozen=True)
@@ -73,8 +62,17 @@ class HighestOutlineOffer:
     board_before: tuple[BoardItem, ...]
     sent_at: float
     slot: int
+    kind: Literal['highest_quality', 'highest_value'] = 'highest_quality'
     paid_at: float | None = None
     new_item: BoardItem | None = None
+
+
+def special_clue_kind(text: str) -> Literal['highest_quality', 'highest_value'] | None:
+    if is_highest_shape_clue(text) or is_highest_complete_clue(text):
+        return 'highest_quality'
+    if is_highest_value_reveal_clue(text):
+        return 'highest_value'
+    return None
 
 
 @dataclass(frozen=True)
@@ -142,6 +140,9 @@ class AuctionApp(ZApplication):
         self.checked_candidates: set[int] = set()
         self.candidate_average: int | None = None
         self.fact_history: dict[tuple[str, str, str], Counter[int]] = {}
+        self.fact_grouped: dict[tuple[str, str, str], set[int]] = {}
+        self.fact_raw_texts: dict[tuple[str, str, str], dict[int, set[str]]] = {}
+        self.clue_wait_started: tuple[str, int | None, float] | None = None
         self.board: tuple[BoardItem, ...] = ()
         self.visible_board: tuple[BoardItem, ...] = ()
         self.stable_board: tuple[BoardItem, ...] = ()
@@ -149,6 +150,9 @@ class AuctionApp(ZApplication):
         self.revealed_observations: dict[tuple, tuple[int, str, str]] = {}
         self.known_facts: tuple[Fact, ...] = ()
         self.board_value: BoardValue | None = None
+        self.scenario_dist: ScenarioDistribution | None = None
+        self.rival_highest: int | None = None
+        self.reweighted_rival_highest: int | None = None
         self.catalog = load_catalog()
         self.last_valuation_report: tuple | None = None
         self.last_bid_breakdown: tuple | None = None
@@ -158,7 +162,38 @@ class AuctionApp(ZApplication):
         self.clue_scan: tuple[float, int] | None = None
         self.scanned_clues: set[tuple[str, int]] = set()
         self.continued_phases: set[tuple[str, int]] = set()
+        self.recorder = MatchRecorder(self.limits)
+        self.settlement_started: float | None = None
+        self.settlement_last: tuple[SettlementSummary, list[Text], object] | None = None
+        self.settlement_stable_sig: tuple | None = None
         log.info('%s：%s', APP_NAME, '自动购买和出价' if self.limits.auto_actions else '只分析')
+
+    def _data_dir(self):
+        getter = getattr(self.ctx, 'get_plugin_data_dir', None)
+        return getter(APP_ID) if callable(getter) else None
+
+    def _finalize_settlement(self, words: list[Text], screenshot, fast_summary: SettlementSummary) -> None:
+        final_summary = parse_settlement_summary(words, screenshot, match_items=True) if fast_summary.ready else fast_summary
+        if final_summary.ready:
+            final_summary = reconcile_settlement(final_summary, self.catalog, self.known_facts)
+        self.recorder.record_settlement(final_summary)
+        data_dir = self._data_dir()
+        if data_dir is not None:
+            match_path = self.recorder.flush(data_dir)
+            if final_summary.ready and screenshot is not None:
+                save_settlement_sample(
+                    data_dir,
+                    self.recorder.stamp,
+                    screenshot,
+                    final_summary,
+                    {'rival_max_bid': self.recorder.rival_max_bid(),
+                     'match_file': str(match_path) if match_path else None},
+                )
+            log.info('结算采集：结果 %s，实值 %s，格数 %d，Z 级 %d 件，对账 %s（差额 %+d），数据已写入 %s',
+                     final_summary.outcome or '未知',
+                     f'{final_summary.blind_box_value:,}' if final_summary.blind_box_value is not None else '未读到',
+                     final_summary.total_cells, dict(final_summary.grade_counts).get('Z', 0),
+                     '一致' if final_summary.reconciled else '未一致', final_summary.residual, data_dir)
 
     @operation_node(name='读取拍卖盘面', is_start_node=True, mute=True, screenshot_before_round=False)
     def read_auction(self) -> OperationRoundResult:
@@ -196,13 +231,29 @@ class AuctionApp(ZApplication):
         view = read_view(words, screenshot, read_highest, read_timer, read_spend)
         previous, self.previous = self.previous, view
         if view.phase == 'settlement':
+            self.last_seen = monotonic()
+            if self.settlement_started is None:
+                self.settlement_started = self.last_seen
+            summary = parse_settlement_summary(words, screenshot, match_items=False)
+            self.settlement_last = (summary, words, screenshot)
+            sig = (summary.outcome, summary.blind_box_value, summary.winner_spend,
+                   summary.total_cells, summary.grade_counts)
+            stable = summary.ready and sig == self.settlement_stable_sig
+            self.settlement_stable_sig = sig if summary.ready else None
+            if stable or monotonic() - self.settlement_started > 18.0:
+                self._finalize_settlement(words, screenshot, summary)
+                return self.round_success('拍卖结束，请查看结算')
+            return self.round_wait('等待结算画面完全揭晓', wait=0.4)
+        if self.settlement_last is not None:
+            prev_summary, prev_words, prev_img = self.settlement_last
+            self._finalize_settlement(prev_words, prev_img, prev_summary)
             return self.round_success('拍卖结束，请查看结算')
         if view.bid_rejected:
             self.handle_bid_rejection(view, previous, captured_at)
             return self.round_wait(wait_round_time=0.24)
         if view.clue_panel:
             self.last_seen = monotonic()
-            self.collect_evidence(view.evidence, read_facts(words, clue_panel=True), ())
+            self.collect_evidence(view.evidence, read_fact_details(words, clue_panel=True), ())
             if self.clue_scan is not None and view.detail_close:
                 started, frames = self.clue_scan
                 if frames >= 1 and self.click(view.detail_close, captured_at):
@@ -233,8 +284,10 @@ class AuctionApp(ZApplication):
         visible = read_board(screenshot)
         self.stable_board = visible if visible == self.visible_board else ()
         self.visible_board = visible
+        if view.phase == 'final' and view.highest and view.leader_is_self is False:
+            self.rival_highest = max(self.rival_highest or 0, view.highest)
         board = self.price_revealed_items(screenshot, self.bind_highest_outline(view, visible, captured_at))
-        view = replace(view, evidence=self.collect_evidence(view.evidence, read_facts(words), board,
+        view = replace(view, evidence=self.collect_evidence(view.evidence, read_fact_details(words), board,
                                                             final=view.phase == 'final'))
         self.previous = view
         self.report_valuation(view)
@@ -273,13 +326,14 @@ class AuctionApp(ZApplication):
                 or not view.purchases or previous.purchases or previous.spend is None or view.spend is None):
             return
         bought = tuple(card for card in view.clue_cards if card.status == 'purchased')
-        if len(bought) != 1 or not is_highest_shape_clue(bought[0].text):
+        if len(bought) != 1 or (kind := special_clue_kind(bought[0].text)) is None:
             return
         paid = view.spend - previous.spend
-        if any(card.slot == bought[0].slot and is_highest_shape_clue(card.text) and card.price == paid
+        if any(card.slot == bought[0].slot and special_clue_kind(card.text) == kind and card.price == paid
                for card in previous.clue_cards):
             self.highest_outline_offer = HighestOutlineOffer('buy', view.round_no or self.last_round_no, paid,
-                                                             previous.spend, self.stable_board, now, bought[0].slot)
+                                                             previous.spend, self.stable_board, now, bought[0].slot,
+                                                             kind=kind)
 
     def bind_highest_outline(self, view: View, board: tuple[BoardItem, ...], now: float) -> tuple[BoardItem, ...]:
         offer = self.highest_outline_offer
@@ -291,7 +345,8 @@ class AuctionApp(ZApplication):
         same_final = view.phase == 'final' and round_no == offer.round_no
         auction_just_ended = offer.phase == 'clue' and (following_buy or same_final)
         receipts = tuple(card for card in view.clue_cards if card.status == 'purchased') if same_round else ()
-        matches_receipt = any(card.slot == offer.slot and is_highest_shape_clue(card.text) for card in receipts)
+        matches_receipt = any(card.slot == offer.slot and special_clue_kind(card.text) == offer.kind
+                              for card in receipts)
         paid = (view.spend == offer.spend_before + offer.price
                 and (matches_receipt if offer.phase == 'buy' else offer.price > 0))
         if (not (same_round or auction_just_ended) or now - offer.sent_at > 42
@@ -300,15 +355,24 @@ class AuctionApp(ZApplication):
                 or (view.spend is not None and view.spend not in (offer.spend_before, offer.spend_before + offer.price))):
             self.highest_outline_offer = None
             if offer.paid_at is not None:
-                log.info('最高品质线索：扣费已确认，新增轮廓未能唯一确认')
+                log.info('%s线索：扣费已确认，新增轮廓未能唯一确认',
+                         '最高价值' if offer.kind == 'highest_value' else '最高品质')
             return board
         if not paid:
             self.highest_outline_offer = replace(offer, new_item=None)
             return board
-        item = new_solid_outline(offer.board_before, board)
+        item = revealed_target_item(offer.board_before, board)
         if item is None or item != offer.new_item:
             self.highest_outline_offer = replace(offer, paid_at=offer.paid_at or now, new_item=item)
             return board
+        if offer.kind == 'highest_value':
+            linked = replace(item, highest_value=True)
+            labeled = tuple(linked if row == item else row for row in board)
+            self.highest_outline_offer = None
+            log.info('最高价值线索：扣费 %s，关联第 %d 行第 %d 列 %s',
+                     f'{offer.price:,}', item.row + 1, item.col + 1,
+                     f'{item.width}×{item.height} 共 {item.cells} 格' if item.cells else '轮廓')
+            return labeled
         linked = replace(item, highest_quality=True)
         labeled = tuple(linked if row == item else row for row in board)
         grades = possible_highest_grades(self.update_board(labeled), self.known_facts)
@@ -324,22 +388,70 @@ class AuctionApp(ZApplication):
         log.info('最高品质线索：扣费 %s，新增 %d 格轮廓暂无匹配候选，沿用普通估价', f'{offer.price:,}', item.cells)
         return board
 
-    def collect_evidence(self, evidence: Evidence, observations: set[Fact], board: tuple[BoardItem, ...],
-                         *, final: bool = False) -> Evidence:
-        for fact in observations:
+    def collect_evidence(self, evidence: Evidence, observations: set[Fact] | tuple[ParsedFact, ...],
+                         board: tuple[BoardItem, ...], *, final: bool = False) -> Evidence:
+        board_now = self.update_board(board) if board else self.board
+        for obs in observations:
+            if isinstance(obs, ParsedFact):
+                fact, grouped, raw_token = obs.fact, obs.grouped, obs.raw_token
+            else:
+                fact, grouped, raw_token = obs, False, ''
+            if reason := validate_fact(fact, self.catalog, board_now, self.known_facts):
+                self.report(('invalid_fact', fact), '跳过异常线索：%s %s %s（%s）',
+                            fact.group or fact.scope, METRIC_NAMES.get(fact.metric, fact.metric),
+                            f'{fact.value:,}', reason)
+                self.recorder.record_fact_anomaly('rejected', fact, raw_token or str(fact.value), reason)
+                continue
             group = (fact.scope, fact.group, fact.metric)
             # Several individual-value clues can coexist. Independent single items are not summed here.
             if fact.metric == 'known_item':
                 group = (fact.scope, str(fact.value), fact.metric)
             self.fact_history.setdefault(group, Counter())[fact.value] += 1
+            if grouped:
+                self.fact_grouped.setdefault(group, set()).add(fact.value)
+            if raw_token:
+                self.fact_raw_texts.setdefault(group, {}).setdefault(fact.value, set()).add(raw_token)
+            self.recorder.record_fact_raw(group, fact.value, raw_token, grouped)
+
         facts = []
-        for (scope, group, metric), samples in sorted(self.fact_history.items()):
+        for group_key, samples in sorted(self.fact_history.items()):
+            scope, group, metric = group_key
+            group_name = group if metric != 'known_item' else ''
+            grouped_vals = self.fact_grouped.get(group_key, set())
+            for low_val in sorted(list(samples)):
+                high_val = low_val * 1000
+                if (low_val not in grouped_vals and high_val in grouped_vals and high_val in samples
+                        and validate_fact(Fact(scope, group_name, metric, high_val), self.catalog, board_now, ()) is None):
+                    raw_pair = f'{low_val} vs {"/".join(sorted(self.fact_raw_texts.get(group_key, {}).get(high_val, set())))}'
+                    self.report(
+                        ('x1000_conflict', group_key, low_val),
+                        'OCR千位冲突仲裁：%s %s，优先千位分组读数 %s（原始 %s），抑制 %s',
+                        group_name or scope, METRIC_NAMES.get(metric, metric), f'{high_val:,}', raw_pair, f'{low_val:,}',
+                    )
+                    self.recorder.record_fact_anomaly(
+                        'x1000_conflict', Fact(scope, group_name, metric, high_val), raw_pair,
+                        f'采用千位分组读数 {high_val:,}',
+                    )
+                    samples[high_val] += samples.pop(low_val)
+            # 随盘面新增已知藏品时，剔除已与盘面矛盾的历史误读投票。
+            for val in list(samples):
+                if invalid_reason := validate_fact(Fact(scope, group_name, metric, val), self.catalog, board_now, ()):
+                    samples.pop(val, None)
+                    self.recorder.record_fact_anomaly('invalidated_by_board', Fact(scope, group_name, metric, val), str(val), invalid_reason)
             common = samples.most_common(2)
+            if not common:
+                continue
             value, count = common[0]
+            if len(common) > 1:
+                self.recorder.record_fact_anomaly(
+                    'oscillation', Fact(scope, group_name, metric, value),
+                    f'{value}({count}) vs {common[1][0]}({common[1][1]})',
+                    '同指标出现多值竞票',
+                )
             if count >= 2 and (len(common) == 1 or count >= common[1][1] + 2):
-                facts.append(Fact(scope, group if metric != 'known_item' else '', metric, value))
+                facts.append(Fact(scope, group_name, metric, value))
         known = tuple(facts)
-        board_now = self.update_board(board) if board else self.board
+        active_rival = getattr(self, 'rival_highest', None) if final else None
         if self.board_value is None or (board_now, known) != (self.board, self.known_facts):
             for fact in known:
                 if fact not in self.known_facts:
@@ -347,11 +459,15 @@ class AuctionApp(ZApplication):
                              'category': fact.group}.get(fact.scope, '盲盒')
                     if fact.metric == 'complete':
                         log.info('已读线索：%s %s', group, METRIC_NAMES[fact.metric])
+                    elif fact.metric == 'highest_grade':
+                        log.info('已读线索：本场最高品质 %s级', fact.group)
                     else:
-                        suffix = {'cells': '格', 'count': '件'}.get(fact.metric, '')
+                        suffix = {'cells': '格', 'count': '件', 'max_cells': '格'}.get(fact.metric, '')
                         log.info('已读线索：%s %s %s%s', group, METRIC_NAMES[fact.metric], f'{fact.value:,}', suffix)
             old_means = self.board_value.category_means if self.board_value is not None else ()
-            self.board_value = estimate_board(board_now, known, self.catalog)
+            self.scenario_dist = simulate_board_scenarios(board_now, known, self.catalog)
+            self.board_value = summarize_distribution(self.scenario_dist, rival_highest=active_rival)
+            self.reweighted_rival_highest = active_rival
             for line in self.board_value.category_means:
                 if line in old_means:
                     continue
@@ -362,6 +478,18 @@ class AuctionApp(ZApplication):
                     log.info('品类小计待确认：%s已全部揭示，已归类 %d 件，均价 %s', line.category, line.visible_count,
                              f'{line.average:,}')
             self.board, self.known_facts = board_now, known
+        elif (final and getattr(self, 'scenario_dist', None) is not None
+              and active_rival != getattr(self, 'reweighted_rival_highest', None)):
+            previous_val = self.board_value
+            updated_val = summarize_distribution(self.scenario_dist, rival_highest=active_rival)
+            self.board_value = updated_val
+            self.reweighted_rival_highest = active_rival
+            if (active_rival is not None and active_rival >= RIVAL_SIGNAL_MIN_BID
+                    and (updated_val.prediction != previous_val.prediction
+                         or updated_val.bid_value != previous_val.bid_value)):
+                log.info('对手出价信号：对手领先 %s，重加权后整盒预测 %s → %s，可计入报价 %s → %s',
+                         f'{active_rival:,}', f'{previous_val.prediction:,}', f'{updated_val.prediction:,}',
+                         f'{previous_val.bid_value:,}', f'{updated_val.bid_value:,}')
         if evidence.candidate_average is not None:
             self.candidate_average = evidence.candidate_average
         value = self.board_value
@@ -383,6 +511,8 @@ class AuctionApp(ZApplication):
                 old = prior[0]
                 if old.highest_quality and not item.highest_quality:
                     item = replace(item, highest_quality=True)
+                if old.highest_value and not item.highest_value:
+                    item = replace(item, highest_value=True)
                 same_grade = not item.grade or not old.grade or item.grade == old.grade
                 if same_grade:
                     price = item.exact_price
@@ -413,6 +543,17 @@ class AuctionApp(ZApplication):
                     item = replace(item, grade=match.grade, category=match.category, exact_price=match.price)
                     log.info('图标定价：第 %d 行第 %d 列，%s级%s，%s', item.row + 1, item.col + 1,
                              match.grade, match.category, f'{match.price:,}')
+                    if (data_dir := self._data_dir()) is not None:
+                        import cv2
+                        x = round(270 + item.col * 67.7)
+                        y = round(240 + item.row * 67.8)
+                        x2 = round(270 + (item.col + item.width) * 67.7) - 5
+                        y2 = round(240 + (item.row + item.height) * 67.8) - 5
+                        crop_dir = data_dir / 'crops' / f'board_{match.grade}_{match.category}_{item.width}x{item.height}_{match.price}'
+                        crop_dir.mkdir(parents=True, exist_ok=True)
+                        ok, buf = cv2.imencode('.png', cv2.cvtColor(screenshot[y:y2, x:x2], cv2.COLOR_RGB2BGR))
+                        if ok:
+                            (crop_dir / f'{self.recorder.stamp}_r{item.row}c{item.col}.png').write_bytes(buf.tobytes())
             updated.append(item)
         self.revealed_observations = checked
         return tuple(updated)
@@ -436,6 +577,7 @@ class AuctionApp(ZApplication):
         previous_premium = old[0].premium_range if old else None
         previous_joint = old[0].premium_joint_range if old else None
         self.last_valuation_report = state
+        self.recorder.record_valuation_snapshot(view.phase, view.round_no or self.last_round_no, board, self.known_facts)
         grades = '，'.join(f'{grade}级{cells}格' for grade, cells in board.grade_cells) or '品质未揭示'
         facts = len(self.known_facts)
         groups = '，'.join(f'{name}{count}件' for name, count in categories) or '暂无'
@@ -520,6 +662,8 @@ class AuctionApp(ZApplication):
             self.rejected_clue_price = 0
         if view.round_no is not None:
             self.last_round_no = view.round_no
+        if view.phase != self.last_phase or new_round:
+            self.clue_wait_started = None
         self.last_phase = view.phase
         self.final_started |= view.phase == 'final'
 
@@ -541,6 +685,8 @@ class AuctionApp(ZApplication):
         log.info('第%s回合 线索竞拍结算：%s，末次出价 %s，屏显新增投入 %s，计入该卡扣费 %s，释放预算 %s，线索预算剩 %s',
                  pending.round_no or '未识别', pending.title or '卡名未读到', f'{pending.offer:,}',
                  f'{view.spend - pending.spend_before:,}', f'{charged:,}', f'{released:,}', f'{remaining:,}')
+        self.recorder.record_clue_settlement('clue', pending.round_no, pending.title, pending.offer,
+                                             charged, released, self.board_value, self.known_facts)
 
     def report_purchase_fee(self, view: View, previous: View | None, now: float) -> None:
         pending = self.pending_purchase
@@ -548,12 +694,17 @@ class AuctionApp(ZApplication):
             return
         if pending.price == 0:
             log.info('线索购买扣费：%s，免费', pending.title)
+            self.recorder.record_clue_settlement('buy', view.round_no or self.last_round_no, pending.title,
+                                                 0, 0, 0, self.board_value, self.known_facts)
         elif (previous is not None and previous.phase == view.phase and previous.round_no == view.round_no
               and pending.spend_before is not None and view.spend is not None and previous.spend == view.spend
               and view.spend >= pending.spend_before + pending.price):
+            paid = view.spend - pending.spend_before
             log.info('线索购买扣费：%s，报价 %s，屏显投入 %s → %s（增加 %s）', pending.title,
                      f'{pending.price:,}', f'{pending.spend_before:,}', f'{view.spend:,}',
-                     f'{view.spend - pending.spend_before:,}')
+                     f'{paid:,}')
+            self.recorder.record_clue_settlement('buy', view.round_no or self.last_round_no, pending.title,
+                                                 pending.price, paid, 0, self.board_value, self.known_facts)
         elif now - pending.sent_at > 2.5 or view.phase in ('clue', 'final'):
             log.info('线索购买扣费待核对：%s，报价 %s，未读到稳定的投入变化', pending.title, f'{pending.price:,}')
         else:
@@ -616,130 +767,8 @@ class AuctionApp(ZApplication):
                      reasons.get(card.slot, status))
 
     def assess_current_clue(self, title: str, visible: int) -> tuple[int, str, int | None]:
-        line = clue_title_key(title)
-        scope = clue_scope(line)
-        whole = ('all', '')
-        scoped_metrics: dict[tuple[str, str], dict[str, int]] = {}
-        for fact in self.known_facts:
-            scoped_metrics.setdefault((fact.scope, fact.group), {})[fact.metric] = fact.value
-        derived: list[Fact] = []
-        if scope is not None and scope[0] == 'category' and self.board_value is not None:
-            for mean in self.board_value.category_means:
-                if mean.category == scope[1] and mean.subtotal_confirmed:
-                    derived.append(Fact(*scope, 'count', mean.visible_count))
-        for axis, group in dict.fromkeys((whole, scope) if scope is not None else (whole,)):
-            metrics = scoped_metrics.setdefault((axis, group), {})
-            for metric, value in complete_scope_dimensions(self.board, axis, group, metrics).items():
-                if metric not in metrics:
-                    derived.append(Fact(axis, group, metric, value))
-                    metrics[metric] = value
-        priority, reason = assessed_clue(title, self.known_facts + tuple(derived), visible)
-        if not priority:
-            return priority, reason, None
-        if is_highest_shape_clue(title):
-            gain = highest_outline_information(self.board, self.known_facts, self.catalog)
-            limit = gain // 4
-            return priority if limit else 0, f'预计缩小单件估价误差 {gain:,}，信息限价 {limit:,}', limit
-        if is_highest_complete_clue(line):
-            return self.assess_highest_complete(scoped_metrics)
-        if single_cells := match_highest_item_cells(line):
-            if single_cells[1] is not None:
-                return 0, f'卡面已显示单件占格 {single_cells[1]} 格', None
-            limit = min(SINGLE_HIGHEST_CELLS_LIMIT, self.limits.clue_budget // 10)
-            return 1, f'仅确认随机单件的占格，无法定位藏品，信息限价 {limit:,}', limit
-        metric = question_metric(line)
-        if scope is not None and '随机' not in line:
-            axis, group = scope
-            known = scoped_metrics[scope]
-            if is_all_grade_outlines(line) and complete_scope_dimensions(self.board, axis, group, known):
-                return 0, f'{group}级的完整轮廓已读齐', None
-            complement = COMPLEMENT.get(metric)
-            if complement in known:
-                return (7 if scope == whole else 6), f'{reason}（{known[complement]:,}）', None
-            if metric == 'total':
-                return (7 if scope == whole else 6 if group in ('S', 'Z') else 5 if axis == 'category' else 4), reason, None
-            if metric in ('count', 'cells'):
-                other = 'cells' if metric == 'count' else 'count'
-                high_grade = axis == 'grade' and group in ('S', 'Z')
-                typical, _ = catalog_rates(self.catalog, axis, group)
-                if other in known:
-                    limit = min(int(typical) // 20 if high_grade else self.limits.clue_budget // 20,
-                                self.limits.clue_budget // 10)
-                    return 1, f'已有{METRIC_NAMES[other]} {known[other]}，仅补{METRIC_NAMES[metric]}，信息限价 {limit:,}', limit
-                limit = self.limits.clue_budget // (4 if high_grade else 10)
-                if high_grade:
-                    limit = min(limit, int(typical) // 20)
-                return (3 if high_grade or scope == whole else 2), f'仅确认{METRIC_NAMES[metric]}，信息限价 {limit:,}', limit
-        if scope in (('grade', 'S'), ('grade', 'Z')) and '轮廓' in line:
-            return priority, reason, None
-        if '随机显示' in line:
-            return self.assess_random_reveal(line, priority, reason, scoped_metrics[whole], visible)
-        if '轮廓' in line and '最高' not in line:
-            fields = sum(label in line for label in ('轮廓', '品质', '品类'))
-            return self.limit_partial_reveal(priority, reason, fields)
-        return priority, reason, None
-
-    def assess_highest_complete(self, scoped_metrics: dict[tuple[str, str], dict[str, int]]) -> tuple[int, str, None]:
-        grades = possible_highest_grades(self.board, self.known_facts)
-        open_grades = tuple(grade for grade in grades
-                            if known_scope_amount(scoped_metrics.get(('grade', grade), {})) is None)
-        if not open_grades:
-            return 0, '可能的最高品质已有小计，估价所需价格已确认', None
-        items = tuple(item for item in self.board if item.grade in open_grades or item.highest_quality)
-        unresolved = tuple(item for item in items if item.exact_price is None)
-        if len(grades) == 1 and not unresolved:
-            grade = grades[0]
-            if complete_scope_dimensions(self.board, 'grade', grade, scoped_metrics.get(('grade', grade), {})):
-                return 0, f'最高品质已读齐并完成定价（{grade}级）', None
-        gap = 0
-        for item in unresolved:
-            prices = tuple(row.price for row in highest_outline_candidates(item, open_grades, self.catalog))
-            if prices:
-                gap = max(gap, max(prices) - min(prices))
-        suffix = f'，最大已见候选价差 {gap:,}' if gap else f'，已见未定价 {len(unresolved)} 件'
-        return 5, f'揭示一件最高品质藏品的完整信息，可能为 {"/".join(grades)} 级{suffix}', None
-
-    def assess_random_reveal(self, line: str, priority: int, reason: str, whole: dict[str, int],
-                             visible: int) -> tuple[int, str, int | None]:
-        solid = tuple(item for item in self.board if item.outline_confirmed and item.cells is not None)
-        complete = '完整信息' in line or '完整情报' in line
-        fields = [label for label in ('轮廓', '品质', '品类') if label in line or complete]
-        if not fields:
-            return priority, reason, None
-        total_cells = whole.get('cells', BOARD_CAPACITY)
-        missing_cells = max(0, total_cells - visible)
-        closed = complete_scope_dimensions(self.board, 'all', '', whole)
-        known = {'轮廓': len(solid), '品质': sum(item.grade is not None for item in solid),
-                 '品类': sum(item.category is not None for item in solid)}
-        if complete:
-            fields.append('图案')
-            known['图案'] = sum(item.revealed for item in solid)
-        if closed:
-            fields = [field for field in fields if known[field] < closed['count']]
-            if not fields:
-                return 0, '这张卡所揭示的盘面属性已读齐', None
-        elif not missing_cells and not any(not item.outline_confirmed for item in self.board):
-            fields = [field for field in fields if field != '轮廓']
-            if not fields:
-                return 0, '盘面上的轮廓已读齐', None
-        rating = min(priority, 2) if len(fields) < 2 else priority
-        if len(fields) >= 2 and (missing_cells >= 20 or any(known[field] * 2 < len(solid) for field in fields)):
-            rating = max(rating, 3)
-        if '图案' in fields and visible * 2 >= total_cells and known['图案'] * 2 < len(solid):
-            rating = max(rating, 4)
-            reason = '已读过半盘面，优先补足仍少的实物图案'
-        detail = '、'.join(f'{field}已确认 {known[field]} 件' for field in fields)
-        reason = f'{reason}（{detail}）' if detail else reason
-        if complete:
-            return rating, reason, None
-        return self.limit_partial_reveal(rating, reason, len(fields))
-
-    def limit_partial_reveal(self, priority: int, reason: str, fields: int) -> tuple[int, str, int]:
-        if fields >= 2:
-            limit = min(MULTIPLE_ATTRIBUTES_LIMIT, self.limits.clue_budget // 4)
-        else:
-            limit = min(SINGLE_ATTRIBUTE_LIMIT, self.limits.clue_budget // 5)
-        return priority, f'{reason}，信息限价 {limit:,}', limit
+        return assess_clue(title, visible, self.board, self.known_facts, self.board_value,
+                           self.catalog, self.limits.clue_budget)
 
     def handle_clue(self, view: View, previous: View | None, captured_at: float) -> bool:
         """Return whether the buy phase is ready for Continue."""
@@ -779,14 +808,53 @@ class AuctionApp(ZApplication):
         # The displayed total excludes the entry fee and updates when clue charges settle.
         remaining = self.limits.clue_budget - max(view.spend or 0, (base or 0) + self.clue_reserved)
         visible = self.board_value.cells if self.board_value is not None else 0
-        assessments = {row.text: self.assess_current_clue(row.text, visible) for row in view.clues}
-        price_limits = {title: limit for title, (_, _, limit) in assessments.items() if limit is not None}
-        priorities = {title: rating for title, (rating, _, _) in assessments.items()}
         eligible = tuple(row for row in view.clues if row.slot != self.clue_slot
                          or (row.price > self.rejected_clue_price and self.clue_title is not None
                              and clue_title_key(row.text) == clue_title_key(self.clue_title)))
-        clue = choose_clue(eligible, remaining, self.limits.clue_budget, self.clue_slot, self.clue_offer,
-                           priorities=priorities, price_limits=price_limits)
+        if self.clue_slot is None and view.clue_cards:
+            cards_unreadable = len(view.clue_cards) < 3 or any(
+                card.status == 'unreadable' or card.text == '未识别' for card in view.clue_cards
+            )
+            fade_in_waiting = (
+                view.phase == 'clue'
+                and len(view.clues) < 3
+                and any(card.status == 'disabled' for card in view.clue_cards)
+            )
+            if cards_unreadable or fade_in_waiting:
+                wait_key = (view.phase, view.round_no or self.last_round_no)
+                if self.clue_wait_started is None or self.clue_wait_started[:2] != wait_key:
+                    self.clue_wait_started = (*wait_key, monotonic())
+                waited = monotonic() - self.clue_wait_started[2]
+                max_wait = 1.8 if cards_unreadable else 1.0
+                if waited < max_wait and (view.seconds is None or view.seconds >= 5):
+                    self.report_clue_options(view, {
+                        card.slot: '等待三张线索卡识别完整再作决策' for card in view.clue_cards
+                    })
+                    return False
+        decision_cost = ENTRY_FEE + max(view.spend or 0, (base or 0) + self.clue_reserved)
+        plan = select_clue_plan(
+            view.clues, eligible, visible, self.board, self.known_facts, self.board_value,
+            getattr(self, 'scenario_dist', None), self.catalog, remaining,
+            self.limits.clue_budget, self.clue_slot, self.clue_offer, decision_cost=decision_cost,
+        )
+        assessments = plan.assessments
+        price_limits = plan.price_limits
+        priorities = plan.priorities
+        clue = plan.chosen
+        if plan.used_voi:
+            voi_desc = ' > '.join(
+                f'{entry["slot"] + 1}:{entry["kind"]}({entry["net_value"]:+,})'
+                for entry in plan.voi_ranking
+            )
+            leg_desc = ' > '.join(
+                f'{entry["slot"] + 1}:P{entry["priority"]}({entry["price"]:,})'
+                for entry in plan.legacy_ranking
+            )
+            self.report(
+                ('clue_dual_rank', view.phase, view.round_no, tuple((c.slot, c.price, c.text) for c in view.clues), voi_desc),
+                '第%s回合 线索双排序 — VOI: [%s] | 规则: [%s]',
+                view.round_no or '?', voi_desc, leg_desc,
+            )
         old_offer_over_limit = (view.phase == 'clue' and self.clue_slot is not None and self.clue_offer > 0
                                 and self.unconfirmed_clue_offer is None and previous is not None
                                 and previous.phase == view.phase and previous.round_no == view.round_no
@@ -809,11 +877,24 @@ class AuctionApp(ZApplication):
                                                         self.limits.clue_budget, None, 0)
                     decision = alternate_rejection or '旧卡已超信息限价，这张仍可点击，等待旧卡预留结算'
                 if rejected is None and clue is not None:
-                    differences = zip(clue_sort_key(row, priority), clue_sort_key(clue, priorities[clue.text]),
-                                      ('补足估价的优先级较低', '能揭示的件数较少', '同优先级下报价较高', '同条件按卡位顺序'))
-                    decision = next((reason for rank, selected, reason in differences if rank != selected), decision)
+                    if plan.used_voi and plan.sort_keys is not None:
+                        differences = zip(
+                            plan.sort_keys[row.slot], plan.sort_keys[clue.slot],
+                            ('VOI 未超过报价或不可建模', 'VOI 净值较低', 'VOI 绝对值较低', '报价较高', '同条件按卡位顺序'),
+                        )
+                    else:
+                        differences = zip(clue_sort_key(row, priority), clue_sort_key(clue, priorities[clue.text]),
+                                          ('补足估价的优先级较低', '能揭示的件数较少', '同优先级下报价较高', '同条件按卡位顺序'))
+                    decision = next((msg for rank, selected, msg in differences if rank != selected), decision)
             reasons[row.slot] = f'{decision}（{reason}）'
         self.report_clue_options(view, reasons)
+        extra_rankings = (
+            {'voi': list(plan.voi_ranking), 'legacy': list(plan.legacy_ranking)}
+            if plan.used_voi or plan.legacy_ranking
+            else None
+        )
+        self.recorder.record_clue_round(view, reasons, clue.slot if clue else None,
+                                        self.board_value, self.known_facts, extra_rankings=extra_rankings)
         if clue is None:
             if assessments and not any(priorities.values()):
                 reasons = '、'.join(dict.fromkeys(reason for _, reason, _ in assessments.values()))
@@ -838,10 +919,10 @@ class AuctionApp(ZApplication):
             return False
         if not self.click(clue.button, captured_at):
             return False
-        if is_highest_shape_clue(clue.text) and self.stable_board and view.spend is not None:
+        if (kind := special_clue_kind(clue.text)) is not None and self.stable_board and view.spend is not None:
             self.highest_outline_offer = HighestOutlineOffer(view.phase, view.round_no or self.last_round_no,
                                                              clue.price, view.spend, self.stable_board, captured_at,
-                                                             clue.slot)
+                                                             clue.slot, kind=kind)
         else:
             self.highest_outline_offer = None
         if view.phase == 'buy':
@@ -884,6 +965,7 @@ class AuctionApp(ZApplication):
                 self.final_remaining = min(self.final_remaining, remaining)
             if own_accepted or accepted_lead:
                 self.own_highest = sent.amount
+                self.recorder.record_bid_attempt(sent.amount, True)
                 log.info('终拍已确认出价 %s，凭%s，剩 %d 次', f'{sent.amount:,}',
                          '本人榜单报价' if own_accepted else '领先报价与扣次', self.final_remaining)
             else:
@@ -900,6 +982,7 @@ class AuctionApp(ZApplication):
             self.pending_bid = None
             self.final_remaining = min(sent.remaining, self.final_remaining + 1)
             self.rejected_final_price = max(self.rejected_final_price, sent.amount)
+            self.recorder.record_bid_attempt(sent.amount, False)
             log.info('终拍未生效：%s，%s，恢复本次预扣后剩 %d 次', f'{sent.amount:,}',
                      '游戏提示出价过低' if sent.rejected else '榜单本人报价和屏显剩余次数均未变', self.final_remaining)
             return True
@@ -919,6 +1002,8 @@ class AuctionApp(ZApplication):
             self.last_bid_breakdown = breakdown
             log.info('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
                      f'{cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
+        self.recorder.record_final_state(view, cap, basis, spend, self.board_value, self.board, self.known_facts,
+                                         scenario_dist=getattr(self, 'scenario_dist', None))
         if (view.remaining is not None and previous is not None and previous.phase == 'final'
                 and previous.remaining == view.remaining):
             self.final_remaining = min(self.final_remaining, view.remaining)

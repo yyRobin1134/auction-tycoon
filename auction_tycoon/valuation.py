@@ -17,18 +17,23 @@ if TYPE_CHECKING:
 
 GRADE_WEIGHTS: dict[str, float] = {'C': 6, 'B': 5, 'A': 4, 'S': 2, 'Z': 1}
 GRADE_ORDER = tuple(GRADE_WEIGHTS)
-# 12 局富豪场完整结算的轮廓统计。保留三分之一原先的先验，避免小样本排除可能品质。
-ARCHIVED_GRADE_COUNTS = {'C': 73, 'B': 35, 'A': 97, 'S': 114, 'Z': 12}
+# 18 局去重结算样本的品质频次。保留三分之一先验权重避免小样本排除可能品质。
+ARCHIVED_GRADE_COUNTS = {'C': 109, 'B': 73, 'A': 208, 'S': 169, 'Z': 18}
+# 18 局去重结算样本中每局 Z 级件数均为 0/1/2 各 6 局。
+Z_COUNT_PRIOR: tuple[float, float, float] = (1 / 3, 1 / 3, 1 / 3)
+UNSEEN_PRIOR_STRENGTH = 48.0
 UNKNOWN_GRADE_WEIGHTS = {
     grade: GRADE_WEIGHTS[grade] / 3 + count * sum(GRADE_WEIGHTS.values()) * 2 / (3 * sum(ARCHIVED_GRADE_COUNTS.values()))
     for grade, count in ARCHIVED_GRADE_COUNTS.items()
 }
+# 未见非 Z 藏品使用历史真实品质频次；Z 级改由离散情景单独抽取，避免把大奖稀缺性抹平进每格均价。
+UNSEEN_GRADE_WEIGHTS = {grade: float(count) for grade, count in ARCHIVED_GRADE_COUNTS.items()}
 SCENARIOS = 384
 BOARD_ROWS = 10
 BOARD_COLUMNS = 12
 SCENARIO_QUANTILES = (np.arange(SCENARIOS) + .5) / SCENARIOS
-# Five archived complete reveals used 94–115 cells. Leave room for leaner blind boxes.
-OCCUPANCY_PRIOR = np.linspace(80, BOARD_CAPACITY, SCENARIOS)
+# 18 局去重结算样本的实际占格分布为 91–118（均 103.3、中位数 102.5），下限取 88 给偏瘦盘面留余量。
+OCCUPANCY_PRIOR = np.linspace(88, BOARD_CAPACITY, SCENARIOS)
 
 
 @dataclass(frozen=True)
@@ -105,6 +110,36 @@ def weighted_rows(rows: tuple[Collectible, ...], grade_weights: dict[str, float]
                  for grade, items in grouped.items() for row in items)
 
 
+def highest_grade_limit(board: tuple['BoardItem', ...], facts: tuple[Fact, ...]) -> str | None:
+    grades = [fact.group for fact in facts
+              if fact.scope == 'grade' and fact.metric == 'highest_grade' and fact.group in GRADE_ORDER]
+    if not grades:
+        return None
+    limit = min(grades, key=GRADE_ORDER.index)
+    known = [item.grade for item in board if item.grade in GRADE_ORDER]
+    if any(GRADE_ORDER.index(grade) > GRADE_ORDER.index(limit) for grade in known):
+        return None
+    return limit
+
+
+def max_cells_limit(board: tuple['BoardItem', ...], facts: tuple[Fact, ...]) -> int:
+    limits = [fact.value for fact in facts if fact.scope == 'all' and fact.metric == 'max_cells' and fact.value > 0]
+    if not limits:
+        return BOARD_CAPACITY
+    limit = min(limits)
+    observed = max((item.cells for item in board if item.cells is not None), default=0)
+    return limit if limit >= observed else BOARD_CAPACITY
+
+
+def max_price_limit(board: tuple['BoardItem', ...], facts: tuple[Fact, ...]) -> int | None:
+    limits = [fact.value for fact in facts if fact.scope == 'all' and fact.metric == 'max_price' and fact.value > 0]
+    if not limits:
+        return None
+    limit = min(limits)
+    observed = max((item.exact_price for item in board if item.exact_price is not None), default=0)
+    return limit if limit >= observed else None
+
+
 def possible_highest_grades(board: tuple['BoardItem', ...], facts: tuple[Fact, ...]) -> tuple[str, ...]:
     known = {item.grade for item in board if item.grade in GRADE_ORDER}
     absent = set()
@@ -115,7 +150,9 @@ def possible_highest_grades(board: tuple['BoardItem', ...], facts: tuple[Fact, .
             else:
                 absent.add(fact.group)
     floor = max((GRADE_ORDER.index(grade) for grade in known), default=0)
-    return tuple(grade for grade in GRADE_ORDER[floor:] if grade not in absent or grade in known)
+    limit = highest_grade_limit(board, facts)
+    ceiling = max(floor, GRADE_ORDER.index(limit)) if limit is not None else len(GRADE_ORDER) - 1
+    return tuple(grade for grade in GRADE_ORDER[floor:ceiling + 1] if grade not in absent or grade in known)
 
 
 def highest_outline_candidates(item: 'BoardItem', grades: tuple[str, ...],
@@ -167,6 +204,7 @@ def highest_outline_information(board: tuple['BoardItem', ...], facts: tuple[Fac
                    for top in range(BOARD_ROWS - height + 1) for left in range(BOARD_COLUMNS - width + 1))
 
     options = tuple(row for row in catalog if row.grade in grades and row.cells <= occupied_limit - len(occupied)
+                    and row.cells <= max_cells_limit(board, facts)
                     and (fits(row.width, row.height) or fits(row.height, row.width)))
     by_shape: dict[tuple[int, int], list[tuple[int, float]]] = defaultdict(list)
     points = []
@@ -180,8 +218,83 @@ def highest_outline_information(board: tuple['BoardItem', ...], facts: tuple[Fac
     return round(gain * new_fraction)
 
 
+@lru_cache(maxsize=96)
+def highest_value_information(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
+                              catalog: tuple[Collectible, ...], reveal_fields: tuple[str, ...]) -> int:
+    """估算最高价值藏品线索揭示指定属性后，单件绝对估价误差能减少多少。"""
+    if max_price_limit(board, facts) is not None:
+        return 0
+    hv_items = tuple(item for item in board if item.highest_value)
+    if any(item.exact_price is not None for item in hv_items):
+        return 0
+    occupied = {cell for item in board if item.outline_confirmed for cell in item.visible_cells}
+    max_cells = max_cells_limit(board, facts)
+    occupied_limit = next((fact.value for fact in facts if fact.scope == 'all' and fact.metric == 'cells'),
+                          BOARD_CAPACITY)
+    max_grade = highest_grade_limit(board, facts)
+    max_rank = GRADE_ORDER.index(max_grade) if max_grade is not None else len(GRADE_ORDER) - 1
+    absent = {fact.group for fact in facts if fact.scope == 'grade' and fact.metric in ('count', 'cells', 'total')
+              and fact.value == 0 and not any(item.grade == fact.group for item in board)}
+
+    def group_key(row: Collectible):
+        if 'price' in reveal_fields:
+            return row.price
+        parts = []
+        if 'grade' in reveal_fields:
+            parts.append(row.grade)
+        if 'category' in reveal_fields:
+            parts.append(row.category)
+        if 'outline' in reveal_fields:
+            parts.append(tuple(sorted((row.width, row.height))))
+        return tuple(parts)
+
+    if hv_items:
+        item = hv_items[0]
+        known_fields = {'outline': item.outline_confirmed, 'grade': item.grade is not None,
+                        'category': item.category is not None, 'price': item.exact_price is not None}
+        if all(known_fields.get(field, False) for field in reveal_fields):
+            return 0
+        options = outline_candidates(item, catalog, occupied, max_cells=max_cells)
+        options = tuple(row for row in options if GRADE_ORDER.index(row.grade) <= max_rank
+                        and (item.grade is not None or row.grade not in absent)) or options
+    else:
+        @lru_cache(maxsize=None)
+        def fits(width: int, height: int) -> bool:
+            return any(all((r, c) not in occupied for r in range(top, top + height)
+                           for c in range(left, left + width))
+                       for top in range(BOARD_ROWS - height + 1) for left in range(BOARD_COLUMNS - width + 1))
+
+        top_grades = set(possible_highest_grades(board, facts))
+        board_options = []
+        for item in board:
+            if item.exact_price is not None:
+                continue
+            for row in outline_candidates(item, catalog, occupied, max_cells=max_cells):
+                if GRADE_ORDER.index(row.grade) <= max_rank and (
+                        item.grade is not None or row.grade not in absent) and (
+                        row.grade in top_grades or row.price >= 500_000):
+                    board_options.append(row)
+        unseen_options = [
+            row for row in catalog
+            if row.grade in top_grades and GRADE_ORDER.index(row.grade) <= max_rank and row.grade not in absent
+            and row.cells <= min(max_cells, occupied_limit - len(occupied))
+            and (fits(row.width, row.height) or fits(row.height, row.width))
+        ]
+        options = tuple(dict.fromkeys([*board_options, *unseen_options]))
+
+    if not options:
+        return 0
+    by_attr: dict[object, list[tuple[int, float]]] = defaultdict(list)
+    points = []
+    for row, weight in weighted_rows(options):
+        point = row.price, weight
+        points.append(point)
+        by_attr[group_key(row)].append(point)
+    return round(max(0.0, weighted_absolute_error(points) - sum(map(weighted_absolute_error, by_attr.values()))))
+
+
 def outline_candidates(item: 'BoardItem', catalog: tuple[Collectible, ...], occupied: set[tuple[int, int]],
-                       ) -> tuple[Collectible, ...]:
+                       max_cells: int = BOARD_CAPACITY) -> tuple[Collectible, ...]:
     if item.cells is not None:
         return candidates(item, catalog)
     if item.grade is None and item.category is None:
@@ -197,7 +310,8 @@ def outline_candidates(item: 'BoardItem', catalog: tuple[Collectible, ...], occu
         return False
 
     return tuple(row for row in catalog
-                 if (item.grade is None or row.grade == item.grade)
+                 if row.cells <= max_cells
+                 and (item.grade is None or row.grade == item.grade)
                  and (item.category is None or row.category == item.category)
                  and (fits(row.width, row.height) or fits(row.height, row.width)))
 
@@ -205,19 +319,23 @@ def outline_candidates(item: 'BoardItem', catalog: tuple[Collectible, ...], occu
 def price_scenarios(
     board: tuple['BoardItem', ...], catalog: tuple[Collectible, ...], top_grades: tuple[str, ...],
     complete_categories: frozenset[str], absent_grades: frozenset[str],
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, tuple['BoardItem', ...]]:
+    max_cells: int = BOARD_CAPACITY, max_price: int | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, tuple['BoardItem', ...], int | None]:
     occupied = {cell for item in board for cell in item.visible_cells}
     priced = 0
     inferred = 0
     columns = []
     fixed = []
     linked = []
+    highest_val = []
     sampled = []
+    raw_rows: list[tuple['BoardItem', bool, bool, tuple[Collectible, ...]]] = []
+    hv_ceiling: int | None = None
     for item in board:
         exact = item.exact_price is not None and item.cells is not None and item.grade is not None
         highest = highest_outline_candidates(item, top_grades, catalog) if item.highest_quality and not exact else ()
         rows = ((Collectible(item.grade, item.category or '', item.width, item.height, item.cells, item.exact_price),)
-                if exact else highest or outline_candidates(item, catalog, occupied))
+                if exact else highest or outline_candidates(item, catalog, occupied, max_cells=max_cells))
         if not rows:
             continue
         if item.grade is None:
@@ -225,12 +343,28 @@ def price_scenarios(
                                and (item.category is not None or row.category not in complete_categories))
             # 图鉴或识别有缺项时保留原候选，不能漏算这个轮廓。
             rows = compatible or rows
+        if not exact:
+            constrained = tuple(
+                row for row in rows
+                if row.cells <= max_cells and (max_price is None or row.price <= max_price)
+            )
+            rows = constrained or rows
+        if item.highest_value:
+            item_max = max(row.price for row in rows)
+            hv_ceiling = item_max if hv_ceiling is None else min(hv_ceiling, item_max)
+        raw_rows.append((item, exact, bool(highest), rows))
+
+    for item, exact, is_linked, rows in raw_rows:
+        if not exact and not item.highest_value and hv_ceiling is not None:
+            capped = tuple(row for row in rows if row.price <= hv_ceiling)
+            rows = capped or rows
         priced += item.cells is not None
         inferred += item.cells is None
         fixed.append(exact)
-        linked.append(bool(highest))
+        linked.append(is_linked)
+        highest_val.append(item.highest_value)
         sampled.append(item)
-        grade_weights = UNKNOWN_GRADE_WEIGHTS if item.grade is None and not highest else GRADE_WEIGHTS
+        grade_weights = UNKNOWN_GRADE_WEIGHTS if item.grade is None and not is_linked else GRADE_WEIGHTS
         variants, chances = zip(*weighted_rows(rows, grade_weights))
         # 分层采样保持每个候选的概率，例如两个等概率价档各取一半。
         rng = np.random.default_rng(8001 + item.row * BOARD_COLUMNS + item.col)
@@ -243,8 +377,10 @@ def price_scenarios(
     else:
         price = cells = np.zeros((SCENARIOS, 0), dtype=int)
         grade = category = np.empty((SCENARIOS, 0), dtype=str)
+    item_ceiling = hv_ceiling if max_price is None else (min(max_price, hv_ceiling) if hv_ceiling is not None else max_price)
     return (price.astype(float), grade, category, cells, np.asarray(fixed, dtype=bool),
-            np.asarray(linked, dtype=bool), priced, inferred, tuple(sampled))
+            np.asarray(linked, dtype=bool), np.asarray(highest_val, dtype=bool),
+            priced, inferred, tuple(sampled), item_ceiling)
 
 
 def weighted_percentile(values: np.ndarray, weights: np.ndarray, percentile: float) -> int:
@@ -306,33 +442,224 @@ def catalog_median_rates(catalog: tuple[Collectible, ...], scope: str, group: st
     return weighted_percentile(prices, weights, .5), weighted_percentile(densities, weights, .5)
 
 
-@lru_cache(maxsize=128)
-def remaining_density(catalog: tuple[Collectible, ...], occupied: frozenset[tuple[int, int]],
-                      grade_counts: tuple[tuple[str, int], ...]) -> float:
-    """只在尚能放下该轮廓的位置上补值，用已确认品质温和修正剩余格的先验。"""
+def empty_board_mask(occupied: frozenset[tuple[int, int]]) -> np.ndarray:
+    """生成 10x12 盘面上尚未被遮挡的空闲格布尔掩码。"""
     free = np.ones((BOARD_ROWS, BOARD_COLUMNS), dtype=bool)
     for cell in occupied:
         free[cell] = False
+    return free
 
-    @lru_cache(maxsize=None)
-    def placements(width: int, height: int) -> int:
-        if width > BOARD_COLUMNS or height > BOARD_ROWS:
-            return 0
-        footprints = np.lib.stride_tricks.sliding_window_view(free, (height, width))
-        return int(footprints.all(axis=(2, 3)).sum())
 
-    feasible = tuple(row for row in catalog if placements(row.width, row.height) or placements(row.height, row.width))
+def count_placements(free: np.ndarray, width: int, height: int) -> int:
+    """统计给定矩形朝向在空闲盘面上可摆放的位置数量。"""
+    if width > BOARD_COLUMNS or height > BOARD_ROWS:
+        return 0
+    footprints = np.lib.stride_tricks.sliding_window_view(free, (height, width))
+    return int(footprints.all(axis=(2, 3)).sum())
+
+
+def placement_score(free: np.ndarray, width: int, height: int) -> float:
+    """计算支持旋转时的平均可放位置权重。"""
+    return (count_placements(free, width, height) + count_placements(free, height, width)) / 2
+
+
+@lru_cache(maxsize=128)
+def _non_z_placement_weights(
+    catalog: tuple[Collectible, ...], occupied: frozenset[tuple[int, int]],
+    grade_counts: tuple[tuple[str, int], ...],
+) -> tuple[tuple[Collectible, ...], np.ndarray]:
+    """计算尚可摆放到空白区域中的非 Z 藏品及其 Dirichlet 后验权重。"""
+    free = empty_board_mask(occupied)
+    feasible = tuple(
+        row for row in catalog
+        if count_placements(free, row.width, row.height) or count_placements(free, row.height, row.width)
+    )
+    if not feasible:
+        return (), np.zeros(0, dtype=float)
     counts = dict(grade_counts)
     observed = sum(counts.values())
-    prior_count = sum(GRADE_WEIGHTS.values())
-    value = area = 0.0
-    for row, weight in weighted_rows(feasible):
-        if observed:
-            weight *= (2 + counts.get(row.grade, 0) * prior_count / (observed * GRADE_WEIGHTS[row.grade])) / 3
-        weight *= (placements(row.width, row.height) + placements(row.height, row.width)) / 2
-        value += row.price * weight
-        area += row.cells * weight
-    return value / area if area else 0.0
+    present_grades = {row.grade for row in feasible}
+    prior_total = sum(UNSEEN_GRADE_WEIGHTS[grade] for grade in present_grades)
+    weights = np.zeros(len(feasible), dtype=float)
+    for idx, (row, weight) in enumerate(weighted_rows(feasible, UNSEEN_GRADE_WEIGHTS)):
+        if observed and prior_total:
+            prior_p = UNSEEN_GRADE_WEIGHTS[row.grade] / prior_total
+            post_p = (UNSEEN_PRIOR_STRENGTH * prior_p + counts.get(row.grade, 0)) / (UNSEEN_PRIOR_STRENGTH + observed)
+            weight *= post_p / prior_p
+        weights[idx] = weight * placement_score(free, row.width, row.height)
+    return feasible, weights
+
+
+@lru_cache(maxsize=128)
+def remaining_density(catalog: tuple[Collectible, ...], occupied: frozenset[tuple[int, int]],
+                      grade_counts: tuple[tuple[str, int], ...]) -> float:
+    """只在尚能放下该轮廓的位置上补值，用已确认品质作 Dirichlet 平滑修正。"""
+    feasible, weights = _non_z_placement_weights(catalog, occupied, grade_counts)
+    if not feasible:
+        return 0.0
+    cells = np.array([row.cells for row in feasible], dtype=float)
+    prices = np.array([row.price for row in feasible], dtype=float)
+    area = float((cells * weights).sum())
+    return float((prices * weights).sum()) / area if area else 0.0
+
+
+def sample_unseen_non_z_items(
+    non_z_catalog: tuple[Collectible, ...], occupied: frozenset[tuple[int, int]],
+    grade_counts: tuple[tuple[str, int], ...], missing_counts: np.ndarray,
+    hard_room: np.ndarray, target_cells: int | None = None, used_plus_accounted_z: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """已知整盒总件数时，按经验品质频率与盘面可放形状抽取未见非 Z 藏品。"""
+    out_price = np.zeros(SCENARIOS)
+    out_cells = np.zeros(SCENARIOS)
+    feasible, raw_weights = _non_z_placement_weights(non_z_catalog, occupied, grade_counts)
+    if not feasible or float(raw_weights.sum()) <= 0:
+        return out_price, out_cells
+
+    probs = raw_weights / raw_weights.sum()
+    cat_prices = np.array([row.price for row in feasible], dtype=float)
+    cat_cells = np.array([row.cells for row in feasible], dtype=int)
+    min_cell = int(cat_cells.min())
+    rng = np.random.default_rng(9103)
+
+    for scenario in range(SCENARIOS):
+        room = int(round(float(hard_room[scenario])))
+        k = int(missing_counts[scenario])
+        if k <= 0 or room < min_cell:
+            continue
+        k = min(k, room // min_cell)
+        target_rem = (
+            max(k * min_cell, int(round(float(target_cells - used_plus_accounted_z[scenario]))))
+            if target_cells is not None and used_plus_accounted_z is not None else None
+        )
+        rem_room = room
+        rem_k = k
+        rem_target = target_rem
+        total_p = 0.0
+        total_c = 0
+        while rem_k > 0:
+            max_allowed = rem_room - (rem_k - 1) * min_cell
+            valid = np.flatnonzero(cat_cells <= max_allowed)
+            if not valid.size:
+                break
+            sub_p = probs[valid]
+            if rem_target is not None:
+                desired = max(float(min_cell), float(rem_target) / rem_k)
+                cell_diff = cat_cells[valid] - desired
+                sub_p = sub_p * np.exp(-0.5 * (cell_diff / 1.5) ** 2)
+            sub_sum = float(sub_p.sum())
+            if sub_sum <= 0:
+                sub_p = probs[valid]
+                sub_sum = float(sub_p.sum())
+            pick = int(rng.choice(valid, p=sub_p / sub_sum))
+            c = int(cat_cells[pick])
+            total_p += float(cat_prices[pick])
+            total_c += c
+            rem_room -= c
+            rem_k -= 1
+            if rem_target is not None:
+                rem_target = max(rem_k * min_cell, rem_target - c)
+        out_price[scenario] = total_p
+        out_cells[scenario] = float(total_c)
+    return out_price, out_cells
+
+
+def sample_unseen_z(
+    z_catalog: tuple[Collectible, ...], free: np.ndarray, qualities: np.ndarray,
+    used_cells: np.ndarray, accounted_cells: np.ndarray, visible_cells: int,
+    *, target_items: int | None = None, seen_items: int = 0, target_cells: int | None = None,
+    accounted_non_z_items: np.ndarray | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """按 0/1/2 件二项后验与剩余空间/件数约束，为各情景单独抽取未见 Z 藏品。"""
+    z_price = np.zeros(SCENARIOS)
+    z_cells = np.zeros(SCENARIOS)
+    z_count = np.zeros(SCENARIOS, dtype=int)
+    z_cats = np.full((SCENARIOS, 2), '', dtype=object)
+    weighted = [(row, placement_score(free, row.width, row.height)) for row in z_catalog]
+    feasible = [(row, score) for row, score in weighted if score > 0]
+    if not feasible:
+        return z_price, z_cells, z_count, z_cats
+
+    rows = tuple(row for row, _ in feasible)
+    probs = np.array([score for _, score in feasible], dtype=float)
+    probs /= probs.sum()
+    cat_prices = np.array([row.price for row in rows], dtype=float)
+    cat_cells = np.array([row.cells for row in rows], dtype=int)
+    cat_names = np.array([row.category for row in rows], dtype=object)
+    min_cells = int(cat_cells.min())
+
+    seen_z = (qualities == 'Z').sum(axis=1)
+    cap_cells = min(BOARD_CAPACITY, target_cells) if target_cells is not None else BOARD_CAPACITY
+    hard_room = np.maximum(0, cap_cells - np.maximum(used_cells, visible_cells) - accounted_cells)
+    if target_items is not None and target_items > 0:
+        visible_fraction = np.full(SCENARIOS, float(np.clip(max(0, seen_items) / target_items, 0.0, 1.0)))
+    elif target_cells is not None and target_cells > 0:
+        visible_fraction = np.clip(np.maximum(used_cells, visible_cells) / max(1, target_cells), 0.0, 1.0)
+    else:
+        visible_fraction = np.clip(
+            np.maximum(used_cells, visible_cells) / np.maximum(OCCUPANCY_PRIOR, max(1, visible_cells)),
+            0.0,
+            1.0,
+        )
+    acct_nz = accounted_non_z_items if accounted_non_z_items is not None else np.zeros(SCENARIOS)
+    max_extra_by_items = (
+        np.maximum(0, target_items - seen_items - np.floor(acct_nz).astype(int))
+        if target_items is not None else None
+    )
+    rng = np.random.default_rng(9101)
+    draw_a = rng.choice(len(rows), size=SCENARIOS, p=probs)
+    draw_b = rng.choice(len(rows), size=SCENARIOS, p=probs)
+    k_values = np.arange(len(Z_COUNT_PRIOR))
+
+    def draw_fitting(room: float, count: int, first_idx: int, second_idx: int) -> list[int]:
+        if count <= 0:
+            return []
+        if count == 1:
+            if cat_cells[first_idx] <= room:
+                return [first_idx]
+            fit = np.flatnonzero(cat_cells <= room)
+            if not fit.size:
+                return []
+            fit_probs = probs[fit]
+            fit_probs = fit_probs / fit_probs.sum()
+            return [int(rng.choice(fit, p=fit_probs))]
+        if cat_cells[first_idx] + cat_cells[second_idx] <= room:
+            return [first_idx, second_idx]
+        first = draw_fitting(room, 1, first_idx, second_idx)
+        if not first:
+            return []
+        second = draw_fitting(room - cat_cells[first[0]], 1, second_idx, first_idx)
+        return first + second if second else []
+
+    for scenario in range(SCENARIOS):
+        sz = int(seen_z[scenario])
+        q_obs = float(visible_fraction[scenario])
+        room = float(hard_room[scenario])
+        rem_items = int(max_extra_by_items[scenario]) if max_extra_by_items is not None else None
+        posterior = np.zeros(len(Z_COUNT_PRIOR), dtype=float)
+        for total_z, prior in enumerate(Z_COUNT_PRIOR):
+            if total_z < sz:
+                continue
+            extra_z = total_z - sz
+            if rem_items is not None and extra_z > rem_items:
+                continue
+            min_needed = extra_z * min_cells + (max(0, rem_items - extra_z) if rem_items is not None else 0)
+            if min_needed > room:
+                continue
+            comb = 1.0 if (sz == 0 or sz == total_z) else float(total_z)
+            likelihood = (q_obs ** sz if sz else 1.0) * ((1.0 - q_obs) ** extra_z if extra_z else 1.0)
+            posterior[total_z] = prior * comb * likelihood
+        total_post = float(posterior.sum())
+        if total_post <= 0:
+            continue
+        posterior /= total_post
+        chosen_total = int(rng.choice(k_values, p=posterior))
+        picked = draw_fitting(room, chosen_total - sz, int(draw_a[scenario]), int(draw_b[scenario]))
+        z_count[scenario] = len(picked)
+        for slot, idx in enumerate(picked[:2]):
+            z_price[scenario] += cat_prices[idx]
+            z_cells[scenario] += cat_cells[idx]
+            z_cats[scenario, slot] = cat_names[idx]
+    return z_price, z_cells, z_count, z_cats
 
 
 def completed_category_means(
@@ -367,14 +694,66 @@ def completed_category_means(
     return tuple(results)
 
 
-def estimate_board(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
-                   catalog: tuple[Collectible, ...]) -> BoardValue:
+@dataclass(frozen=True)
+class ScenarioDistribution:
+    """盘面 384 个蒙特卡洛情景及未见区拆解，供估价、对手信号与信息价值共用。"""
+    items: int
+    cells: int
+    priced: int
+    grade_cells: tuple[tuple[str, int], ...]
+    inferred: int
+    category_means: tuple[CompletedCategoryMean, ...]
+    whole_value: BoardValue | None
+    visible_footprint: frozenset[tuple[int, int]]
+    solid_count: int
+    sampled: tuple['BoardItem', ...]
+    corrected: np.ndarray
+    raw_prices: np.ndarray
+    qualities: np.ndarray
+    categories: np.ndarray
+    item_cells: np.ndarray
+    fixed: np.ndarray
+    weights: np.ndarray
+    supported: np.ndarray
+    modeled: np.ndarray
+    projected: np.ndarray
+    extra: np.ndarray
+    floor: int
+    used_cells: np.ndarray
+    accounted_grades: frozenset[str]
+    absent_grades: frozenset[str]
+    closed_categories: frozenset[str]
+    complete_categories: frozenset[str]
+    accounted_cells: np.ndarray
+    accounted_value: np.ndarray
+    unseen_z_price: np.ndarray
+    unseen_z_cells: np.ndarray
+    unseen_z_count: np.ndarray
+    unseen_z_cats: np.ndarray
+    non_z_missing: np.ndarray
+    non_z_density: float
+    non_z_catalog: tuple[Collectible, ...]
+    non_z_grade_counts: tuple[tuple[str, int], ...]
+    coverage_weight: float
+    whole: dict[str, int]
+    max_cells: int
+    max_price: int | None
+    item_ceiling: int | None
+    top_grades: tuple[str, ...]
+    groups: tuple[tuple[str, str, dict[str, int], np.ndarray, np.ndarray, np.ndarray, int | None], ...]
+    premium_range: tuple[int, int, int, int] | None
+    premium_joint_range: tuple[int, int] | None
+
+
+def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
+                             catalog: tuple[Collectible, ...]) -> ScenarioDistribution:
+    """构建盘面 384 个兼容情景并分别估算未见非 Z 密度与未见 Z 藏品。"""
     by_group: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     known_item = 0
     for fact in facts:
-        if fact.metric == 'known_item':
+        if fact.metric in ('known_item', 'max_price'):
             known_item = max(known_item, fact.value)
-        elif fact.metric != 'complete':
+        elif fact.metric not in ('complete', 'highest_grade', 'max_cells'):
             by_group[fact.scope, fact.group][fact.metric] = fact.value
     for (scope, group), metrics in by_group.items():
         if (('per_cell' in metrics and 'cells' not in metrics) or ('per_item' in metrics and 'count' not in metrics)):
@@ -384,7 +763,7 @@ def estimate_board(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
                                     and all(item.grade is not None and item.outline_confirmed
                                             for item in board if item.category == fact.group))
     category_means = completed_category_means(board, facts, catalog, complete_categories)
-    closed_categories = {line.category for line in category_means if line.subtotal_confirmed}
+    closed_categories = frozenset(line.category for line in category_means if line.subtotal_confirmed)
     visible_means = {line.category: line for line in category_means if not line.subtotal_confirmed}
     for line in category_means:
         metrics = by_group['category', line.category]
@@ -401,14 +780,34 @@ def estimate_board(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
             grade_cells[item.grade] += item.cells
             grade_counts[item.grade] += 1
     grades = tuple(sorted(grade_cells.items()))
-    whole = by_group.get(('all', ''), {})
+    whole = dict(by_group.get(('all', ''), {}))
     top_grades = possible_highest_grades(board, facts)
-    absent_grades = frozenset(fact.group for fact in facts if fact.scope == 'grade' and fact.value == 0
-                              and fact.metric in ('count', 'cells', 'total')
-                              and not any(item.grade == fact.group for item in board))
-    prices, qualities, categories, cells, fixed, linked, priced, inferred, sampled = price_scenarios(
-        board, catalog, top_grades, complete_categories, absent_grades,
+    hg_limit = highest_grade_limit(board, facts)
+    higher_grades = set(GRADE_ORDER[GRADE_ORDER.index(hg_limit) + 1:]) if hg_limit is not None else set()
+    absent_grades = frozenset(
+        {fact.group for fact in facts if fact.scope == 'grade' and fact.value == 0
+         and fact.metric in ('count', 'cells', 'total')
+         and not any(item.grade == fact.group for item in board)}
+        | {grade for grade in higher_grades if not any(item.grade == grade for item in board)}
     )
+    max_cells = max_cells_limit(board, facts)
+    max_price = max_price_limit(board, facts)
+    prices, qualities, categories, cells, fixed, linked, highest_val, priced, inferred, sampled, item_ceiling = price_scenarios(
+        board, catalog, top_grades, complete_categories, absent_grades, max_cells=max_cells, max_price=max_price,
+    )
+
+    def make_empty(whole_value: BoardValue) -> ScenarioDistribution:
+        zeros = np.zeros(SCENARIOS)
+        z_zeros = np.zeros(SCENARIOS, dtype=int)
+        return ScenarioDistribution(
+            len(solid), visible_cells, priced, grades, inferred, category_means, whole_value,
+            visible_footprint, len(solid), sampled, prices, prices, qualities, categories, cells, fixed,
+            np.ones(SCENARIOS), zeros, zeros, zeros, zeros, 0, np.zeros(SCENARIOS, dtype=int),
+            frozenset(), absent_grades, closed_categories, complete_categories, zeros, zeros,
+            zeros, zeros, z_zeros, np.full((SCENARIOS, 2), '', dtype=object), zeros, 0.0, (), (), 0.0,
+            whole, max_cells, max_price, item_ceiling, top_grades, (), None, None,
+        )
+
     if (amount := known_scope_amount(whole)) is not None:
         exact = whole.get('total')
         if exact is not None:
@@ -418,18 +817,31 @@ def estimate_board(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
         else:
             rounding = whole['cells']
         low = max(0, amount - rounding)
-        return BoardValue(len(solid), visible_cells, priced, grades, low, amount, exact, low,
-                          amount + rounding, inferred, category_means=category_means)
+        return make_empty(BoardValue(len(solid), visible_cells, priced, grades, low, amount, exact, low,
+                                     amount + rounding, inferred, category_means=category_means))
 
     groups = []
     penalties = np.zeros(SCENARIOS)
     if linked.any():
         ranks = np.select([qualities == grade for grade in GRADE_ORDER], range(len(GRADE_ORDER)))
         penalties += (ranks[:, linked] < ranks.max(axis=1)[:, None]).sum(axis=1) * 4
+    if max_price is not None and prices.shape[1]:
+        excess_max = np.maximum(prices - max_price, 0).max(axis=1)
+        penalties += np.where(excess_max > 0, 10.0 + excess_max / 50_000, 0.0)
+    if highest_val.any() and prices.shape[1] > 1:
+        for hv_idx in np.flatnonzero(highest_val):
+            hv_prices = prices[:, hv_idx:hv_idx + 1]
+            viol = np.maximum(prices - hv_prices, 0).max(axis=1)
+            penalties += np.where(viol > 0, 10.0 + viol / 50_000, 0.0)
     used_cells = cells.sum(axis=1)
-    penalties += np.maximum(used_cells - BOARD_CAPACITY, 0) / 2
+    whole_cells = whole.get('cells')
+    whole_count = whole.get('count')
+    capacity_limit = min(BOARD_CAPACITY, whole_cells) if whole_cells is not None else BOARD_CAPACITY
+    penalties += np.maximum(used_cells - capacity_limit, 0) / 2
     z_metrics = by_group.get(('grade', 'Z'), {})
-    if not (z_metrics.keys() & {'count', 'cells', 'total'}):
+    if 'Z' in absent_grades:
+        penalties += (qualities == 'Z').sum(axis=1) * 10.0
+    elif not (z_metrics.keys() & {'count', 'cells', 'total'}):
         # 结算样本每局 0–2 件 Z。未揭示的额外 Z 可以出现，但置信度随件数降低。
         likely_z = max(2, sum(item.grade == 'Z' or (item.highest_quality and top_grades == ('Z',)) for item in sampled))
         penalties += np.maximum((qualities == 'Z').sum(axis=1) - likely_z, 0) * log(2)
@@ -475,10 +887,11 @@ def estimate_board(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
     confirmed: dict[str, int] = defaultdict(int)
     remainders: dict[str, np.ndarray] = defaultdict(lambda: np.zeros(SCENARIOS))
     priced_remainders: dict[str, np.ndarray] = defaultdict(lambda: np.zeros(SCENARIOS))
-    free_cells = np.maximum(0, BOARD_CAPACITY - np.maximum(used_cells, visible_cells))
+    free_cells = np.maximum(0, capacity_limit - np.maximum(used_cells, visible_cells))
     accounted_grades: set[str] = set()
     accounted_cells = np.zeros(SCENARIOS)
     accounted_value = np.zeros(SCENARIOS)
+    accounted_non_z_items = np.zeros(SCENARIOS)
     for scope, group, metrics, mask, count, area, amount in groups:
         subtotal = (corrected * mask).sum(axis=1)
         if amount is not None:
@@ -520,6 +933,14 @@ def estimate_board(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
         else:
             hidden = uncovered / typical_cell if typical_cell else 0
         accounted_cells += np.minimum(free_cells, hidden)
+        if group != 'Z':
+            if valid_count:
+                hidden_items = np.maximum(metrics['count'] - count, 0)
+            elif valid_cells and typical_item:
+                hidden_items = np.minimum(free_cells, hidden) * typical_cell / typical_item
+            else:
+                hidden_items = uncovered / typical_item if typical_item else 0
+            accounted_non_z_items += np.maximum(0, hidden_items)
 
     # A hidden item can satisfy both a grade clue and a category clue, so only add one axis's remainder.
     extra = np.maximum.reduce(tuple(remainders.values())) if remainders else np.zeros(SCENARIOS)
@@ -537,57 +958,185 @@ def estimate_board(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
     visible_value = corrected.sum(axis=1)
     modeled = np.maximum(visible_value + extra, floor)
     if not modeled.any():
-        return BoardValue(len(solid), visible_cells, priced, grades, 0, None, None, category_means=category_means)
+        return make_empty(BoardValue(len(solid), visible_cells, priced, grades, 0, None, None, category_means=category_means))
 
-    # 件数或格数能支持预测；只有读到价格依据时，未见藏品才增厚自动报价。
     supported = np.maximum(visible_value + priced_extra, floor)
-    low = max(floor, weighted_percentile(supported, weights, 0.10))
-    projected = modeled
-    if priced and not ('count' in whole or 'cells' in whole):
-        excluded_grades = accounted_grades | absent_grades
+    projected = modeled.copy()
+    unseen_z_price = np.zeros(SCENARIOS)
+    unseen_z_cells = np.zeros(SCENARIOS)
+    unseen_z_count = np.zeros(SCENARIOS, dtype=int)
+    unseen_z_cats = np.full((SCENARIOS, 2), '', dtype=object)
+    non_z_missing = np.zeros(SCENARIOS)
+    non_z_density = 0.0
+    non_z_catalog: tuple[Collectible, ...] = ()
+    non_z_counts: tuple[tuple[str, int], ...] = ()
+    coverage_weight = min(1.0, visible_cells * 3 / BOARD_CAPACITY)
+    if whole_count is not None:
+        coverage_weight = max(0.6, coverage_weight)
+
+    if priced:
+        excluded_grades = frozenset(accounted_grades) | absent_grades
         excluded_categories = closed_categories | complete_categories
-        remaining_catalog = tuple(row for row in catalog if row.grade not in excluded_grades
-                                  and row.category not in excluded_categories)
-        density = remaining_density(remaining_catalog, visible_footprint, tuple(sorted(grade_counts.items())))
-        # 已由品质线索估算过的藏品，不能再补进未知格的预测。
-        missing = np.maximum(OCCUPANCY_PRIOR - np.maximum(used_cells, visible_cells) - accounted_cells, 0)
+        remaining_catalog = tuple(
+            row for row in catalog if row.grade not in excluded_grades
+            and row.category not in excluded_categories
+            and row.cells <= max_cells
+            and (item_ceiling is None or row.price <= item_ceiling)
+        )
+        non_z_catalog = tuple(row for row in remaining_catalog if row.grade != 'Z')
+        non_z_counts = tuple(sorted((grade, cnt) for grade, cnt in grade_counts.items() if grade != 'Z'))
+        non_z_density = remaining_density(non_z_catalog, visible_footprint, non_z_counts)
+        if 'Z' not in excluded_grades:
+            free_mask = empty_board_mask(visible_footprint)
+            z_catalog = tuple(row for row in remaining_catalog if row.grade == 'Z')
+            unseen_z_price, unseen_z_cells, unseen_z_count, unseen_z_cats = sample_unseen_z(
+                z_catalog, free_mask, qualities, used_cells, accounted_cells, visible_cells,
+                target_items=whole_count, seen_items=len(sampled), target_cells=whole_cells,
+                accounted_non_z_items=accounted_non_z_items,
+            )
+        base_used = np.maximum(used_cells, visible_cells)
         existing = np.maximum(extra - accounted_value, 0)
-        coverage_weight = min(1, visible_cells * 3 / BOARD_CAPACITY)
-        projected = modeled + np.maximum(missing * density - existing, 0) * coverage_weight
+        if whole_count is not None:
+            missing_total_items = max(0, whole_count - len(sampled))
+            rem_non_z_items = np.maximum(
+                0,
+                missing_total_items - unseen_z_count - np.round(accounted_non_z_items).astype(int),
+            )
+            hard_room = np.maximum(0, capacity_limit - base_used - accounted_cells - unseen_z_cells)
+            used_with_acct_z = base_used + accounted_cells + unseen_z_cells
+            unseen_non_z_price, non_z_missing = sample_unseen_non_z_items(
+                non_z_catalog, visible_footprint, non_z_counts, rem_non_z_items, hard_room,
+                target_cells=capacity_limit if whole_cells is not None else None,
+                used_plus_accounted_z=used_with_acct_z,
+            )
+            if float(non_z_missing.sum()) > 0:
+                non_z_density = float(unseen_non_z_price.sum() / non_z_missing.sum())
+            projected = modeled + np.maximum(unseen_non_z_price + unseen_z_price - existing, 0) * coverage_weight
+        else:
+            # 已知整盒总占格时，未见格直接精确收窄到整盒格数上限；否则使用 88–120 格先验。
+            occupancy_target = np.full(SCENARIOS, float(capacity_limit)) if whole_cells is not None else OCCUPANCY_PRIOR
+            non_z_missing = np.maximum(
+                occupancy_target - base_used - accounted_cells - unseen_z_cells,
+                0,
+            )
+            projected = modeled + np.maximum(non_z_missing * non_z_density + unseen_z_price - existing, 0) * coverage_weight
+
+    plausible = weights >= weights.max() * .01
     premium_range = None
     premium_indices = []
     for index in np.flatnonzero((qualities == 'Z').all(axis=0) & ~fixed):
         if any(amount is not None and mask[:, index].all() for _, _, _, mask, _, _, amount in groups):
             continue
-        lower, higher = int(prices[:, index].min()), int(prices[:, index].max())
+        plausible_prices = prices[plausible, index] if plausible.any() else prices[:, index]
+        lower, higher = int(plausible_prices.min()), int(plausible_prices.max())
         if higher <= lower:
             continue
         premium_indices.append(index)
         if premium_range is None or higher - lower > premium_range[3] - premium_range[2]:
             premium_range = sampled[index].row, sampled[index].col, lower, higher
 
-    forecast_weights = weights
-    bid_percentile = .25
     premium_joint_range = None
     if len(premium_indices) > 1:
-        # 使用同一情景的合计，排除权重不足最可信情景百分之一的极端组合。
         joint_prices = prices[:, premium_indices].sum(axis=1)
-        plausible = weights >= weights.max() * .01
         premium_joint_range = int(joint_prices[plausible].min()), int(joint_prices[plausible].max())
-    single_spread = premium_range[3] - premium_range[2] if premium_range else 0
-    joint_spread = premium_joint_range[1] - premium_joint_range[0] if premium_joint_range else 0
+
+    return ScenarioDistribution(
+        len(solid), visible_cells, priced, grades, inferred, category_means, None,
+        visible_footprint, len(solid), sampled, corrected, prices, qualities, categories, cells, fixed,
+        weights, supported, modeled, projected, extra, floor, used_cells,
+        frozenset(accounted_grades), absent_grades, closed_categories, complete_categories,
+        accounted_cells, accounted_value, unseen_z_price, unseen_z_cells, unseen_z_count, unseen_z_cats,
+        non_z_missing, non_z_density, non_z_catalog, non_z_counts, coverage_weight,
+        whole, max_cells, max_price, item_ceiling, top_grades, tuple(groups),
+        premium_range, premium_joint_range,
+    )
+
+
+RIVAL_SIGNAL_MIN_BID = 5_600_000
+RIVAL_SIGNAL_OFFSET = 500_000.0
+RIVAL_SIGNAL_SIGMA = 850_000.0
+RIVAL_SIGNAL_MIN_WEIGHT = 0.05
+
+
+def rival_bid_likelihood(dist: ScenarioDistribution, rival_highest: int | None) -> np.ndarray | None:
+    """当对手在终拍跟到高价档时，温和下调明显低于该出价的情景权重。"""
+    if rival_highest is None or rival_highest < RIVAL_SIGNAL_MIN_BID or dist.whole_value is not None:
+        return None
+    shortfall = np.maximum(0.0, (rival_highest - RIVAL_SIGNAL_OFFSET) - dist.projected)
+    return np.maximum(RIVAL_SIGNAL_MIN_WEIGHT, np.exp(-0.5 * (shortfall / RIVAL_SIGNAL_SIGMA) ** 2))
+
+
+def summarize_scenario_distribution(
+    dist: ScenarioDistribution | None, rival_highest: int | None = None,
+) -> dict[str, int | float] | None:
+    """提炼终拍情景分布的量化摘要，供对局记录保存与离线利润回测使用。"""
+    if dist is None:
+        return None
+    if dist.whole_value is not None:
+        total = dist.whole_value.prediction or dist.whole_value.low
+        return {'p10': total, 'p25': total, 'p50': total, 'p80': total, 'p90': total,
+                'mean': total, 'std': 0, 'unseen_z_prob': 0.0, 'unseen_z_mean': 0}
+    weights = dist.weights
+    if (likelihood := rival_bid_likelihood(dist, rival_highest)) is not None:
+        candidate = weights * likelihood
+        if float(candidate.sum()) > 0:
+            weights = candidate
+    total_w = float(weights.sum()) or 1.0
+    probs = weights / total_w
+    mean_v = float(np.sum(dist.projected * probs))
+    std_v = float(np.sqrt(np.sum(((dist.projected - mean_v) ** 2) * probs)))
+    return {
+        'p10': weighted_percentile(dist.projected, weights, 0.10),
+        'p25': weighted_percentile(dist.projected, weights, 0.25),
+        'p50': weighted_percentile(dist.projected, weights, 0.50),
+        'p80': weighted_percentile(dist.projected, weights, 0.80),
+        'p90': weighted_percentile(dist.projected, weights, 0.90),
+        'mean': round(mean_v),
+        'std': round(std_v),
+        'unseen_z_prob': round(float(np.sum((dist.unseen_z_count > 0) * probs)), 4),
+        'unseen_z_mean': round(float(np.sum(dist.unseen_z_price * probs))),
+        'non_z_density': round(float(dist.non_z_density)),
+    }
+
+
+def summarize_distribution(
+    dist: ScenarioDistribution, extra_weights: np.ndarray | None = None, *,
+    bid_percentile: float = .25, spread_discount: float = .10,
+    rival_highest: int | None = None,
+) -> BoardValue:
+    """根据给定情景权重与对手出价信号汇总 BoardValue。"""
+    if dist.whole_value is not None:
+        return dist.whole_value
+    weights = dist.weights if extra_weights is None else dist.weights * extra_weights
+    if (likelihood := rival_bid_likelihood(dist, rival_highest)) is not None:
+        weights = weights * likelihood
+    if float(weights.sum()) <= 0:
+        weights = dist.weights
+    low = max(dist.floor, weighted_percentile(dist.supported, weights, 0.10))
+    forecast_weights = weights
+    active_bid_pct = bid_percentile
+    single_spread = dist.premium_range[3] - dist.premium_range[2] if dist.premium_range else 0
+    joint_spread = dist.premium_joint_range[1] - dist.premium_joint_range[0] if dist.premium_joint_range else 0
     if max(single_spread, joint_spread) >= BID_STEP * 2:
         # 盘面越完整，越能判断高价分支是否是整盒偏差的主要来源。
         # 两档都进入情景区间。高价分支未确认时，预测更重视相对误差，报价取更低分位。
-        coverage = min(1.0, visible_cells / max(1, whole.get('cells', BOARD_CAPACITY)))
-        scale = max(1, weighted_percentile(projected, weights, .50))
-        forecast_weights = weights / (np.maximum(projected, 1) / scale) ** (2 * coverage)
-        bid_percentile -= .10 * coverage
-    bid_value = max(low, weighted_percentile(supported, weights, bid_percentile))
-    supported_prediction = max(bid_value, weighted_percentile(supported, weights, 0.50))
-    prediction = max(bid_value, weighted_percentile(projected, forecast_weights, 0.50))
-    upper = max(prediction, weighted_percentile(projected, weights, 0.80))
+        coverage = min(1.0, dist.cells / max(1, dist.whole.get('cells', BOARD_CAPACITY)))
+        scale = max(1, weighted_percentile(dist.projected, weights, .50))
+        forecast_weights = weights / (np.maximum(dist.projected, 1) / scale) ** (2 * coverage)
+        active_bid_pct = max(0.05, active_bid_pct - spread_discount * coverage)
+    bid_value = max(low, weighted_percentile(dist.supported, weights, active_bid_pct))
+    supported_prediction = max(bid_value, weighted_percentile(dist.supported, weights, 0.50))
+    prediction = max(bid_value, weighted_percentile(dist.projected, forecast_weights, 0.50))
+    upper = max(prediction, weighted_percentile(dist.projected, weights, 0.80))
     # 这是各情景的未见格补估中位数；不能直接当作两个预测中位数之差。
-    unseen_cell_value_median = weighted_percentile(projected - modeled, forecast_weights, 0.50)
-    return BoardValue(len(solid), visible_cells, priced, grades, low, prediction, None, bid_value, upper, inferred,
-                      supported_prediction, category_means, premium_range, unseen_cell_value_median, premium_joint_range)
+    unseen_cell_value_median = weighted_percentile(dist.projected - dist.modeled, forecast_weights, 0.50)
+    return BoardValue(
+        dist.items, dist.cells, dist.priced, dist.grade_cells, low, prediction, None, bid_value, upper,
+        dist.inferred, supported_prediction, dist.category_means, dist.premium_range,
+        unseen_cell_value_median, dist.premium_joint_range,
+    )
+
+
+def estimate_board(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
+                   catalog: tuple[Collectible, ...], *, rival_highest: int | None = None) -> BoardValue:
+    return summarize_distribution(simulate_board_scenarios(board, facts, catalog), rival_highest=rival_highest)

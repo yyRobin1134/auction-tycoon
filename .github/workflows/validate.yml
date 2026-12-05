@@ -12,3 +12,15 @@ permissions:
 jobs:
   validate:
     uses: OneDragon-Anyone/plugin-tools/.github/workflows/reusable-validate.yml@v1
+
+  unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install runtime test dependencies
+        run: pip install numpy opencv-python-headless
+      - name: Run unit and regression tests
+        run: python -m unittest discover -s tests -v

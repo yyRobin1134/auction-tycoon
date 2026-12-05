@@ -1,0 +1,554 @@
+from collections import Counter, defaultdict
+from dataclasses import asdict, dataclass, replace
+import json
+from pathlib import Path
+import re
+from typing import TYPE_CHECKING
+
+import cv2
+import numpy as np
+
+from .revealed_matcher import _atlas_matches
+from .screen import MONEY, Text, amount, clean, inside, player_badge
+
+if TYPE_CHECKING:
+    from .facts import Fact
+    from .valuation import Collectible
+
+
+GRID_X0 = 887.5
+GRID_Y0 = 290.0
+GRID_DX = 51.5
+GRID_DY = 51.5
+GRID_COLS = 12
+GRID_ROWS = 10
+
+OUTCOME_TITLES = {
+    '满载而归': 'won',
+    '失之交臂': 'lost',
+    '焉知非福': 'compensated',
+}
+SLOT_CENTERS = (490, 625, 760)
+SELF_BADGE_POS = (447, 667)
+
+
+@dataclass(frozen=True)
+class SettlementItem:
+    row: int
+    col: int
+    width: int
+    height: int
+    grade: str
+    category: str | None = None
+    price: int | None = None
+    confidence: float = 0.0
+    ambiguous: bool = True
+
+
+@dataclass(frozen=True)
+class SettlementSummary:
+    outcome: str | None
+    blind_box_value: int | None
+    winner_spend: int | None
+    winner_profit: int | None
+    own_pnl: int | None
+    rival_pnls: tuple[int, ...]
+    items: tuple[SettlementItem, ...]
+    total_cells: int
+    grade_counts: tuple[tuple[str, int], ...]
+    ready: bool
+    reconciled: bool = True
+    residual: int = 0
+
+
+def _signed_amount(raw: str) -> int | None:
+    text = clean(raw)
+    if not text:
+        return None
+    sign = -1 if text[0] in ('-', '－', '—') else 1
+    body = text.lstrip('+-－—')
+    if not re.fullmatch(MONEY, body):
+        return None
+    val = amount(body)
+    return sign * val if val is not None else None
+
+
+def _box_signed(words: list[Text], x1: int, y1: int, x2: int, y2: int) -> int | None:
+    vals = []
+    for word in inside(words, x1, y1, x2, y2):
+        val = _signed_amount(word.value)
+        if val is not None:
+            vals.append(val)
+    return vals[0] if len(set(vals)) == 1 else None
+
+
+def _box_unsigned(words: list[Text], x1: int, y1: int, x2: int, y2: int) -> int | None:
+    vals = []
+    for word in inside(words, x1, y1, x2, y2):
+        val = amount(word.value)
+        if val is not None:
+            vals.append(val)
+    return vals[0] if len(set(vals)) == 1 else None
+
+
+def _classify_settlement_grade(rim: np.ndarray, full: np.ndarray) -> str:
+    col = rim[(rim[:, 2] > 50) & (rim[:, 1] > 35)]
+    if len(col) < 6:
+        col = full[(full[:, 2] > 55) & (full[:, 1] > 45)]
+    if len(col) == 0:
+        return '?'
+    red_frac = float(((col[:, 0] <= 10) | (col[:, 0] >= 170)).mean())
+    if red_frac > 0.5:
+        return 'Z'
+    hue = float(np.median(col[:, 0]))
+    if 11 <= hue <= 38:
+        return 'S'
+    if 40 <= hue <= 95:
+        return 'C'
+    if 96 <= hue <= 124:
+        return 'B'
+    if 125 <= hue <= 168:
+        return 'A'
+    return '?'
+
+
+def segment_settlement_items(image: np.ndarray, *, match_items: bool = True) -> tuple[int, tuple[SettlementItem, ...]]:
+    """从 1920×1080 结算界面右侧的 12×10 网格切分每件已揭晓藏品并可选做 SIFT 匹配。"""
+    if not isinstance(image, np.ndarray) or image.shape != (1080, 1920, 3) or image.dtype != np.uint8:
+        return 0, ()
+    hsv = cv2.cvtColor(image, cv2.COLOR_RGB2HSV)
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+
+    occ = [[False] * GRID_COLS for _ in range(GRID_ROWS)]
+    for r in range(GRID_ROWS):
+        for c in range(GRID_COLS):
+            x1, y1 = round(GRID_X0 + c * GRID_DX) + 3, round(GRID_Y0 + r * GRID_DY) + 3
+            x2, y2 = round(GRID_X0 + (c + 1) * GRID_DX) - 6, round(GRID_Y0 + (r + 1) * GRID_DY) - 6
+            patch_v = hsv[y1:y2, x1:x2, 2]
+            patch_s = hsv[y1:y2, x1:x2, 1]
+            if np.percentile(patch_v, 95) > 38 or np.percentile(patch_s, 90) > 45:
+                occ[r][c] = True
+
+    def has_v_seam(r: int, c: int) -> bool:
+        sx = round(GRID_X0 + (c + 1) * GRID_DX) - 2
+        y1, y2 = round(GRID_Y0 + r * GRID_DY) + 5, round(GRID_Y0 + (r + 1) * GRID_DY) - 8
+        return float((gray[y1:y2, sx - 2:sx + 3].min(axis=1) < 45).mean()) > 0.80
+
+    def has_h_seam(r: int, c: int) -> bool:
+        sy = round(GRID_Y0 + (r + 1) * GRID_DY) - 2
+        x1, x2 = round(GRID_X0 + c * GRID_DX) + 5, round(GRID_X0 + (c + 1) * GRID_DX) - 8
+        return float((gray[sy - 2:sy + 3, x1:x2].min(axis=0) < 45).mean()) > 0.80
+
+    def cell_patches(r: int, c: int) -> tuple[np.ndarray, np.ndarray]:
+        x1, y1 = round(GRID_X0 + c * GRID_DX) + 2, round(GRID_Y0 + r * GRID_DY) + 2
+        x2, y2 = round(GRID_X0 + (c + 1) * GRID_DX) - 5, round(GRID_Y0 + (r + 1) * GRID_DY) - 5
+        p = hsv[y1:y2, x1:x2]
+        rim = np.concatenate([
+            p[:4, :, :].reshape(-1, 3), p[-4:, :, :].reshape(-1, 3),
+            p[:, :4, :].reshape(-1, 3), p[:, -4:, :].reshape(-1, 3),
+        ])
+        return rim, p.reshape(-1, 3)
+
+    visited = [[False] * GRID_COLS for _ in range(GRID_ROWS)]
+    items: list[SettlementItem] = []
+    for r in range(GRID_ROWS):
+        for c in range(GRID_COLS):
+            if not occ[r][c] or visited[r][c]:
+                continue
+            stack = [(r, c)]
+            comp: list[tuple[int, int]] = []
+            visited[r][c] = True
+            while stack:
+                cr, cc = stack.pop()
+                comp.append((cr, cc))
+                if cc + 1 < GRID_COLS and occ[cr][cc + 1] and not visited[cr][cc + 1] and not has_v_seam(cr, cc):
+                    visited[cr][cc + 1] = True
+                    stack.append((cr, cc + 1))
+                if cc - 1 >= 0 and occ[cr][cc - 1] and not visited[cr][cc - 1] and not has_v_seam(cr, cc - 1):
+                    visited[cr][cc - 1] = True
+                    stack.append((cr, cc - 1))
+                if cr + 1 < GRID_ROWS and occ[cr + 1][cc] and not visited[cr + 1][cc] and not has_h_seam(cr, cc):
+                    visited[cr + 1][cc] = True
+                    stack.append((cr + 1, cc))
+                if cr - 1 >= 0 and occ[cr - 1][cc] and not visited[cr - 1][cc] and not has_h_seam(cr - 1, cc):
+                    visited[cr - 1][cc] = True
+                    stack.append((cr - 1, cc))
+            rs = [cell[0] for cell in comp]
+            cs = [cell[1] for cell in comp]
+            r0, c0 = min(rs), min(cs)
+            w, h = max(cs) - c0 + 1, max(rs) - r0 + 1
+            if len(comp) != w * h:
+                continue
+            patches = [cell_patches(cr, cc) for cr, cc in comp]
+            rim = np.concatenate([p[0] for p in patches])
+            full = np.concatenate([p[1] for p in patches])
+            grade = _classify_settlement_grade(rim, full)
+            category: str | None = None
+            price: int | None = None
+            confidence = 0.0
+            ambiguous = True
+            if match_items and grade in ('Z', 'S', 'A', 'B', 'C'):
+                x1, y1 = round(GRID_X0 + c0 * GRID_DX), round(GRID_Y0 + r0 * GRID_DY)
+                x2, y2 = round(GRID_X0 + (c0 + w) * GRID_DX) - 4, round(GRID_Y0 + (r0 + h) * GRID_DY) - 4
+                crop = cv2.resize(
+                    image[y1:y2, x1:x2],
+                    (round(w * 67.7) - 5, round(h * 67.8) - 5),
+                    interpolation=cv2.INTER_CUBIC,
+                )
+                scores: dict[tuple[str, int], tuple[int, int]] = {}
+                for cand_w, cand_h in ((w, h),) if w == h else ((w, h), (h, w)):
+                    for cat, p_val, sup, tot in _atlas_matches(crop, grade, cand_w, cand_h, min_features=6, min_matches=3):
+                        key = (cat, p_val)
+                        cand = (sup, tot)
+                        if cand > scores.get(key, (0, 0)):
+                            scores[key] = cand
+                if scores:
+                    ordered = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
+                    (category, price), (support, total) = ordered[0]
+                    rival = ordered[1][1][0] if len(ordered) > 1 else 0
+                    confidence = support / total if total else 0.0
+                    ambiguous = not (support >= 8 and confidence >= 0.60 and support >= 1.8 * rival and support - rival >= 4)
+            items.append(SettlementItem(r0, c0, w, h, grade, category, price, round(confidence, 4), ambiguous))
+    total_cells = sum(sum(row) for row in occ)
+    return total_cells, tuple(sorted(items, key=lambda item: (item.row, item.col)))
+
+
+def parse_settlement_summary(
+    raw_words: list[Text], image: np.ndarray | None, *, match_items: bool = True,
+) -> SettlementSummary:
+    words = [Text(clean(word.value), word.x, word.y) for word in raw_words]
+    title_words = inside(words, 750, 135, 1180, 272)
+    outcome = next((val for word in title_words for key, val in OUTCOME_TITLES.items() if key in word.value), None)
+    blind_box_value = _box_unsigned(words, 430, 475, 602, 525)
+    winner_spend = _box_unsigned(words, 648, 475, 822, 525)
+    winner_profit = _box_signed(words, 510, 570, 735, 625)
+
+    own_pnl: int | None = winner_profit if outcome == 'won' else None
+    rival_pnls: list[int] = []
+    slot_pnls: list[int] = []
+    for slot_x in SLOT_CENTERS:
+        label_words = inside(words, slot_x - 45, 720, slot_x + 45, 760)
+        pnl = _box_signed(words, slot_x - 62, 758, slot_x + 62, 805)
+        if pnl is not None:
+            slot_pnls.append(pnl)
+        is_1p = any(word.value == '1p' for word in label_words)
+        if not is_1p and image is not None and slot_x == SLOT_CENTERS[0] and outcome in ('lost', 'compensated'):
+            is_1p = player_badge(image, *SELF_BADGE_POS) == 'red'
+        if outcome != 'won' and is_1p and own_pnl is None:
+            own_pnl = pnl
+        elif pnl is not None:
+            rival_pnls.append(pnl)
+
+    total_cells, items = segment_settlement_items(image, match_items=match_items) if image is not None else (0, ())
+    grade_counts = tuple(sorted(Counter(item.grade for item in items if item.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
+    ready = (
+        outcome is not None
+        and blind_box_value is not None
+        and winner_spend is not None
+        and (len(slot_pnls) >= 2 or outcome == 'won')
+    )
+    return SettlementSummary(
+        outcome=outcome,
+        blind_box_value=blind_box_value,
+        winner_spend=winner_spend,
+        winner_profit=winner_profit,
+        own_pnl=own_pnl,
+        rival_pnls=tuple(rival_pnls),
+        items=items,
+        total_cells=total_cells,
+        grade_counts=grade_counts,
+        ready=ready,
+    )
+
+
+def _passes_known_facts(items: tuple[SettlementItem, ...], total_cells: int, known_facts: tuple['Fact', ...]) -> bool:
+    if not known_facts:
+        return True
+    item_area = sum(item.width * item.height for item in items)
+    full_board = abs(item_area - total_cells) <= 1 and all(item.price is not None for item in items)
+    for fact in known_facts:
+        if fact.scope not in ('grade', 'category', 'all') or fact.metric not in ('total', 'per_item', 'per_cell', 'count'):
+            continue
+        if fact.scope == 'all':
+            matched = items
+        elif fact.scope == 'grade':
+            matched = tuple(item for item in items if item.grade == fact.group)
+        else:
+            matched = tuple(item for item in items if item.category == fact.group)
+        if not full_board:
+            continue
+        if fact.metric == 'count' and len(matched) != fact.value:
+            return False
+        if fact.metric == 'total':
+            total = sum(item.price or 0 for item in matched)
+            if abs(total - fact.value) > max(50, len(matched)):
+                return False
+        elif fact.metric == 'per_item' and matched:
+            total = sum(item.price or 0 for item in matched)
+            if abs(total - fact.value * len(matched)) > max(100, len(matched) * 2):
+                return False
+        elif fact.metric == 'per_cell' and matched:
+            cells = sum(item.width * item.height for item in matched)
+            total = sum(item.price or 0 for item in matched)
+            if abs(total - fact.value * cells) > max(100, cells * 2):
+                return False
+    return True
+
+
+def reconcile_settlement(
+    summary: SettlementSummary,
+    catalog: tuple['Collectible', ...],
+    known_facts: tuple['Fact', ...] = (),
+    *,
+    max_changes: int = 3,
+    confidence_cutoff: float = 0.75,
+) -> SettlementSummary:
+    """结合图鉴候选价与局内确认线索对结算明细做对账校验，消除歧义样本污染。"""
+    if not summary.ready or summary.blind_box_value is None or not summary.items:
+        return replace(summary, reconciled=False, residual=summary.blind_box_value or 0)
+    if any(item.price is None for item in summary.items):
+        current_sum = sum(item.price or 0 for item in summary.items)
+        return replace(summary, reconciled=False, residual=summary.blind_box_value - current_sum)
+
+    current_sum = sum(item.price or 0 for item in summary.items)
+    gap = summary.blind_box_value - current_sum
+    if gap == 0 and _passes_known_facts(summary.items, summary.total_cells, known_facts):
+        return replace(summary, reconciled=True, residual=0)
+
+    # 仅对含歧义或低置信度的条目展开图鉴候选替代搜索。
+    candidates_per_item: list[tuple[int, list[tuple[str, int, int]]]] = []
+    for idx, item in enumerate(summary.items):
+        if not item.ambiguous and item.confidence >= confidence_cutoff:
+            continue
+        dims = {(item.width, item.height), (item.height, item.width)}
+        seen_pairs: set[tuple[str, int]] = set()
+        same_cat: list[tuple[str, int, int]] = []
+        cross_cat: list[tuple[str, int, int]] = []
+        for row in catalog:
+            if row.grade != item.grade or (row.width, row.height) not in dims:
+                continue
+            pair = (row.category, row.price)
+            if pair in seen_pairs or (row.category == item.category and row.price == item.price):
+                continue
+            seen_pairs.add(pair)
+            if row.category == item.category:
+                same_cat.append((row.category, row.price, 0))
+            else:
+                cross_cat.append((row.category, row.price, 1))
+        opts = same_cat + cross_cat
+        if opts:
+            candidates_per_item.append((idx, opts))
+
+    base_items = list(summary.items)
+
+    def finalize_solution(changes: list[tuple[int, str, int, int]]) -> SettlementSummary | None:
+        updated = list(base_items)
+        for idx, cat, price, _ in changes:
+            old = updated[idx]
+            updated[idx] = replace(old, category=cat, price=price, ambiguous=False)
+        res_items = tuple(updated)
+        if not _passes_known_facts(res_items, summary.total_cells, known_facts):
+            return None
+        grades = tuple(sorted(Counter(i.grade for i in res_items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
+        return replace(summary, items=res_items, grade_counts=grades, reconciled=True, residual=0)
+
+    def try_changes(changes: list[tuple[int, str, int, int]]) -> tuple[int, SettlementSummary] | None:
+        solved = finalize_solution(changes)
+        if solved is None:
+            return None
+        penalty = sum(c[3] for c in changes)
+        return penalty, solved
+
+    for target_k in range(1, max_changes + 1):
+        solutions: list[tuple[int, SettlementSummary]] = []
+        if target_k == 1:
+            for idx, opts in candidates_per_item:
+                cur_p = base_items[idx].price or 0
+                for cat, price, pen in opts:
+                    if price - cur_p == gap:
+                        if cand := try_changes([(idx, cat, price, pen)]):
+                            solutions.append(cand)
+        elif target_k == 2:
+            for a in range(len(candidates_per_item)):
+                ia, opts_a = candidates_per_item[a]
+                pa0 = base_items[ia].price or 0
+                for cat_a, pa, pen_a in opts_a:
+                    da = pa - pa0
+                    for b in range(a + 1, len(candidates_per_item)):
+                        ib, opts_b = candidates_per_item[b]
+                        pb0 = base_items[ib].price or 0
+                        for cat_b, pb, pen_b in opts_b:
+                            if da + (pb - pb0) == gap:
+                                if cand := try_changes([(ia, cat_a, pa, pen_a), (ib, cat_b, pb, pen_b)]):
+                                    solutions.append(cand)
+        elif target_k == 3:
+            pair_map: dict[int, list[tuple[int, tuple[int, str, int, int], tuple[int, str, int, int]]]] = defaultdict(list)
+            for a in range(len(candidates_per_item)):
+                ia, opts_a = candidates_per_item[a]
+                pa0 = base_items[ia].price or 0
+                for cat_a, pa, pen_a in opts_a:
+                    da = pa - pa0
+                    for b in range(a + 1, len(candidates_per_item)):
+                        ib, opts_b = candidates_per_item[b]
+                        pb0 = base_items[ib].price or 0
+                        for cat_b, pb, pen_b in opts_b:
+                            pair_map[da + (pb - pb0)].append((ib, (ia, cat_a, pa, pen_a), (ib, cat_b, pb, pen_b)))
+            for c in range(2, len(candidates_per_item)):
+                ic, opts_c = candidates_per_item[c]
+                pc0 = base_items[ic].price or 0
+                for cat_c, pc, pen_c in opts_c:
+                    need = gap - (pc - pc0)
+                    for ib, ch_a, ch_b in pair_map.get(need, ()):
+                        if ib < ic:
+                            if cand := try_changes([ch_a, ch_b, (ic, cat_c, pc, pen_c)]):
+                                solutions.append(cand)
+                            if len(solutions) >= 24:
+                                break
+                if len(solutions) >= 24:
+                    break
+        if solutions:
+            solutions.sort(key=lambda pair: pair[0])
+            return solutions[0][1]
+
+    return replace(summary, reconciled=False, residual=gap)
+
+
+def save_settlement_sample(
+    data_dir: Path, stamp: str, image: np.ndarray, summary: SettlementSummary, extra_meta: dict | None = None,
+) -> Path:
+    """将完整结算画面与对账结果写入数据集，未对账一致时不写裁图以防误标记污染。"""
+    settlement_dir = data_dir / 'settlements'
+    settlement_dir.mkdir(parents=True, exist_ok=True)
+    image_path = settlement_dir / f'{stamp}.png'
+    ok, encoded = cv2.imencode('.png', cv2.cvtColor(image, cv2.COLOR_RGB2BGR))
+    if ok:
+        image_path.write_bytes(encoded.tobytes())
+
+    if summary.reconciled:
+        crops_root = data_dir / 'crops'
+        for item in summary.items:
+            if item.grade not in ('Z', 'S', 'A', 'B', 'C'):
+                continue
+            if item.ambiguous and item.grade != 'Z':
+                continue
+            x1, y1 = round(GRID_X0 + item.col * GRID_DX), round(GRID_Y0 + item.row * GRID_DY)
+            x2 = round(GRID_X0 + (item.col + item.width) * GRID_DX) - 4
+            y2 = round(GRID_Y0 + (item.row + item.height) * GRID_DY) - 4
+            tag = f'{item.grade}_{item.category or "unknown"}_{item.width}x{item.height}_{item.price or 0}'
+            crop_dir = crops_root / tag
+            crop_dir.mkdir(parents=True, exist_ok=True)
+            crop_ok, crop_buf = cv2.imencode('.png', cv2.cvtColor(image[y1:y2, x1:x2], cv2.COLOR_RGB2BGR))
+            if crop_ok:
+                (crop_dir / f'{stamp}_r{item.row}c{item.col}.png').write_bytes(crop_buf.tobytes())
+
+    record = {
+        'stamp': stamp,
+        'image': str(image_path),
+        'outcome': summary.outcome,
+        'blind_box_value': summary.blind_box_value,
+        'winner_spend': summary.winner_spend,
+        'winner_profit': summary.winner_profit,
+        'own_pnl': summary.own_pnl,
+        'rival_pnls': list(summary.rival_pnls),
+        'total_cells': summary.total_cells,
+        'grade_counts': dict(summary.grade_counts),
+        'z_count': dict(summary.grade_counts).get('Z', 0),
+        'reconciled': summary.reconciled,
+        'residual': summary.residual,
+        'items': [asdict(item) for item in summary.items],
+    }
+    if extra_meta:
+        record.update(extra_meta)
+    dataset_path = settlement_dir / 'dataset.jsonl'
+    with dataset_path.open('a', encoding='utf-8') as handle:
+        handle.write(json.dumps(record, ensure_ascii=False) + '\n')
+    return dataset_path
+
+
+def reconcile_dataset_file(
+    data_dir: Path, catalog: tuple['Collectible', ...],
+) -> dict[str, int]:
+    """重新对账并清洗已有 dataset.jsonl 与误标记 crops 目录。"""
+    from .board import BoardItem
+    from .facts import Fact, validate_fact
+
+    dataset_path = data_dir / 'settlements' / 'dataset.jsonl'
+    if not dataset_path.is_file():
+        return {'total': 0, 'reconciled': 0, 'unreconciled': 0}
+
+    rows = [json.loads(line) for line in dataset_path.read_text(encoding='utf-8').splitlines() if line.strip()]
+    updated_rows: list[dict] = []
+    valid_crops: dict[str, set[str]] = {}
+    reconciled_cnt = 0
+    for row in rows:
+        stamp = str(row.get('stamp') or '')
+        known_facts: tuple[Fact, ...] = ()
+        match_file = row.get('match_file')
+        if match_file and Path(match_file).is_file():
+            match_data = json.loads(Path(match_file).read_text(encoding='utf-8'))
+            raw_facts = []
+            for snap in match_data.get('final_snapshots') or []:
+                raw_facts = snap.get('facts') or raw_facts
+            candidate_facts = tuple(Fact(f['scope'], f['group'], f['metric'], int(f['value'])) for f in raw_facts)
+            item_board = tuple(
+                BoardItem(
+                    r['row'], r['col'], r['width'], r['height'], r['width'] * r['height'],
+                    r['grade'], r.get('category'), (), True, True, r.get('price'),
+                )
+                for r in row.get('items', [])
+            )
+            known_facts = tuple(f for f in candidate_facts if validate_fact(f, catalog, item_board) is None)
+
+        items = tuple(
+            SettlementItem(
+                r['row'], r['col'], r['width'], r['height'], r['grade'],
+                r.get('category'), r.get('price'), float(r.get('confidence', 0.0)), bool(r.get('ambiguous', True)),
+            )
+            for r in row.get('items', [])
+        )
+        summary = SettlementSummary(
+            outcome=row.get('outcome'),
+            blind_box_value=row.get('blind_box_value'),
+            winner_spend=row.get('winner_spend'),
+            winner_profit=row.get('winner_profit'),
+            own_pnl=row.get('own_pnl'),
+            rival_pnls=tuple(row.get('rival_pnls') or ()),
+            items=items,
+            total_cells=int(row.get('total_cells') or 0),
+            grade_counts=tuple((k, int(v)) for k, v in (row.get('grade_counts') or {}).items()),
+            ready=bool(row.get('blind_box_value') is not None and items),
+        )
+        rec = reconcile_settlement(summary, catalog, known_facts)
+        row['reconciled'] = rec.reconciled
+        row['residual'] = rec.residual
+        if rec.reconciled:
+            reconciled_cnt += 1
+            row['items'] = [asdict(item) for item in rec.items]
+            row['grade_counts'] = dict(rec.grade_counts)
+            if stamp:
+                tags = valid_crops.setdefault(stamp, set())
+                for item in rec.items:
+                    if item.grade in ('Z', 'S', 'A', 'B', 'C') and (not item.ambiguous or item.grade == 'Z'):
+                        tags.add(f'{item.grade}_{item.category or "unknown"}_{item.width}x{item.height}_{item.price or 0}/'
+                                 f'{stamp}_r{item.row}c{item.col}.png')
+        updated_rows.append(row)
+
+    crops_root = data_dir / 'crops'
+    if crops_root.is_dir():
+        for tag_dir in crops_root.iterdir():
+            if not tag_dir.is_dir() or tag_dir.name.startswith('board_'):
+                continue
+            for crop_file in tag_dir.glob('*.png'):
+                stamp = '_'.join(crop_file.stem.split('_')[:2])
+                if stamp in {str(r.get('stamp') or '') for r in updated_rows}:
+                    expected_rel = f'{tag_dir.name}/{crop_file.name}'
+                    if expected_rel not in valid_crops.get(stamp, set()):
+                        crop_file.unlink()
+            if not any(tag_dir.iterdir()):
+                tag_dir.rmdir()
+
+    dataset_path.write_text(
+        ''.join(json.dumps(r, ensure_ascii=False) + '\n' for r in updated_rows),
+        encoding='utf-8',
+    )
+    return {'total': len(updated_rows), 'reconciled': reconciled_cnt, 'unreconciled': len(updated_rows) - reconciled_cnt}

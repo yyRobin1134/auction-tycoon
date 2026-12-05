@@ -7,7 +7,7 @@ import cv2
 from .strategy import BID_STEP, STARTING_BID, Clue, Evidence, Phase
 
 
-MONEY = r'(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?(?:万)?'
+MONEY = r'(?:[1-9][0-9]{0,2}(?:[,.][0-9]{3})+|[0-9]+)(?:\.[0-9]+)?(?:万)?'
 RANGE = re.compile(rf'(?<![\d,.])({MONEY})(?:[-–—~至到])({MONEY})(?![\d,.])')
 CATEGORIES = ('战术装备', '工业物资', '珠宝饰品', '音像文件', '收藏纪念', '日用服饰')
 GRADES = ('z', 's', 'a', 'b', 'c')
@@ -18,18 +18,37 @@ def clean(text: str) -> str:
     return re.sub(r'\s+', '', normalize('NFKC', text)).casefold()
 
 
-def amount(text: str) -> int | None:
+_THOUSAND_GROUPED = re.compile(r'^[1-9][0-9]{0,2}(?:[,.][0-9]{3})+$')
+_DECIMAL_AMOUNT = re.compile(r'^([1-9][0-9]{0,2}(?:[,.][0-9]{3})+|[0-9]+)\.([0-9]{1,2})$')
+
+
+def _strip_separators(text: str) -> int:
+    return int(text.replace(',', '').replace('.', ''))
+
+
+def amount(text: str, *, allow_decimal: bool = False) -> int | None:
     text = clean(text)
-    if not re.fullmatch(MONEY, text) or ('.' in text and not text.endswith('万')):
+    if not re.fullmatch(MONEY, text):
         return None
-    digits = text.replace(',', '')
-    if digits.endswith('万'):
-        whole, _, fraction = digits[:-1].partition('.')
-        if len(fraction) > 4:
-            return None
-        value = int(whole) * 10_000 + int(fraction.ljust(4, '0'))
+    if text.endswith('万'):
+        body = text[:-1]
+        if _THOUSAND_GROUPED.fullmatch(body):
+            value = _strip_separators(body) * 10_000
+        else:
+            whole, _, fraction = body.partition('.')
+            if not re.fullmatch(r'(?:[1-9][0-9]{0,2}(?:,[0-9]{3})+|[0-9]+)', whole) or len(fraction) > 4:
+                return None
+            value = int(whole.replace(',', '')) * 10_000 + int(fraction.ljust(4, '0'))
+        return value if value <= 100_000_000 else None
+    if _THOUSAND_GROUPED.fullmatch(text):
+        value = _strip_separators(text)
+    elif '.' not in text:
+        value = int(text.replace(',', ''))
+    elif allow_decimal and (match := _DECIMAL_AMOUNT.fullmatch(text)):
+        whole = _strip_separators(match[1]) if _THOUSAND_GROUPED.fullmatch(match[1]) else int(match[1].replace(',', ''))
+        value = round(whole + int(match[2]) / (10 ** len(match[2])))
     else:
-        value = int(digits)
+        return None
     return value if value <= 100_000_000 else None
 
 
@@ -84,6 +103,24 @@ class View:
 
 def inside(words: list[Text], x1: int, y1: int, x2: int, y2: int) -> list[Text]:
     return [word for word in words if x1 <= word.x <= x2 and y1 <= word.y <= y2]
+
+
+def join_lines(words: list[Text], row_gap: int = 10) -> list[tuple[int, int, str]]:
+    """按纵向位置合并同一行的 OCR 片段，避免跨箱拆开数字或错位排序。"""
+    if not words:
+        return []
+    ordered = sorted(words, key=lambda word: (word.y, word.x))
+    rows: list[list[Text]] = []
+    for word in ordered:
+        if rows and abs(word.y - rows[-1][0].y) <= row_gap:
+            rows[-1].append(word)
+        else:
+            rows.append([word])
+    joined = []
+    for row in rows:
+        row.sort(key=lambda word: word.x)
+        joined.append((row[0].y, row[0].x, ''.join(word.value for word in row)))
+    return joined
 
 
 def exact(words: list[Text], labels: tuple[str, ...]) -> Text | None:
@@ -182,10 +219,10 @@ def evidence_from(words: list[Text]) -> Evidence:
         candidate_average = number(inside(words, 1195, 860, 1780, 925), ('所有藏品平均价值',))
         if candidate_average is not None:
             average.add(candidate_average)
-    for word in words:
-        line = word.value
+    for _, _, line in join_lines(words):
         match = re.search(rf'(?:总价值|价值总和|总价|平均价值|单件价值|价值)(?:为|是|:)?({MONEY})[。.!]?$', line)
-        value = amount(match[1]) if match else None
+        allow_dec = '平均' in line
+        value = amount(match[1], allow_decimal=allow_dec) if match else None
         if value is None:
             continue
         if '候选' in line and '平均价值' in line:
@@ -219,8 +256,7 @@ def read_clues(words: list[Text], phase: Phase, image) -> tuple[Clue, ...]:
         button = exact(inside(row, 1615, top + 85, 1820, top + 204), verbs)
         if button is None or not button_is_lit(image, button.x, button.y):
             continue
-        title = ''.join(word.value for word in sorted(inside(row, 1310, top, 1790, top + 86),
-                                                     key=lambda word: (word.y // 24, word.x))).rstrip('。.!?')
+        title = ''.join(text for _, _, text in join_lines(inside(row, 1310, top, 1790, top + 86))).rstrip('。.!?')
         price_row = inside(row, 1330, button.y - 24, 1620, button.y + 22)
         free = phase == 'buy' and (button.value == '免费领取' or exact(price_row, ('免费',)) is not None)
         price = 0 if free else number(price_row, ('价格', '最低出价', '下次出价', '竞拍价'))
@@ -242,8 +278,7 @@ def read_clue_cards(words: list[Text], phase: Phase, image, purchased: bool = Fa
         button_row = inside(row, 1615, top + 85, 1820, top + 204)
         button = exact(button_row, verbs)
         disabled = exact(button_row, ('已达上限',))
-        title = ''.join(word.value for word in sorted(inside(row, 1310, top, 1790, top + 86),
-                                                     key=lambda word: (word.y // 24, word.x))).rstrip('。.!?')
+        title = ''.join(text for _, _, text in join_lines(inside(row, 1310, top, 1790, top + 86))).rstrip('。.!?')
         anchor = button or disabled
         price = highest = None
         if anchor or title:
@@ -278,7 +313,8 @@ def read_view(raw_words: list[Text], image=None, read_highest=None, read_timer=N
     overlay = inside(words, 420, 110, 1500, 910)
     result_title = inside(words, 750, 135, 1180, 272)
     result_values = inside(words, 390, 330, 765, 570)
-    if (any(word.value in ('bidwon', 'bidlost', 'bidiost', 'bidlose', '失之交臂', '竞拍结算') for word in result_title)
+    if (any(word.value in ('bidwon', 'bidlost', 'bidiost', 'bidlose', '满载而归', '失之交臂', '焉知非福', '竞拍结算')
+            for word in result_title)
             and any('盲盒价值' in word.value for word in result_values)):
         return View('settlement', evidence)
     rejection = next((word for word in inside(overlay, 590, 290, 1370, 680)

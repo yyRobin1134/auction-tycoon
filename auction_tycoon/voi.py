@@ -1,0 +1,533 @@
+from collections import defaultdict
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+import numpy as np
+
+from itertools import combinations
+import re
+
+from .board import BoardItem
+from .facts import (Fact, clue_scope, clue_title_key, is_highest_complete_clue, is_highest_grade_question,
+                    is_highest_shape_clue, is_highest_value_reveal_clue, match_max_cells_clue, question_metric)
+from .strategy import BID_STEP, Clue, ENTRY_FEE, STARTING_BID, clue_reveal_count
+from .screen import CATEGORIES
+from .valuation import ARCHIVED_GRADE_COUNTS, GRADE_ORDER, SCENARIOS, Collectible, ScenarioDistribution
+
+# 18 局去重结算样本的对手获拍支出分位与 对手支出/盲盒实值 比例分位（兼顾溢价陷阱风险）。
+RIVAL_SPEND_QUANTILES: tuple[float, ...] = (
+    3_500_000.0, 3_800_000.0, 4_350_000.0, 5_550_000.0, 5_740_000.0, 6_050_000.0, 7_150_000.0,
+)
+RIVAL_RATIO_QUANTILES: tuple[float, ...] = (0.60, 0.69, 0.72, 0.84, 0.89, 1.15, 1.27)
+VOI_LOSS_WEIGHT = 2.0
+VOI_BID_GRID = np.concatenate(([0.0], np.arange(STARTING_BID, 10_600_000 + BID_STEP, BID_STEP, dtype=float)))
+_NON_Z_GRADES = ('C', 'B', 'A', 'S')
+
+
+@dataclass(frozen=True)
+class VoiEvaluation:
+    """单张候选线索的信息价值（VOI）评估结果。"""
+    title: str
+    kind: str
+    voi: int
+    net_value: int
+    reason: str
+    supported: bool = True
+
+
+@dataclass(frozen=True)
+class VoiContext:
+    """单回合多张候选卡共用的场景收益矩阵与未见区分布缓存。"""
+    values: np.ndarray
+    weights: np.ndarray
+    pnl: np.ndarray
+    nz_cells_grade: np.ndarray
+    nz_avg_cells: np.ndarray
+    nz_densities: dict[str, float]
+    cat_cell_shares: Mapping[str, float]
+    total_cell_weight: float
+    cat_val_shares: Mapping[str, float]
+    total_val_weight: float
+    reveal_noises: tuple[np.ndarray, ...]
+
+
+def _is_highest_grade_query(line: str) -> bool:
+    if '价值' in line or '占格' in line:
+        return False
+    clean = line.replace('?', '').replace('？', '').strip()
+    return is_highest_grade_question(line) or ('最高品质' in clean and '为' in clean)
+
+
+def _unclipped_values(dist: ScenarioDistribution) -> np.ndarray:
+    """计算未做早盘覆盖率折减的场景全盘价值，准确反映首轮揭示线索消减的不确定度。"""
+    if dist.whole_value is not None or not dist.priced or ('count' in dist.whole or 'cells' in dist.whole):
+        return np.maximum(dist.floor, dist.projected)
+    existing = np.maximum(dist.extra - dist.accounted_value, 0.0)
+    unseen = np.maximum(dist.non_z_missing * dist.non_z_density + dist.unseen_z_price - existing, 0.0)
+    return np.maximum(dist.floor, dist.modeled + unseen)
+
+
+def _pnl_matrix(
+    values: np.ndarray, cost: int,
+    *, z_present: np.ndarray | None = None,
+    rival_spends: tuple[float, ...] = RIVAL_SPEND_QUANTILES,
+    rival_ratios: tuple[float, ...] = RIVAL_RATIO_QUANTILES,
+) -> np.ndarray:
+    """计算各情景在不同出价档位下的期望收益矩阵（含 2x 亏损厌恶、焉知非福补偿与 Z 档对手竞争调整）。"""
+    ratios = np.asarray(rival_ratios, dtype=float)
+    base_spends = np.asarray(rival_spends, dtype=float)
+    r_cond = np.clip(values[:, None] * ratios[None, :], STARTING_BID, 10_000_000.0)
+    if z_present is not None:
+        # 存在 Z 藏品时，对手倾向跟进至较高出价分位；无 Z 时竞争上限略收敛。
+        z_scale = np.where(z_present, 1.04, 0.96)[:, None]
+        r_uncond = np.clip(base_spends[None, :] * z_scale, STARTING_BID, 10_000_000.0)
+    else:
+        r_uncond = np.broadcast_to(base_spends[None, :], r_cond.shape)
+    rivals = np.concatenate([r_cond, r_uncond], axis=1)
+    pass_comp = np.maximum(0.0, (rivals - values[:, None]) // 4.0)
+    pay = np.maximum(STARTING_BID, rivals)
+    win_raw = values[:, None] - pay - cost
+    win_u = np.where(win_raw < -cost, -cost + VOI_LOSS_WEIGHT * (win_raw + cost), win_raw)
+    lose_u = pass_comp - cost
+    won = VOI_BID_GRID[:, None, None] >= rivals[None, :, :]
+    return np.where(won, win_u[None, :, :], lose_u[None, :, :]).mean(axis=2).T
+
+
+def _non_z_composition(
+    dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
+) -> tuple[np.ndarray, np.ndarray, dict[str, float], dict[str, float], float, dict[str, float], float, np.ndarray]:
+    """为未见非 Z 占格抽样品质/品类构成，使各品质计数与占格线索可改变场景估值。"""
+    nz_cat = dist.non_z_catalog or tuple(row for row in catalog if row.grade != 'Z')
+    by_grade: dict[str, list[Collectible]] = defaultdict(list)
+    for row in nz_cat:
+        by_grade[row.grade].append(row)
+    full_densities: dict[str, float] = {}
+    for grade in _NON_Z_GRADES:
+        rows = [row for row in catalog if row.grade == grade]
+        full_densities[grade] = sum(row.price for row in rows) / sum(row.cells for row in rows) if rows else 0.0
+
+    g_avg_cells: dict[str, float] = {}
+    g_density: dict[str, float] = {}
+    g_cell_w: dict[str, float] = {}
+    cat_cells: dict[str, float] = defaultdict(float)
+    cat_vals: dict[str, float] = defaultdict(float)
+    tot_cw = tot_vw = 0.0
+    for grade, rows in by_grade.items():
+        avg_c = sum(row.cells for row in rows) / len(rows)
+        avg_p = sum(row.price for row in rows) / len(rows)
+        g_avg_cells[grade] = avg_c
+        g_density[grade] = avg_p / avg_c
+        g_weight = float(ARCHIVED_GRADE_COUNTS[grade])
+        g_cell_w[grade] = g_weight * avg_c
+        for row in rows:
+            rw = g_weight / len(rows)
+            cat_cells[row.category] += rw * row.cells
+            cat_vals[row.category] += rw * row.price
+            tot_cw += rw * row.cells
+            tot_vw += rw * row.price
+
+    alpha = np.array([max(0.25, g_cell_w.get(grade, 0.01) / 8.0) for grade in _NON_Z_GRADES], dtype=float)
+    rng = np.random.default_rng(9201)
+    mix = rng.dirichlet(alpha, size=SCENARIOS)
+    nz_cells = dist.non_z_missing[:, None] * mix
+    dens_arr = np.array([g_density.get(grade, 0.0) for grade in _NON_Z_GRADES], dtype=float)
+    base_mix = np.array([g_cell_w.get(grade, 0.01) for grade in _NON_Z_GRADES], dtype=float)
+    base_mix /= max(float(base_mix.sum()), 1e-9)
+    base_dens = float((base_mix * dens_arr).sum())
+    delta_v = (nz_cells * dens_arr[None, :]).sum(axis=1) - dist.non_z_missing * base_dens
+    avg_cells_arr = np.array([g_avg_cells.get(grade, 3.0) for grade in _NON_Z_GRADES], dtype=float)
+    return nz_cells, avg_cells_arr, full_densities, cat_cells, tot_cw, cat_vals, tot_vw, delta_v
+
+
+def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
+                      cost: int = ENTRY_FEE + 12_000) -> VoiContext:
+    """构建本轮复用的 VOI 上下文，将多张线索的并行评估压缩到毫秒级。"""
+    nz_cells, avg_cells, densities, cat_cells, tot_cw, cat_vals, tot_vw, delta_v = _non_z_composition(dist, catalog)
+    base_values = _unclipped_values(dist)
+    values = np.maximum(float(dist.floor), base_values + delta_v)
+    seen_z = (dist.qualities == 'Z').any(axis=1) if dist.qualities.shape[1] else np.zeros(len(values), dtype=bool)
+    z_present = seen_z | (dist.unseen_z_count > 0)
+    pnl = _pnl_matrix(values, cost, z_present=z_present)
+    reveal_noises = tuple(np.random.default_rng(seed).standard_normal(SCENARIOS) for seed in (9301, 9302, 9303, 9304))
+    return VoiContext(
+        values=values,
+        weights=dist.weights,
+        pnl=pnl,
+        nz_cells_grade=nz_cells,
+        nz_avg_cells=avg_cells,
+        nz_densities=densities,
+        cat_cell_shares=cat_cells,
+        total_cell_weight=tot_cw,
+        cat_val_shares=cat_vals,
+        total_val_weight=tot_vw,
+        reveal_noises=reveal_noises,
+    )
+
+
+def _eval_partition_cv(context: VoiContext, keys: list[object], n_folds: int = 4) -> int:
+    """采用分层 K 折交叉验证评估分组决策增益，消除小样本桶选档位造成的过拟合虚高。"""
+    weights = context.weights
+    total_w = float(weights.sum())
+    if total_w <= 0:
+        return 0
+    buckets: dict[object, list[int]] = defaultdict(list)
+    for idx, key in enumerate(keys):
+        buckets[key].append(idx)
+    if len(buckets) <= 1:
+        return 0
+    pnl = context.pnl
+    folds = np.arange(len(context.values)) % n_folds
+    base_cv = after_cv = 0.0
+    for fold in range(n_folds):
+        val_mask = folds == fold
+        tr_mask = ~val_mask
+        w_tr = weights * tr_mask
+        w_val = weights * val_mask
+        tr_sum = float(w_tr.sum())
+        if tr_sum <= 0 or float(w_val.sum()) <= 0:
+            continue
+        b0 = int(np.argmax(w_tr @ pnl))
+        base_cv += float(w_val @ pnl[:, b0])
+        for idxs in buckets.values():
+            arr = np.asarray(idxs, dtype=int)
+            g_tr = w_tr[arr]
+            g_val = w_val[arr]
+            if float(g_val.sum()) <= 0:
+                continue
+            bg = int(np.argmax(g_tr @ pnl[arr])) if float(g_tr.sum()) >= tr_sum * 0.015 else b0
+            after_cv += float(g_val @ pnl[arr, bg])
+    return round(max(0.0, (after_cv - base_cv) / total_w))
+
+
+def _partition_keys_for_clue(
+    title: str, dist: ScenarioDistribution, board: tuple[BoardItem, ...],
+    known_facts: tuple[Fact, ...], context: VoiContext,
+) -> tuple[list[object] | None, str, bool]:
+    line = clue_title_key(title)
+    scope = clue_scope(line)
+    values = context.values
+
+    if _is_highest_grade_query(line):
+        if len(dist.top_grades) <= 1:
+            return None, 'highest_grade_known', True
+        ranks = np.select([dist.qualities == grade for grade in GRADE_ORDER], range(len(GRADE_ORDER)), default=-1)
+        board_max = ranks.max(axis=1) if ranks.shape[1] else np.zeros(SCENARIOS, dtype=int)
+        z_present = dist.unseen_z_count > 0
+        ans = [GRADE_ORDER[max(int(bm), 4 if zp else 3)] if (bm >= 0 or zp) else 'S'
+               for bm, zp in zip(board_max, z_present)]
+        return ans, 'highest_grade', True
+
+    if max_cells_match := match_max_cells_clue(line):
+        if max_cells_match.group(1) is not None or dist.max_cells < 12:
+            return None, 'max_cells_known', True
+        board_max = dist.item_cells.max(axis=1) if dist.item_cells.shape[1] else np.zeros(SCENARIOS, dtype=int)
+        ans = [int(max(int(bm), 6 if dist.non_z_missing[s] > 20 else 4, round(float(dist.unseen_z_cells[s]))))
+               for s, bm in enumerate(board_max)]
+        return ans, 'max_cells', True
+
+    if is_highest_value_reveal_clue(line):
+        if dist.max_price is not None or any(item.highest_value and item.exact_price is not None for item in board):
+            return None, 'highest_value_known', True
+        b_max = dist.corrected.max(axis=1) if dist.corrected.shape[1] else np.zeros(SCENARIOS)
+        b_idx = dist.corrected.argmax(axis=1) if dist.corrected.shape[1] else np.zeros(SCENARIOS, dtype=int)
+        complete = '完整' in line
+        need_g = '品质' in line or complete
+        need_c = '品类' in line or complete
+        need_o = '轮廓' in line or complete
+        keys: list[object] = []
+        for s in range(SCENARIOS):
+            if dist.unseen_z_count[s] > 0 and dist.unseen_z_price[s] / dist.unseen_z_count[s] > b_max[s]:
+                p_est = round(float(dist.unseen_z_price[s] / dist.unseen_z_count[s]) / 300_000)
+                keys.append((
+                    'Z' if need_g else '',
+                    str(dist.unseen_z_cats[s, 0]) if need_c else '',
+                    round(float(dist.unseen_z_cells[s] / dist.unseen_z_count[s])) if need_o else 0,
+                    p_est if complete else 0,
+                ))
+            else:
+                j = int(b_idx[s]) if dist.corrected.shape[1] else -1
+                if j >= 0:
+                    keys.append((
+                        str(dist.qualities[s, j]) if need_g else '',
+                        str(dist.categories[s, j]) if need_c else '',
+                        int(dist.item_cells[s, j]) if need_o else 0,
+                        round(float(b_max[s]) / 300_000) if complete else 0,
+                    ))
+                else:
+                    keys.append(('none',))
+        return keys, 'highest_value', True
+
+    if is_highest_shape_clue(title) or is_highest_complete_clue(line):
+        complete = is_highest_complete_clue(line)
+        if complete and all(item.exact_price is not None for item in board if item.grade in dist.top_grades or item.highest_quality):
+            if len(dist.top_grades) == 1 and dist.top_grades[0] in dist.accounted_grades:
+                return None, 'highest_complete_known', True
+        ranks = np.select([dist.qualities == grade for grade in GRADE_ORDER], range(len(GRADE_ORDER)), default=-1)
+        board_max_rank = ranks.max(axis=1) if ranks.shape[1] else np.zeros(SCENARIOS, dtype=int)
+        keys = []
+        for s in range(SCENARIOS):
+            if dist.unseen_z_count[s] > 0:
+                keys.append(('Z', round(float(dist.unseen_z_cells[s])), round(float(dist.unseen_z_price[s]) / 300_000) if complete else 0))
+            else:
+                idxs = np.flatnonzero(ranks[s] == board_max_rank[s]) if ranks.shape[1] else np.array([])
+                if idxs.size:
+                    j = int(idxs[0])
+                    keys.append((str(dist.qualities[s, j]), int(dist.item_cells[s, j]),
+                                 round(float(dist.corrected[s, j]) / 300_000) if complete else 0))
+                else:
+                    keys.append(('S', 4, 0))
+        return keys, ('highest_complete' if complete else 'highest_shape'), True
+
+    if scope is not None and '随机' not in line:
+        axis, group = scope
+        metric = question_metric(line)
+        already = {(fact.scope, fact.group, fact.metric) for fact in known_facts}
+        if metric is not None and (axis, group, metric) in already:
+            return None, f'{axis}_{group}_{metric}_known', True
+        if axis == 'all':
+            if metric == 'total':
+                return [round(float(v) / 450_000) for v in values], 'all_total', True
+            if metric in ('per_item', 'per_cell'):
+                paired = ('all', '', 'count' if metric == 'per_item' else 'cells') in already
+                step = 450_000 if paired else 650_000
+                return [round(float(v) / step) for v in values], f'all_{metric}', True
+            if metric in ('count', 'cells'):
+                ans = [round(float(dist.used_cells[s] + dist.non_z_missing[s] + dist.unseen_z_cells[s])) // 6
+                       for s in range(SCENARIOS)]
+                return ans, f'all_{metric}', True
+        elif axis == 'grade' and group in GRADE_ORDER:
+            if group in dist.absent_grades:
+                return None, f'grade_{group}_absent', True
+            if metric is None and '轮廓' in line:
+                if group in dist.accounted_grades and all(item.outline_confirmed for item in board if item.grade == group):
+                    return None, f'grade_{group}_outline_known', True
+                return _reveal_key_groups(clue_reveal_count(line) or 3, True, False, False, False, dist, context), f'grade_{group}_outline', True
+            if group == 'Z':
+                mask = dist.qualities == 'Z'
+                if metric == 'count':
+                    if ('grade', 'Z', 'count') in already:
+                        return None, 'grade_Z_count_known', True
+                    return [int(mask[s].sum() + dist.unseen_z_count[s]) for s in range(SCENARIOS)], 'grade_Z_count', True
+                if metric == 'cells':
+                    if ('grade', 'Z', 'cells') in already:
+                        return None, 'grade_Z_cells_known', True
+                    return [int((dist.item_cells[s] * mask[s]).sum() + round(float(dist.unseen_z_cells[s]))) // 2
+                            for s in range(SCENARIOS)], 'grade_Z_cells', True
+                if metric in ('total', 'per_item', 'per_cell'):
+                    return [round(float(((dist.corrected[s] * mask[s]).sum() + dist.unseen_z_price[s]) / 450_000))
+                            for s in range(SCENARIOS)], f'grade_Z_{metric}', True
+            elif group in _NON_Z_GRADES:
+                if group in dist.accounted_grades and metric in ('count', 'cells'):
+                    return None, f'grade_{group}_{metric}_known', True
+                gi = _NON_Z_GRADES.index(group)
+                mask = dist.qualities == group
+                dens = context.nz_densities.get(group, 0.0)
+                if metric == 'count':
+                    return [int(mask[s].sum() + round(float(context.nz_cells_grade[s, gi] / context.nz_avg_cells[gi]))) // 3
+                            for s in range(SCENARIOS)], f'grade_{group}_count', True
+                if metric == 'cells':
+                    return [int((dist.item_cells[s] * mask[s]).sum() + round(float(context.nz_cells_grade[s, gi]))) // 6
+                            for s in range(SCENARIOS)], f'grade_{group}_cells', True
+                if metric in ('total', 'per_item', 'per_cell'):
+                    return [round(float(((dist.corrected[s] * mask[s]).sum() + context.nz_cells_grade[s, gi] * dens) / 450_000))
+                            for s in range(SCENARIOS)], f'grade_{group}_{metric}', True
+        elif axis == 'category':
+            if group in dist.closed_categories:
+                return None, f'category_{group}_closed', True
+            if metric is None and '轮廓' in line:
+                return _reveal_key_groups(3, True, False, False, False, dist, context), f'category_{group}_outline', True
+            mask = dist.categories == group
+            c_frac = context.cat_cell_shares.get(group, 0.0) / max(context.total_cell_weight, 1.0)
+            v_frac = context.cat_val_shares.get(group, 0.0) / max(context.total_val_weight, 1.0)
+            if metric in ('total', 'per_item', 'per_cell'):
+                keys = []
+                for s in range(SCENARIOS):
+                    zv = sum(
+                        dist.unseen_z_price[s] / max(1, dist.unseen_z_count[s])
+                        for slot in range(int(dist.unseen_z_count[s]))
+                        if dist.unseen_z_cats[s, slot] == group
+                    )
+                    keys.append(round(float(((dist.corrected[s] * mask[s]).sum() + zv + dist.non_z_missing[s] * dist.non_z_density * v_frac) / 450_000)))
+                return keys, f'category_{group}_{metric}', True
+            if metric in ('count', 'cells'):
+                return [round(float((dist.item_cells[s] * mask[s]).sum() + dist.non_z_missing[s] * c_frac)) // 5
+                        for s in range(SCENARIOS)], f'category_{group}_{metric}', True
+
+    if '随机显示' in line or ('轮廓' in line and '最高' not in line):
+        n = clue_reveal_count(line)
+        complete = '完整信息' in line or '完整情报' in line
+        need_o = '轮廓' in line or complete
+        need_g = '品质' in line or complete
+        need_c = '品类' in line or complete
+        need_p = complete
+        return _reveal_key_groups(n, need_o, need_g, need_c, need_p, dist, context), (
+            f'reveal_{n}_{"P" if need_p else ""}{"O" if need_o else ""}{"G" if need_g else ""}{"C" if need_c else ""}'
+        ), True
+
+    if re.search(r'(?:最高品质|品质最高|最高稀有度|稀有度最高)(?:的)?藏品(?:的)?价值', line):
+        if any(item.exact_price is not None and item.highest_quality for item in board):
+            return None, 'highest_grade_value_known', True
+        ranks = np.select([dist.qualities == grade for grade in GRADE_ORDER], range(len(GRADE_ORDER)), default=-1)
+        keys = []
+        for s in range(SCENARIOS):
+            if dist.unseen_z_count[s] > 0:
+                val = float(dist.unseen_z_price[s] / dist.unseen_z_count[s])
+            elif ranks.shape[1]:
+                max_rank = int(ranks[s].max())
+                idxs = np.flatnonzero(ranks[s] == max_rank)
+                val = float(dist.corrected[s, idxs].max()) if idxs.size else 0.0
+            else:
+                val = 0.0
+            keys.append(round(val / 250_000))
+        return keys, 'highest_grade_value', True
+
+    if re.search(r'(?:占格最多|占用格数最多|最大占格)(?:的)?藏品(?:的)?价值', line):
+        max_board_c = int(dist.item_cells.max()) if dist.item_cells.shape[1] else 0
+        if (all(item.exact_price is not None for item in board if item.cells == max_board_c)
+                and dist.max_cells <= max_board_c and float(dist.unseen_z_count.sum()) == 0.0
+                and max_board_c > 0):
+            return None, 'max_cells_value_known', True
+        keys = []
+        for s in range(SCENARIOS):
+            c_arr = dist.item_cells[s] if dist.item_cells.shape[1] else np.zeros(0, dtype=int)
+            p_arr = dist.corrected[s] if dist.corrected.shape[1] else np.zeros(0)
+            b_max_c = int(c_arr.max()) if c_arr.size else 0
+            b_idxs = np.flatnonzero(c_arr == b_max_c) if b_max_c > 0 else np.zeros(0, dtype=int)
+            b_val = float(p_arr[b_idxs[0]]) if b_idxs.size else 0.0
+            uz_c = round(float(dist.unseen_z_cells[s] / max(1, dist.unseen_z_count[s]))) if dist.unseen_z_count[s] > 0 else 0
+            if uz_c >= max(b_max_c, 6) and dist.unseen_z_count[s] > 0:
+                val = float(dist.unseen_z_price[s] / dist.unseen_z_count[s])
+            elif b_max_c < 9 and dist.non_z_missing[s] > 12:
+                val = float(dist.non_z_density * 9.0)
+            else:
+                val = b_val
+            keys.append(round(val / 250_000))
+        return keys, 'max_cells_value', True
+
+    if cat_pick := re.search(r'随机选择([1-9])种品类.*品质', line):
+        k_cats = int(cat_pick[1])
+        unknown_grade_cats = {item.category for item in board if item.grade is None and item.category is not None}
+        open_cats = tuple(
+            cat for cat in CATEGORIES
+            if cat not in dist.closed_categories and cat not in dist.complete_categories
+            or cat in unknown_grade_cats
+        )
+        has_unseen = float(dist.non_z_missing.mean() + dist.unseen_z_cells.mean()) >= 2.0
+        if not open_cats or (not unknown_grade_cats and not has_unseen):
+            return None, f'select_{k_cats}_cat_grades_known', True
+        k_eff = min(k_cats, len(open_cats))
+        combos = list(combinations(open_cats, k_eff))
+        if len(combos) > 5:
+            rng = np.random.default_rng(9401)
+            chosen_indices = rng.choice(len(combos), size=5, replace=False)
+            combos = [combos[int(idx)] for idx in chosen_indices]
+        total_vw = max(context.total_val_weight, 1.0)
+        cat_masks = {cat: (dist.categories == cat) for cat in open_cats}
+        cat_unknown_masks = {
+            cat: np.array([i.grade is None and i.category in (None, cat) for i in dist.sampled], dtype=bool)
+            for cat in open_cats
+        }
+        draws: list[list[object]] = []
+        for combo in combos:
+            combo_set = set(combo)
+            v_frac = sum(context.cat_val_shares.get(c, 0.0) for c in combo_set) / total_vw
+            mask = np.zeros_like(dist.categories, dtype=bool)
+            for c in combo_set:
+                mask |= cat_masks[c]
+            row_keys: list[object] = []
+            for s in range(SCENARIOS):
+                z_hits = int((dist.qualities[s][mask[s]] == 'Z').sum()) if mask.shape[1] else 0
+                zv = 0.0
+                for slot in range(int(dist.unseen_z_count[s])):
+                    if dist.unseen_z_cats[s, slot] in combo_set:
+                        z_hits += 1
+                        zv += float(dist.unseen_z_price[s] / max(1, dist.unseen_z_count[s]))
+                board_v = float((dist.corrected[s] * mask[s]).sum()) if mask.shape[1] else 0.0
+                unseen_v = float(dist.non_z_missing[s] * dist.non_z_density * v_frac)
+                row_keys.append((min(2, z_hits), round((board_v + zv + unseen_v) / 450_000)))
+            draws.append(row_keys)
+        return draws, f'select_{k_cats}_cat_grades', True
+
+    return None, 'other', False
+
+
+def _reveal_key_groups(
+    n: int, need_o: bool, need_g: bool, need_c: bool, need_p: bool,
+    dist: ScenarioDistribution, context: VoiContext,
+) -> list[list[object]] | None:
+    est_unseen_items = max(0, round(float(dist.non_z_missing.mean() + dist.unseen_z_cells.mean()) / 3.2))
+    unpriced_board = [
+        idx for idx, item in enumerate(dist.sampled)
+        if not (
+            (not need_o or item.outline_confirmed)
+            and (not need_g or item.grade is not None)
+            and (not need_c or item.category is not None)
+            and (not need_p or item.exact_price is not None)
+        )
+    ]
+    pool_n = len(unpriced_board) + est_unseen_items
+    if pool_n <= 0:
+        return None
+    hit = min(n, pool_n)
+    board_var = float(np.var(dist.corrected.sum(axis=1))) if dist.corrected.shape[1] else 0.0
+    unseen_var = float(np.var(np.maximum(0.0, context.values - dist.corrected.sum(axis=1))))
+    tot_var = board_var + unseen_var
+    if tot_var <= 0:
+        return None
+    attr_r2 = 1.0 if need_p else min(0.68, (0.12 if need_o else 0.0) + (0.50 if need_g else 0.0) + (0.08 if need_c else 0.0))
+    if unpriced_board:
+        board_r2 = (len(unpriced_board) / pool_n) * (min(n, len(unpriced_board)) / len(unpriced_board)) * attr_r2 * (len(unpriced_board) / max(1, len(dist.sampled)))
+    else:
+        board_r2 = 0.0
+    unseen_r2 = (hit * (est_unseen_items / pool_n) / max(1, est_unseen_items)) * attr_r2
+    resolved = max(0.01, min(0.95, (board_var * board_r2 + unseen_var * unseen_r2) / tot_var))
+    std_v = float(np.std(context.values))
+    if std_v <= 0:
+        return None
+    scale = std_v * np.sqrt((1.0 - resolved) / resolved)
+    groups: list[list[object]] = []
+    for noise in context.reveal_noises:
+        obs = context.values + noise * scale
+        edges = np.quantile(obs, np.linspace(0, 1, 6))
+        groups.append([int(np.searchsorted(edges[1:-1], x)) for x in obs])
+    return groups
+
+
+def evaluate_clue_voi(
+    title: str, price: int, dist: ScenarioDistribution, board: tuple[BoardItem, ...],
+    known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
+    cost: int = ENTRY_FEE + 12_000, context: VoiContext | None = None,
+) -> VoiEvaluation:
+    """估算单张候选线索对终拍决策的期望信息价值（金币）。"""
+    if dist.whole_value is not None or not dist.priced:
+        return VoiEvaluation(title, 'unready', 0, -price, '盘面未具备线索估值前提', supported=False)
+    ctx = context or build_voi_context(dist, catalog, cost)
+    keys, kind, supported = _partition_keys_for_clue(title, dist, board, known_facts, ctx)
+    if not supported:
+        return VoiEvaluation(title, kind, 0, -price, '暂未纳入 VOI 模型，沿用规则兜底', supported=False)
+    if keys is None:
+        return VoiEvaluation(title, kind, 0, -price, '该项信息已明确，VOI 为 0', supported=True)
+    if isinstance(keys[0], list):
+        voi = round(sum(_eval_partition_cv(ctx, draw) for draw in keys) / len(keys))
+    else:
+        voi = _eval_partition_cv(ctx, keys)
+    net = voi - price
+    return VoiEvaluation(title, kind, voi, net, f'VOI {voi:,}，净值 {net:+,}', supported=True)
+
+
+def rank_clues_by_voi(
+    clues: tuple[Clue, ...], dist: ScenarioDistribution, board: tuple[BoardItem, ...],
+    known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
+    cost: int = ENTRY_FEE + 12_000,
+) -> dict[int, VoiEvaluation]:
+    """批量评估一轮候选线索的 VOI 与净值，返回按 slot 索引的结果。"""
+    if not clues or dist.whole_value is not None or not dist.priced:
+        return {
+            c.slot: VoiEvaluation(c.text, 'unready', 0, -c.price, '盘面未具备线索估值前提', supported=False)
+            for c in clues
+        }
+    ctx = build_voi_context(dist, catalog, cost)
+    return {
+        c.slot: evaluate_clue_voi(c.text, c.price, dist, board, known_facts, catalog, cost, ctx)
+        for c in clues
+    }

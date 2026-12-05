@@ -1,0 +1,9502 @@
+[
+  {
+    "name": "client-629",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 3,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            0,
+            3
+          ],
+          [
+            0,
+            4
+          ],
+          [
+            0,
+            5
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            4
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "Z",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            6
+          ],
+          [
+            1,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 7,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            7
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            0,
+            9
+          ],
+          [
+            1,
+            7
+          ],
+          [
+            1,
+            8
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            8
+          ],
+          [
+            2,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 11,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "C",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            0,
+            11
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            1,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 0,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            3,
+            0
+          ],
+          [
+            3,
+            1
+          ],
+          [
+            3,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 3,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "Z",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            2,
+            3
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            3,
+            3
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            4,
+            3
+          ],
+          [
+            4,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 5,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            2,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 6,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            2,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 10,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "B",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ],
+          [
+            3,
+            10
+          ],
+          [
+            3,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 5,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            5
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 8,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            3,
+            8
+          ],
+          [
+            3,
+            9
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            4,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 0,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            4,
+            0
+          ],
+          [
+            4,
+            1
+          ],
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 2,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            4,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 10,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            4,
+            10
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 2,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            5,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 3,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": null,
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            5,
+            3
+          ],
+          [
+            5,
+            4
+          ],
+          [
+            5,
+            5
+          ],
+          [
+            6,
+            3
+          ],
+          [
+            6,
+            4
+          ],
+          [
+            6,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 6,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            6
+          ],
+          [
+            5,
+            7
+          ],
+          [
+            5,
+            8
+          ],
+          [
+            6,
+            6
+          ],
+          [
+            6,
+            7
+          ],
+          [
+            6,
+            8
+          ],
+          [
+            7,
+            6
+          ],
+          [
+            7,
+            7
+          ],
+          [
+            7,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 9,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            9
+          ],
+          [
+            5,
+            10
+          ],
+          [
+            5,
+            11
+          ],
+          [
+            6,
+            9
+          ],
+          [
+            6,
+            10
+          ],
+          [
+            6,
+            11
+          ],
+          [
+            7,
+            9
+          ],
+          [
+            7,
+            10
+          ],
+          [
+            7,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 0,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            0
+          ],
+          [
+            7,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 1,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            6,
+            1
+          ],
+          [
+            6,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 1,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            7,
+            1
+          ],
+          [
+            7,
+            2
+          ],
+          [
+            7,
+            3
+          ],
+          [
+            8,
+            1
+          ],
+          [
+            8,
+            2
+          ],
+          [
+            8,
+            3
+          ],
+          [
+            9,
+            1
+          ],
+          [
+            9,
+            2
+          ],
+          [
+            9,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 4,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "B",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            4
+          ],
+          [
+            8,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 5,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            7,
+            5
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 0,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            8,
+            0
+          ],
+          [
+            9,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 5,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            8,
+            5
+          ],
+          [
+            9,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 6,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            8,
+            6
+          ],
+          [
+            8,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 8,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            8,
+            8
+          ],
+          [
+            8,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            8,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            8,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            9,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      4249000,
+      14703600
+    ],
+    "spend": 58000,
+    "balance": 12542576,
+    "actual": 8056900,
+    "outcome": "lost",
+    "winner_spend": 5740000,
+    "rival_max_bid": null,
+    "own_pnl": -158000
+  },
+  {
+    "name": "client-970",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            0,
+            4
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "S",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            6
+          ],
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            6
+          ],
+          [
+            2,
+            5
+          ],
+          [
+            2,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            3,
+            0
+          ],
+          [
+            3,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 2,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            3,
+            2
+          ],
+          [
+            3,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 4,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            2,
+            4
+          ],
+          [
+            3,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 7,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "B",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            2,
+            7
+          ],
+          [
+            3,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 5,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 0,
+        "width": 4,
+        "height": 3,
+        "cells": 12,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            4,
+            0
+          ],
+          [
+            4,
+            1
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ],
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ],
+          [
+            5,
+            2
+          ],
+          [
+            5,
+            3
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            1
+          ],
+          [
+            6,
+            2
+          ],
+          [
+            6,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            4,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 5,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "Z",
+        "category": null,
+        "visible_cells": [
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            5,
+            5
+          ],
+          [
+            5,
+            6
+          ],
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 7,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            4,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            4,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 7,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            5,
+            7
+          ],
+          [
+            5,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 10,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            5,
+            10
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            5,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            6,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 7,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            7
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 8,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            8
+          ],
+          [
+            6,
+            9
+          ],
+          [
+            7,
+            8
+          ],
+          [
+            7,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            6,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            7,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 3,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            7,
+            3
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 5,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            7,
+            5
+          ],
+          [
+            7,
+            6
+          ],
+          [
+            8,
+            5
+          ],
+          [
+            8,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 600,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 10,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            7,
+            10
+          ],
+          [
+            7,
+            11
+          ],
+          [
+            8,
+            10
+          ],
+          [
+            8,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            9,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 1,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": null,
+        "visible_cells": [
+          [
+            9,
+            1
+          ],
+          [
+            9,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 6,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            9,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      4879950,
+      56372050
+    ],
+    "spend": 38000,
+    "balance": 12404576,
+    "actual": 8515900,
+    "outcome": "lost",
+    "winner_spend": 7281000,
+    "rival_max_bid": null,
+    "own_pnl": -138000
+  },
+  {
+    "name": "client-1110",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            0,
+            4
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 7,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            7
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            1,
+            7
+          ],
+          [
+            1,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 9,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            9
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ],
+          [
+            2,
+            9
+          ],
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 6,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            1,
+            6
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 1,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            2,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            3,
+            1
+          ],
+          [
+            3,
+            2
+          ],
+          [
+            3,
+            3
+          ],
+          [
+            4,
+            1
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 4,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            4
+          ],
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            4,
+            4
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 7,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            7
+          ],
+          [
+            3,
+            8
+          ],
+          [
+            4,
+            7
+          ],
+          [
+            4,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            3,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            4,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            4,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 10,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "C",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            5,
+            10
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      1116850,
+      4176050
+    ],
+    "spend": 12000,
+    "balance": 12292576,
+    "actual": 4695250,
+    "outcome": "compensated",
+    "winner_spend": 5536000,
+    "rival_max_bid": null,
+    "own_pnl": 98187
+  },
+  {
+    "name": "client-1337",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 7500,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            4
+          ],
+          [
+            1,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "width": 4,
+        "height": 3,
+        "cells": 12,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            6
+          ],
+          [
+            0,
+            7
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            6
+          ],
+          [
+            1,
+            7
+          ],
+          [
+            1,
+            8
+          ],
+          [
+            2,
+            5
+          ],
+          [
+            2,
+            6
+          ],
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 9,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            9
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ],
+          [
+            2,
+            9
+          ],
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            1,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            2,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 0,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            0
+          ],
+          [
+            3,
+            1
+          ],
+          [
+            4,
+            0
+          ],
+          [
+            4,
+            1
+          ],
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 2,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            2
+          ],
+          [
+            3,
+            3
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ],
+          [
+            4,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 17750,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 5,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            5,
+            5
+          ],
+          [
+            5,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 7,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            7
+          ],
+          [
+            3,
+            8
+          ],
+          [
+            3,
+            9
+          ],
+          [
+            4,
+            7
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            4,
+            9
+          ],
+          [
+            5,
+            7
+          ],
+          [
+            5,
+            8
+          ],
+          [
+            5,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 10,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            10
+          ],
+          [
+            3,
+            11
+          ],
+          [
+            4,
+            10
+          ],
+          [
+            4,
+            11
+          ],
+          [
+            5,
+            10
+          ],
+          [
+            5,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 2,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            2
+          ],
+          [
+            5,
+            3
+          ],
+          [
+            5,
+            4
+          ],
+          [
+            6,
+            2
+          ],
+          [
+            6,
+            3
+          ],
+          [
+            6,
+            4
+          ],
+          [
+            7,
+            2
+          ],
+          [
+            7,
+            3
+          ],
+          [
+            7,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 5,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            6
+          ],
+          [
+            6,
+            7
+          ],
+          [
+            7,
+            5
+          ],
+          [
+            7,
+            6
+          ],
+          [
+            7,
+            7
+          ],
+          [
+            8,
+            5
+          ],
+          [
+            8,
+            6
+          ],
+          [
+            8,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 8,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            8
+          ],
+          [
+            7,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            6,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 10,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            10
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 11,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            11
+          ],
+          [
+            7,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            7,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            8,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 17750,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 4,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            8,
+            4
+          ],
+          [
+            9,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 8,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            8,
+            8
+          ],
+          [
+            8,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            8,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            8,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            9,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 6,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            9,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      4999250,
+      7610400
+    ],
+    "spend": 25000,
+    "balance": 12377763,
+    "actual": 5962750,
+    "outcome": "won",
+    "winner_spend": 4225000,
+    "rival_max_bid": null,
+    "own_pnl": 1737750
+  },
+  {
+    "name": "client-1507",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            0,
+            4
+          ],
+          [
+            0,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            0,
+            6
+          ],
+          [
+            1,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 7,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "Z",
+        "category": null,
+        "visible_cells": [
+          [
+            0,
+            7
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            1,
+            7
+          ],
+          [
+            1,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 9,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            9
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ],
+          [
+            2,
+            9
+          ],
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 4,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            1,
+            4
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            2,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 6,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": null,
+        "visible_cells": [
+          [
+            2,
+            6
+          ],
+          [
+            3,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 10,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            4,
+            10
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 11,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "Z",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            4,
+            11
+          ],
+          [
+            5,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 0,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ],
+          [
+            5,
+            2
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            1
+          ],
+          [
+            6,
+            2
+          ],
+          [
+            7,
+            0
+          ],
+          [
+            7,
+            1
+          ],
+          [
+            7,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 3,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            3
+          ],
+          [
+            5,
+            4
+          ],
+          [
+            5,
+            5
+          ],
+          [
+            6,
+            3
+          ],
+          [
+            6,
+            4
+          ],
+          [
+            6,
+            5
+          ],
+          [
+            7,
+            3
+          ],
+          [
+            7,
+            4
+          ],
+          [
+            7,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 10,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            5,
+            10
+          ],
+          [
+            6,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            7,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      1616050,
+      11328700
+    ],
+    "spend": 12000,
+    "balance": 14128513,
+    "actual": 7300300,
+    "outcome": "lost",
+    "winner_spend": 6015000,
+    "rival_max_bid": null,
+    "own_pnl": -112000
+  },
+  {
+    "name": "holdout-8156",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 25000,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            0,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            6
+          ],
+          [
+            0,
+            7
+          ],
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            6
+          ],
+          [
+            1,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 8,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            0,
+            8
+          ],
+          [
+            1,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 9,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            0,
+            9
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ],
+          [
+            2,
+            9
+          ],
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            1,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 0,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            3,
+            0
+          ],
+          [
+            3,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 2,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            3,
+            2
+          ],
+          [
+            3,
+            3
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ],
+          [
+            4,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 5,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            2,
+            5
+          ],
+          [
+            2,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 7,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            8
+          ],
+          [
+            3,
+            7
+          ],
+          [
+            3,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 5,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            5,
+            5
+          ],
+          [
+            5,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 9,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            9
+          ],
+          [
+            3,
+            10
+          ],
+          [
+            3,
+            11
+          ],
+          [
+            4,
+            9
+          ],
+          [
+            4,
+            10
+          ],
+          [
+            4,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            4,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 7,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            4,
+            7
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            5,
+            7
+          ],
+          [
+            5,
+            8
+          ],
+          [
+            6,
+            7
+          ],
+          [
+            6,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 0,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ],
+          [
+            5,
+            2
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            1
+          ],
+          [
+            6,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 3,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            5,
+            3
+          ],
+          [
+            5,
+            4
+          ],
+          [
+            6,
+            3
+          ],
+          [
+            6,
+            4
+          ],
+          [
+            7,
+            3
+          ],
+          [
+            7,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 9,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            5,
+            9
+          ],
+          [
+            6,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 10,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            5,
+            10
+          ],
+          [
+            6,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            5,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 5,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 11,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            11
+          ],
+          [
+            7,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 29000,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 0,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            0
+          ],
+          [
+            7,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 2,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            7,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 6,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            7,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 7,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            7,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 980000,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 8,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            7,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 9,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            9
+          ],
+          [
+            7,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            8,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 1,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            8,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      5058920,
+      13261300
+    ],
+    "spend": 56000,
+    "balance": 12431380,
+    "actual": 7991450,
+    "outcome": "won",
+    "winner_spend": 5256000,
+    "rival_max_bid": null,
+    "own_pnl": 2735450
+  },
+  {
+    "name": "holdout-8300",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            0,
+            4
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            5
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            6
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            0,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            0,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 0,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 5,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            1,
+            5
+          ],
+          [
+            2,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 10,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ],
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            2,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 2,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            3,
+            2
+          ],
+          [
+            3,
+            3
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ],
+          [
+            4,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 550000,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 5,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            3,
+            7
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            4,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 8,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            8
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 11,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            3,
+            11
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            4,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 1,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            4,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 0,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "Z",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 2,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            2
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 4,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            4
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 7,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            5,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 11,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            5,
+            11
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 2,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "Z",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 3,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 7,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            7
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 8,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            8
+          ],
+          [
+            6,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            7,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 400,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 1,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            7,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 32000,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 2,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "B",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            2
+          ],
+          [
+            7,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 8,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            7,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 9,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            7,
+            9
+          ],
+          [
+            7,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 11,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            7,
+            11
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      4268550,
+      14967700
+    ],
+    "spend": 12000,
+    "balance": 15210830,
+    "actual": 8495850,
+    "outcome": "won",
+    "winner_spend": 5712000,
+    "rival_max_bid": null,
+    "own_pnl": 2783850
+  },
+  {
+    "name": "holdout-8545",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            2,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 3,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            3
+          ],
+          [
+            0,
+            4
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            4
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            2,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": null,
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            5
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            0,
+            6
+          ],
+          [
+            0,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 8,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "B",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            0,
+            8
+          ],
+          [
+            1,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 1550,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            0,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 28000,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 10,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 6,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "S",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            1,
+            6
+          ],
+          [
+            1,
+            7
+          ],
+          [
+            2,
+            6
+          ],
+          [
+            2,
+            7
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            3,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": null,
+        "visible_cells": [
+          [
+            1,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 5,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            2,
+            5
+          ],
+          [
+            3,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 8,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            2,
+            8
+          ],
+          [
+            2,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 10,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": null,
+        "visible_cells": [
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ],
+          [
+            3,
+            10
+          ],
+          [
+            3,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 0,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            3,
+            0
+          ],
+          [
+            3,
+            1
+          ],
+          [
+            4,
+            0
+          ],
+          [
+            4,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 2,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            2
+          ],
+          [
+            3,
+            3
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ],
+          [
+            4,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 8,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "B",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            8
+          ],
+          [
+            3,
+            9
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            4,
+            9
+          ],
+          [
+            5,
+            8
+          ],
+          [
+            5,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 5,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            4,
+            7
+          ],
+          [
+            5,
+            5
+          ],
+          [
+            5,
+            6
+          ],
+          [
+            5,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            4,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 400000,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 11,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "C",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            4,
+            11
+          ],
+          [
+            5,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 0,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "C",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ],
+          [
+            5,
+            2
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            1
+          ],
+          [
+            6,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 500,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 3,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            5,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 500000,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 4,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            5,
+            4
+          ],
+          [
+            6,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": null,
+        "visible_cells": [
+          [
+            5,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 3,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            6,
+            3
+          ],
+          [
+            7,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 5,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 7,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            6,
+            7
+          ],
+          [
+            6,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 9,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            6,
+            9
+          ],
+          [
+            6,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            6,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            7,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 1,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            7,
+            1
+          ],
+          [
+            7,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 400000,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 4,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            7,
+            4
+          ],
+          [
+            7,
+            5
+          ],
+          [
+            8,
+            4
+          ],
+          [
+            8,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 6,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            6
+          ],
+          [
+            7,
+            7
+          ],
+          [
+            7,
+            8
+          ],
+          [
+            8,
+            6
+          ],
+          [
+            8,
+            7
+          ],
+          [
+            8,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 9,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            7,
+            9
+          ],
+          [
+            7,
+            10
+          ],
+          [
+            7,
+            11
+          ],
+          [
+            8,
+            9
+          ],
+          [
+            8,
+            10
+          ],
+          [
+            8,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            8,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 1,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            8,
+            1
+          ],
+          [
+            8,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 3,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            8,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            9,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 400000,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      5108350,
+      12629850
+    ],
+    "spend": 50000,
+    "balance": 13956680,
+    "actual": 9288350,
+    "outcome": "won",
+    "winner_spend": 5750000,
+    "rival_max_bid": null,
+    "own_pnl": 3538350
+  },
+  {
+    "name": "holdout-B-751",
+    "board": [
+      {
+        "row": 0,
+        "col": 3,
+        "width": 4,
+        "height": 3,
+        "cells": 12,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            3
+          ],
+          [
+            0,
+            4
+          ],
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            6
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            4
+          ],
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            6
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            2,
+            5
+          ],
+          [
+            2,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 7,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            0,
+            7
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            1,
+            7
+          ],
+          [
+            1,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 300,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 10,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 0,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 2,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            2,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 10,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 2,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            3,
+            2
+          ],
+          [
+            4,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            3,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 5,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 85000,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 6,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            3,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 9,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            3,
+            9
+          ],
+          [
+            4,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            3,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 25000,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 7,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            4,
+            7
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            5,
+            7
+          ],
+          [
+            5,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 10,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            4,
+            10
+          ],
+          [
+            4,
+            11
+          ],
+          [
+            5,
+            10
+          ],
+          [
+            5,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 125000,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 9,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            5,
+            9
+          ],
+          [
+            6,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 0,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            6,
+            0
+          ],
+          [
+            7,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 1,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "Z",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            6,
+            1
+          ],
+          [
+            7,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 4,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            4
+          ],
+          [
+            6,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 6,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            6
+          ],
+          [
+            7,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 25000,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 7,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 8,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            7,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      1709900,
+      4181150
+    ],
+    "spend": 18000,
+    "balance": 17445492,
+    "actual": 4486750,
+    "outcome": "compensated",
+    "winner_spend": 5708000,
+    "rival_max_bid": null,
+    "own_pnl": 187312
+  },
+  {
+    "name": "extra-948",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            2,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            6
+          ],
+          [
+            0,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 8,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            8
+          ],
+          [
+            0,
+            9
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            1,
+            8
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            2,
+            8
+          ],
+          [
+            2,
+            9
+          ],
+          [
+            2,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 6,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            1,
+            6
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 11,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            2,
+            11
+          ],
+          [
+            3,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 1,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": null,
+        "visible_cells": [
+          [
+            3,
+            1
+          ],
+          [
+            4,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 2,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 8,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            8
+          ],
+          [
+            3,
+            9
+          ],
+          [
+            3,
+            10
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            4,
+            9
+          ],
+          [
+            4,
+            10
+          ],
+          [
+            5,
+            8
+          ],
+          [
+            5,
+            9
+          ],
+          [
+            5,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            4,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 500,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 2,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 4,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            4,
+            4
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            5,
+            4
+          ],
+          [
+            5,
+            5
+          ],
+          [
+            5,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 7,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            4,
+            7
+          ],
+          [
+            5,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 11,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            4,
+            11
+          ],
+          [
+            5,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            5,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 3,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            5,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 0,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 2,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            2
+          ],
+          [
+            6,
+            3
+          ],
+          [
+            6,
+            4
+          ],
+          [
+            7,
+            2
+          ],
+          [
+            7,
+            3
+          ],
+          [
+            7,
+            4
+          ],
+          [
+            8,
+            2
+          ],
+          [
+            8,
+            3
+          ],
+          [
+            8,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 5,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "C",
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            5
+          ],
+          [
+            7,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 6,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            6,
+            6
+          ],
+          [
+            7,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 7,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            7
+          ],
+          [
+            6,
+            8
+          ],
+          [
+            6,
+            9
+          ],
+          [
+            7,
+            7
+          ],
+          [
+            7,
+            8
+          ],
+          [
+            7,
+            9
+          ],
+          [
+            8,
+            7
+          ],
+          [
+            8,
+            8
+          ],
+          [
+            8,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 10,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            6,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 0,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "B",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            0
+          ],
+          [
+            7,
+            1
+          ],
+          [
+            8,
+            0
+          ],
+          [
+            8,
+            1
+          ],
+          [
+            9,
+            0
+          ],
+          [
+            9,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 10,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            7,
+            10
+          ],
+          [
+            7,
+            11
+          ],
+          [
+            8,
+            10
+          ],
+          [
+            8,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 5,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            8,
+            5
+          ],
+          [
+            8,
+            6
+          ],
+          [
+            9,
+            5
+          ],
+          [
+            9,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 2,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            9,
+            2
+          ],
+          [
+            9,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            9,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 7,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            9,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 9,
+        "col": 8,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            9,
+            8
+          ],
+          [
+            9,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      1105517,
+      4683650
+    ],
+    "spend": 24000,
+    "balance": 17626804,
+    "actual": 4503550,
+    "outcome": "lost",
+    "winner_spend": 3744000,
+    "rival_max_bid": null,
+    "own_pnl": -124000
+  },
+  {
+    "name": "extra-1457",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "Z",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            0,
+            4
+          ],
+          [
+            0,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 9,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            0,
+            9
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 5,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            1,
+            5
+          ],
+          [
+            2,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 3,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            2,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 3,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            3,
+            3
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 5,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            5
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 10,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            10
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 11,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            11
+          ],
+          [
+            4,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 7,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            5,
+            7
+          ],
+          [
+            5,
+            8
+          ],
+          [
+            6,
+            7
+          ],
+          [
+            6,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            6,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 0,
+        "width": null,
+        "height": null,
+        "cells": null,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            0
+          ]
+        ],
+        "outline_confirmed": false,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            8,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 1,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            8,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      803250,
+      16652100
+    ],
+    "spend": 12000,
+    "balance": 17242641,
+    "actual": 5837500,
+    "outcome": "won",
+    "winner_spend": 4212000,
+    "rival_max_bid": null,
+    "own_pnl": 1625500
+  },
+  {
+    "name": "extra-1637",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            1,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 410000,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 1,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            0,
+            1
+          ],
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            2,
+            1
+          ],
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 4,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            4
+          ],
+          [
+            0,
+            5
+          ],
+          [
+            0,
+            6
+          ],
+          [
+            1,
+            4
+          ],
+          [
+            1,
+            5
+          ],
+          [
+            1,
+            6
+          ],
+          [
+            2,
+            4
+          ],
+          [
+            2,
+            5
+          ],
+          [
+            2,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 7,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            0,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 8,
+        "width": 4,
+        "height": 3,
+        "cells": 12,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            0,
+            8
+          ],
+          [
+            0,
+            9
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            8
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ],
+          [
+            2,
+            8
+          ],
+          [
+            2,
+            9
+          ],
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 1050000,
+        "highest_quality": false
+      },
+      {
+        "row": 1,
+        "col": 7,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            1,
+            7
+          ],
+          [
+            2,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            2,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "Z",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 1,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": null,
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            1
+          ],
+          [
+            4,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 2,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            2
+          ],
+          [
+            3,
+            3
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 4,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            4
+          ],
+          [
+            3,
+            5
+          ],
+          [
+            3,
+            6
+          ],
+          [
+            4,
+            4
+          ],
+          [
+            4,
+            5
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            5,
+            4
+          ],
+          [
+            5,
+            5
+          ],
+          [
+            5,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 7,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": null,
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            3,
+            7
+          ],
+          [
+            3,
+            8
+          ],
+          [
+            4,
+            7
+          ],
+          [
+            4,
+            8
+          ],
+          [
+            5,
+            7
+          ],
+          [
+            5,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 9,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "B",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            9
+          ],
+          [
+            3,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 27500,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": null,
+        "visible_cells": [
+          [
+            3,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            4,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            4,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 10,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "S",
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            4,
+            10
+          ],
+          [
+            4,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 0,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ],
+          [
+            5,
+            2
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            1
+          ],
+          [
+            6,
+            2
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 3,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            5,
+            3
+          ],
+          [
+            6,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 9,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            5,
+            9
+          ],
+          [
+            5,
+            10
+          ],
+          [
+            6,
+            9
+          ],
+          [
+            6,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 11,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            5,
+            11
+          ],
+          [
+            6,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            6,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 5,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            6
+          ],
+          [
+            6,
+            7
+          ],
+          [
+            7,
+            5
+          ],
+          [
+            7,
+            6
+          ],
+          [
+            7,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 6,
+        "col": 8,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            6,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 320000,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 1,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": 320000,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 2,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": "A",
+        "category": null,
+        "visible_cells": [
+          [
+            7,
+            2
+          ],
+          [
+            7,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": true,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            7,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 8,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            7,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            7,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [],
+    "display": [
+      3783400,
+      22189800
+    ],
+    "spend": 24000,
+    "balance": 18856141,
+    "actual": 8207100,
+    "outcome": "lost",
+    "winner_spend": 4763000,
+    "rival_max_bid": null,
+    "own_pnl": -124000
+  },
+  {
+    "name": "latest",
+    "board": [
+      {
+        "row": 0,
+        "col": 0,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "Z",
+        "category": "音像文件",
+        "visible_cells": [
+          [
+            0,
+            0
+          ],
+          [
+            0,
+            1
+          ],
+          [
+            1,
+            0
+          ],
+          [
+            1,
+            1
+          ],
+          [
+            2,
+            0
+          ],
+          [
+            2,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 2,
+        "width": 3,
+        "height": 2,
+        "cells": 6,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            2
+          ],
+          [
+            0,
+            3
+          ],
+          [
+            0,
+            4
+          ],
+          [
+            1,
+            2
+          ],
+          [
+            1,
+            3
+          ],
+          [
+            1,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 5,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            0,
+            5
+          ],
+          [
+            1,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 6,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            0,
+            6
+          ],
+          [
+            0,
+            7
+          ],
+          [
+            0,
+            8
+          ],
+          [
+            1,
+            6
+          ],
+          [
+            1,
+            7
+          ],
+          [
+            1,
+            8
+          ],
+          [
+            2,
+            6
+          ],
+          [
+            2,
+            7
+          ],
+          [
+            2,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 0,
+        "col": 9,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "S",
+        "category": null,
+        "visible_cells": [
+          [
+            0,
+            9
+          ],
+          [
+            0,
+            10
+          ],
+          [
+            0,
+            11
+          ],
+          [
+            1,
+            9
+          ],
+          [
+            1,
+            10
+          ],
+          [
+            1,
+            11
+          ],
+          [
+            2,
+            9
+          ],
+          [
+            2,
+            10
+          ],
+          [
+            2,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 2,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": null,
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            2,
+            2
+          ],
+          [
+            2,
+            3
+          ],
+          [
+            3,
+            2
+          ],
+          [
+            3,
+            3
+          ],
+          [
+            4,
+            2
+          ],
+          [
+            4,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 2,
+        "col": 4,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            2,
+            4
+          ],
+          [
+            2,
+            5
+          ],
+          [
+            3,
+            4
+          ],
+          [
+            3,
+            5
+          ],
+          [
+            4,
+            4
+          ],
+          [
+            4,
+            5
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 0,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "A",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            3,
+            0
+          ],
+          [
+            4,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 1,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": null,
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            1
+          ],
+          [
+            4,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 6,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": null,
+        "category": "收藏纪念",
+        "visible_cells": [
+          [
+            3,
+            6
+          ],
+          [
+            3,
+            7
+          ],
+          [
+            4,
+            6
+          ],
+          [
+            4,
+            7
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 8,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": "S",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            3,
+            8
+          ],
+          [
+            4,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 9,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": null,
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            9
+          ],
+          [
+            3,
+            10
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 3,
+        "col": 11,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "S",
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            3,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 4,
+        "col": 9,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "A",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            4,
+            9
+          ],
+          [
+            4,
+            10
+          ],
+          [
+            4,
+            11
+          ],
+          [
+            5,
+            9
+          ],
+          [
+            5,
+            10
+          ],
+          [
+            5,
+            11
+          ],
+          [
+            6,
+            9
+          ],
+          [
+            6,
+            10
+          ],
+          [
+            6,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 0,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "A",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            0
+          ],
+          [
+            5,
+            1
+          ],
+          [
+            6,
+            0
+          ],
+          [
+            6,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 2,
+        "width": 3,
+        "height": 3,
+        "cells": 9,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            2
+          ],
+          [
+            5,
+            3
+          ],
+          [
+            5,
+            4
+          ],
+          [
+            6,
+            2
+          ],
+          [
+            6,
+            3
+          ],
+          [
+            6,
+            4
+          ],
+          [
+            7,
+            2
+          ],
+          [
+            7,
+            3
+          ],
+          [
+            7,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 5,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            5,
+            5
+          ],
+          [
+            5,
+            6
+          ],
+          [
+            6,
+            5
+          ],
+          [
+            6,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 5,
+        "col": 7,
+        "width": 2,
+        "height": 3,
+        "cells": 6,
+        "grade": "B",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            5,
+            7
+          ],
+          [
+            5,
+            8
+          ],
+          [
+            6,
+            7
+          ],
+          [
+            6,
+            8
+          ],
+          [
+            7,
+            7
+          ],
+          [
+            7,
+            8
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "B",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            7,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 1,
+        "width": 1,
+        "height": 2,
+        "cells": 2,
+        "grade": null,
+        "category": null,
+        "visible_cells": [
+          [
+            7,
+            1
+          ],
+          [
+            8,
+            1
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 5,
+        "width": 2,
+        "height": 2,
+        "cells": 4,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            7,
+            5
+          ],
+          [
+            7,
+            6
+          ],
+          [
+            8,
+            5
+          ],
+          [
+            8,
+            6
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 9,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "工业物资",
+        "visible_cells": [
+          [
+            7,
+            9
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 7,
+        "col": 10,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": null,
+        "category": "战术装备",
+        "visible_cells": [
+          [
+            7,
+            10
+          ],
+          [
+            7,
+            11
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 0,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "日用服饰",
+        "visible_cells": [
+          [
+            8,
+            0
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 2,
+        "width": 2,
+        "height": 1,
+        "cells": 2,
+        "grade": null,
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            8,
+            2
+          ],
+          [
+            8,
+            3
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      },
+      {
+        "row": 8,
+        "col": 4,
+        "width": 1,
+        "height": 1,
+        "cells": 1,
+        "grade": "C",
+        "category": "珠宝饰品",
+        "visible_cells": [
+          [
+            8,
+            4
+          ]
+        ],
+        "outline_confirmed": true,
+        "revealed": false,
+        "exact_price": null,
+        "highest_quality": false
+      }
+    ],
+    "facts": [
+      {
+        "scope": "category",
+        "group": "日用服饰",
+        "metric": "complete",
+        "value": 1
+      },
+      {
+        "scope": "category",
+        "group": "音像文件",
+        "metric": "complete",
+        "value": 1
+      },
+      {
+        "scope": "category",
+        "group": "工业物资",
+        "metric": "complete",
+        "value": 1
+      }
+    ],
+    "display": [
+      2374650,
+      16230800
+    ],
+    "spend": 48000,
+    "balance": 13686937,
+    "actual": 3687500,
+    "outcome": "unknown",
+    "winner_spend": null,
+    "rival_max_bid": null,
+    "own_pnl": null
+  },
+  {
+    "name": "1917_M01",
+    "board": [],
+    "facts": [],
+    "display": null,
+    "spend": 47000,
+    "balance": 20000000,
+    "actual": 7452100,
+    "outcome": "lost",
+    "winner_spend": 6247000,
+    "rival_max_bid": null,
+    "own_pnl": -147000,
+    "board_value": {
+      "items": 19,
+      "cells": 83,
+      "priced": 19,
+      "grade_cells": [
+        [
+          "A",
+          22
+        ],
+        [
+          "B",
+          13
+        ],
+        [
+          "S",
+          40
+        ],
+        [
+          "Z",
+          1
+        ]
+      ],
+      "low": 6657850,
+      "prediction": 8394747,
+      "whole_total": null,
+      "bid_value": 7145500,
+      "upper": 8394747,
+      "inferred": 0,
+      "supported_prediction": 7653550,
+      "premium_range": [
+        0,
+        0,
+        1100000,
+        1500000
+      ],
+      "premium_joint_range": null
+    }
+  },
+  {
+    "name": "1923_M02",
+    "board": [],
+    "facts": [],
+    "display": null,
+    "spend": 15000,
+    "balance": 20000000,
+    "actual": 3768750,
+    "outcome": "lost",
+    "winner_spend": 3200000,
+    "rival_max_bid": null,
+    "own_pnl": -115000,
+    "board_value": {
+      "items": 21,
+      "cells": 54,
+      "priced": 21,
+      "grade_cells": [
+        [
+          "A",
+          12
+        ],
+        [
+          "B",
+          16
+        ],
+        [
+          "C",
+          13
+        ],
+        [
+          "S",
+          9
+        ]
+      ],
+      "low": 1313650,
+      "prediction": 4694959,
+      "whole_total": null,
+      "bid_value": 2083000,
+      "upper": 4694959,
+      "inferred": 0,
+      "supported_prediction": 2496550,
+      "premium_range": null,
+      "premium_joint_range": null
+    }
+  },
+  {
+    "name": "1929_M03",
+    "board": [],
+    "facts": [],
+    "display": null,
+    "spend": 41000,
+    "balance": 20000000,
+    "actual": 4011950,
+    "outcome": "lost",
+    "winner_spend": 3738000,
+    "rival_max_bid": null,
+    "own_pnl": -141000,
+    "board_value": {
+      "items": 24,
+      "cells": 83,
+      "priced": 24,
+      "grade_cells": [
+        [
+          "A",
+          26
+        ],
+        [
+          "B",
+          16
+        ],
+        [
+          "C",
+          12
+        ],
+        [
+          "S",
+          17
+        ],
+        [
+          "Z",
+          1
+        ]
+      ],
+      "low": 3174100,
+      "prediction": 4557900,
+      "whole_total": null,
+      "bid_value": 3442900,
+      "upper": 4557900,
+      "inferred": 0,
+      "supported_prediction": 3918200,
+      "premium_range": [
+        0,
+        0,
+        850000,
+        1150000
+      ],
+      "premium_joint_range": null
+    }
+  }
+]

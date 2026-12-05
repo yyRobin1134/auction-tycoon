@@ -1,0 +1,355 @@
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from .board import BoardItem
+from .facts import (COMPLEMENT, METRIC_NAMES, Fact, assessed_clue, clue_scope, clue_title_key, is_all_grade_outlines,
+                    is_highest_complete_clue, is_highest_grade_question, is_highest_shape_clue,
+                    is_highest_value_reveal_clue, match_highest_item_cells, match_max_cells_clue, question_metric)
+from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, Clue, choose_clue, clue_reveal_count, clue_sort_key
+from .valuation import (BoardValue, Collectible, ScenarioDistribution, catalog_rates, complete_scope_dimensions,
+                        highest_outline_candidates, highest_outline_information, highest_value_information,
+                        known_scope_amount, max_price_limit, possible_highest_grades)
+from .voi import VoiEvaluation, rank_clues_by_voi
+
+
+SINGLE_HIGHEST_CELLS_LIMIT = 5_000
+SINGLE_ATTRIBUTE_LIMIT = 10_000
+MULTIPLE_ATTRIBUTES_LIMIT = 15_000
+
+
+def qualifies_for_final_bid_buffer(board: BoardValue) -> bool:
+    """盘面覆盖充分且高品质价差可控时，可计入一小部分有依据的估值。"""
+    known_grade_cells = sum(cells for _, cells in board.grade_cells)
+    if (board.cells < 70 or known_grade_cells * 10 < board.cells * 9
+            or board.whole_total is not None or board.supported_prediction is None):
+        return False
+    single = board.premium_range[3] - board.premium_range[2] if board.premium_range else 0
+    joint = board.premium_joint_range[1] - board.premium_joint_range[0] if board.premium_joint_range else 0
+    return max(single, joint) < 2 * BID_STEP
+
+
+def board_z_spread(board_value: BoardValue | None) -> int:
+    if board_value is None:
+        return 0
+    premium_range = getattr(board_value, 'premium_range', None)
+    premium_joint = getattr(board_value, 'premium_joint_range', None)
+    single = premium_range[3] - premium_range[2] if premium_range else 0
+    joint = premium_joint[1] - premium_joint[0] if premium_joint else 0
+    return max(single, joint)
+
+
+def limit_partial_reveal(priority: int, reason: str, fields: int, clue_budget: int) -> tuple[int, str, int]:
+    if fields >= 2:
+        limit = min(MULTIPLE_ATTRIBUTES_LIMIT, clue_budget // 4)
+    else:
+        limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 5)
+    return priority, f'{reason}，信息限价 {limit:,}', limit
+
+
+def assess_highest_complete(
+    board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
+    scoped_metrics: Mapping[tuple[str, str], Mapping[str, int]],
+) -> tuple[int, str, None]:
+    grades = possible_highest_grades(board, known_facts)
+    open_grades = tuple(grade for grade in grades
+                        if known_scope_amount(dict(scoped_metrics.get(('grade', grade), {}))) is None)
+    if not open_grades:
+        return 0, '可能的最高品质已有小计，估价所需价格已确认', None
+    items = tuple(item for item in board if item.grade in open_grades or item.highest_quality)
+    unresolved = tuple(item for item in items if item.exact_price is None)
+    if len(grades) == 1 and not unresolved:
+        grade = grades[0]
+        if complete_scope_dimensions(board, 'grade', grade, dict(scoped_metrics.get(('grade', grade), {}))):
+            return 0, f'最高品质已读齐并完成定价（{grade}级）', None
+    gap = 0
+    for item in unresolved:
+        prices = tuple(row.price for row in highest_outline_candidates(item, open_grades, catalog))
+        if prices:
+            gap = max(gap, max(prices) - min(prices))
+    suffix = f'，最大已见候选价差 {gap:,}' if gap else f'，已见未定价 {len(unresolved)} 件'
+    return 5, f'揭示一件最高品质藏品的完整信息，可能为 {"/".join(grades)} 级{suffix}', None
+
+
+def assess_highest_value_clue(
+    line: str, priority: int, reason: str, board: tuple[BoardItem, ...],
+    known_facts: tuple[Fact, ...], board_value: BoardValue | None,
+    catalog: tuple[Collectible, ...], clue_budget: int,
+) -> tuple[int, str, int | None]:
+    if max_price_limit(board, known_facts) is not None or any(item.highest_value and item.exact_price is not None for item in board):
+        return 0, '最高价值藏品的价格已确认', None
+    complete = '完整信息' in line or '完整情报' in line
+    fields: list[str] = []
+    if '轮廓' in line or complete:
+        fields.append('outline')
+    if '品质' in line or complete:
+        fields.append('grade')
+    if '品类' in line or complete:
+        fields.append('category')
+    if complete:
+        fields.append('price')
+    reveal_fields = tuple(fields)
+    if not reveal_fields:
+        return limit_partial_reveal(priority, reason, 1, clue_budget)
+    gain = highest_value_information(board, known_facts, catalog, reveal_fields)
+    z_spread = board_z_spread(board_value)
+    if not gain and not z_spread:
+        return 0, '最高价值藏品的该项信息已无额外收益', None
+    if complete:
+        limit = min(clue_budget * 3 // 5, max(gain // 4, z_spread // 10, MULTIPLE_ATTRIBUTES_LIMIT))
+        return max(priority, 5), f'{reason}（预计缩小单件误差 {gain:,}，信息限价 {limit:,}）', limit
+    if 'outline' in reveal_fields:
+        limit = min(clue_budget * 2 // 5, max(gain // 4, z_spread // 10))
+        if limit < MULTIPLE_ATTRIBUTES_LIMIT and gain > 0:
+            limit = min(clue_budget // 4, max(limit, MULTIPLE_ATTRIBUTES_LIMIT))
+        return max(priority, 4), f'锁定最高价值藏品轮廓与属性（预计缩小单件误差 {gain:,}，信息限价 {limit:,}）', limit
+    limit = min(clue_budget // 4, max(gain // 4, z_spread // 16))
+    return (priority if limit else 0), f'缩小最高价值藏品范围（预计缩小误差 {gain:,}，信息限价 {limit:,}）', limit
+
+
+def assess_random_reveal(
+    line: str, priority: int, reason: str, board: tuple[BoardItem, ...],
+    whole: Mapping[str, int], visible: int, clue_budget: int,
+) -> tuple[int, str, int | None]:
+    solid = tuple(item for item in board if item.outline_confirmed and item.cells is not None)
+    complete = '完整信息' in line or '完整情报' in line
+    fields = [label for label in ('轮廓', '品质', '品类') if label in line or complete]
+    if not fields:
+        return priority, reason, None
+    total_cells = whole.get('cells', BOARD_CAPACITY)
+    missing_cells = max(0, total_cells - visible)
+    closed = complete_scope_dimensions(board, 'all', '', dict(whole))
+    known = {'轮廓': len(solid), '品质': sum(item.grade is not None for item in solid),
+             '品类': sum(item.category is not None for item in solid)}
+    if complete:
+        fields.append('图案')
+        known['图案'] = sum(item.revealed for item in solid)
+    if closed:
+        fields = [field for field in fields if known[field] < closed['count']]
+        if not fields:
+            return 0, '这张卡所揭示的盘面属性已读齐', None
+    elif not missing_cells and not any(not item.outline_confirmed for item in board):
+        fields = [field for field in fields if field != '轮廓']
+        if not fields:
+            return 0, '盘面上的轮廓已读齐', None
+    rating = min(priority, 2) if len(fields) < 2 else priority
+    if len(fields) >= 2 and (missing_cells >= 20 or any(known[field] * 2 < len(solid) for field in fields)):
+        rating = max(rating, 3)
+    limit = None
+    if '图案' in fields and known['图案'] * 2 < len(solid):
+        if visible * 2 >= total_cells:
+            rating = max(rating, 4)
+            reason = '已读过半盘面，优先补足仍少的实物图案'
+        elif (visible * 4 >= total_cells and clue_reveal_count(line) >= 3
+              and sum(item.grade is not None and item.category is not None for item in solid) * 4 >= len(solid) * 3
+              and not any(item.exact_price is not None for item in solid)):
+            rating = max(rating, 4)
+            limit = min(MULTIPLE_ATTRIBUTES_LIMIT, clue_budget // 4)
+            reason = f'已见藏品多有品质和品类，尚无单件定价，优先揭示实物图案，信息限价 {limit:,}'
+    detail = '、'.join(f'{field}已确认 {known[field]} 件' for field in fields)
+    reason = f'{reason}（{detail}）' if detail else reason
+    if complete:
+        return rating, reason, limit
+    return limit_partial_reveal(rating, reason, len(fields), clue_budget)
+
+
+def assess_clue(
+    title: str, visible: int, board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...],
+    board_value: BoardValue | None, catalog: tuple[Collectible, ...], clue_budget: int,
+) -> tuple[int, str, int | None]:
+    line = clue_title_key(title)
+    scope = clue_scope(line)
+    whole = ('all', '')
+    scoped_metrics: dict[tuple[str, str], dict[str, int]] = {}
+    for fact in known_facts:
+        scoped_metrics.setdefault((fact.scope, fact.group), {})[fact.metric] = fact.value
+    derived: list[Fact] = []
+    if scope is not None and scope[0] == 'category' and board_value is not None:
+        for mean in board_value.category_means:
+            if mean.category == scope[1] and mean.subtotal_confirmed:
+                derived.append(Fact(*scope, 'count', mean.visible_count))
+    for axis, group in dict.fromkeys((whole, scope) if scope is not None else (whole,)):
+        metrics = scoped_metrics.setdefault((axis, group), {})
+        for metric, value in complete_scope_dimensions(board, axis, group, metrics).items():
+            if metric not in metrics:
+                derived.append(Fact(axis, group, metric, value))
+                metrics[metric] = value
+    all_facts = known_facts + tuple(derived)
+    priority, reason = assessed_clue(title, all_facts, visible)
+    if not priority:
+        return priority, reason, None
+    if is_highest_grade_question(line):
+        grades = possible_highest_grades(board, all_facts)
+        if len(grades) == 1:
+            return 0, f'最高品质已确定为 {grades[0]} 级', None
+        z_spread = board_z_spread(board_value)
+        limit = min(clue_budget // 5, max(SINGLE_ATTRIBUTE_LIMIT, z_spread // 25))
+        return priority, f'{reason}，信息限价 {limit:,}', limit
+    if max_cells_match := match_max_cells_clue(line):
+        if max_cells_match[1] is not None:
+            return 0, f'卡面已显示最大占格 {max_cells_match[1]} 格', None
+    if is_highest_shape_clue(title):
+        gain = highest_outline_information(board, known_facts, catalog)
+        limit = gain // 4
+        return priority if limit else 0, f'预计缩小单件估价误差 {gain:,}，信息限价 {limit:,}', limit
+    if is_highest_complete_clue(line):
+        return assess_highest_complete(board, known_facts, catalog, scoped_metrics)
+    if single_cells := match_highest_item_cells(line):
+        if single_cells[1] is not None:
+            return 0, f'卡面已显示单件占格 {single_cells[1]} 格', None
+        limit = min(SINGLE_HIGHEST_CELLS_LIMIT, clue_budget // 10)
+        return 1, f'仅确认随机单件的占格，无法定位藏品，信息限价 {limit:,}', limit
+    if '最高价值' in line:
+        return assess_highest_value_clue(line, priority, reason, board, known_facts, board_value, catalog, clue_budget)
+    metric = question_metric(line)
+    z_spread = board_z_spread(board_value)
+    if scope is not None and '随机' not in line:
+        axis, group = scope
+        known = scoped_metrics[scope]
+        if is_all_grade_outlines(line) and complete_scope_dimensions(board, axis, group, known):
+            return 0, f'{group}级的完整轮廓已读齐', None
+        complement = COMPLEMENT.get(metric)
+        if complement in known:
+            return (7 if scope == whole else 6), f'{reason}（{known[complement]:,}）', None
+        if metric == 'total':
+            return (7 if scope == whole else 6 if group in ('S', 'Z') else 5 if axis == 'category' else 4), reason, None
+        if metric in ('count', 'cells'):
+            other = 'cells' if metric == 'count' else 'count'
+            high_grade = axis == 'grade' and group in ('S', 'Z')
+            typical, _ = catalog_rates(catalog, axis, group)
+            if other in known:
+                limit = min(int(typical) // 20 if high_grade else clue_budget // 20, clue_budget // 10)
+                return 1, f'已有{METRIC_NAMES[other]} {known[other]}，仅补{METRIC_NAMES[metric]}，信息限价 {limit:,}', limit
+            limit = clue_budget // (4 if high_grade else 10)
+            if high_grade:
+                limit = min(limit, int(typical) // 20)
+            if group == 'Z' and z_spread > 0:
+                limit = min(clue_budget // 3, max(limit, z_spread // 16))
+            return (3 if high_grade or scope == whole else 2), f'仅确认{METRIC_NAMES[metric]}，信息限价 {limit:,}', limit
+    if scope in (('grade', 'S'), ('grade', 'Z')) and '轮廓' in line:
+        return priority, reason, None
+    if '随机显示' in line:
+        return assess_random_reveal(line, priority, reason, board, scoped_metrics[whole], visible, clue_budget)
+    if '轮廓' in line and '最高' not in line:
+        fields = sum(label in line for label in ('轮廓', '品质', '品类'))
+        return limit_partial_reveal(priority, reason, fields, clue_budget)
+    fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
+    return priority, f'{reason}（VOI 不可建模，按兜底限价 {fallback_limit:,}）', fallback_limit
+
+
+@dataclass(frozen=True)
+class ClueSelectionPlan:
+    """结合信息价值（VOI）与规则兜底的线索评估及双排序方案。"""
+    chosen: Clue | None
+    assessments: dict[str, tuple[int, str, int | None]]
+    voi_evals: dict[int, VoiEvaluation]
+    priorities: dict[str, int]
+    price_limits: dict[str, int]
+    sort_keys: dict[int, tuple[int, ...]] | None
+    voi_ranking: tuple[dict[str, object], ...]
+    legacy_ranking: tuple[dict[str, object], ...]
+    used_voi: bool
+
+
+def select_clue_plan(
+    clues: tuple[Clue, ...], eligible: tuple[Clue, ...], visible: int,
+    board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...], board_value: BoardValue | None,
+    scenario_dist: ScenarioDistribution | None, catalog: tuple[Collectible, ...],
+    remaining: int, clue_budget: int, tracked_slot: int | None = None, reserved: int = 0,
+    decision_cost: int = ENTRY_FEE + 12_000,
+) -> ClueSelectionPlan:
+    """同时生成 VOI 排序与旧规则排序；优先采用 VOI > 报价 并按净值排序，缺失情景时回退旧规则。"""
+    assessments = {
+        row.text: assess_clue(row.text, visible, board, known_facts, board_value, catalog, clue_budget)
+        for row in clues
+    }
+    legacy_ordered = sorted(clues, key=lambda row: clue_sort_key(row, assessments[row.text][0]), reverse=True)
+    legacy_ranking = tuple(
+        {
+            'slot': row.slot,
+            'text': row.text,
+            'price': row.price,
+            'priority': assessments[row.text][0],
+            'limit': assessments[row.text][2],
+            'reason': assessments[row.text][1],
+        }
+        for row in legacy_ordered
+    )
+    voi_evals = (
+        rank_clues_by_voi(clues, scenario_dist, board, known_facts, catalog, cost=decision_cost)
+        if scenario_dist is not None and scenario_dist.priced and scenario_dist.whole_value is None
+        else {}
+    )
+    voi_ordered = sorted(
+        clues,
+        key=lambda row: (
+            voi_evals[row.slot].supported,
+            voi_evals[row.slot].net_value > 0,
+            voi_evals[row.slot].net_value,
+            voi_evals[row.slot].voi,
+            -row.price,
+            -row.slot,
+        ),
+        reverse=True,
+    ) if voi_evals else []
+    voi_ranking = tuple(
+        {
+            'slot': row.slot,
+            'text': row.text,
+            'price': row.price,
+            'kind': voi_evals[row.slot].kind,
+            'voi': voi_evals[row.slot].voi,
+            'net_value': voi_evals[row.slot].net_value,
+            'supported': voi_evals[row.slot].supported,
+        }
+        for row in voi_ordered
+    )
+
+    used_voi = bool(voi_evals) and any(ev.supported for ev in voi_evals.values())
+    if not used_voi:
+        fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
+        priorities = {title: rating for title, (rating, _, _) in assessments.items()}
+        price_limits = {}
+        enriched_fallback = dict(assessments)
+        for row in clues:
+            l_prio, l_reason, l_limit = assessments[row.text]
+            ev = voi_evals.get(row.slot)
+            if ev is not None and not ev.supported and l_prio > 0:
+                capped = min(l_limit, fallback_limit) if l_limit is not None else fallback_limit
+                price_limits[row.text] = capped
+                if 'VOI 不可建模' not in l_reason:
+                    enriched_fallback[row.text] = (l_prio, f'{l_reason}（VOI 不可建模，按兜底限价 {capped:,}）', capped)
+            elif l_limit is not None:
+                price_limits[row.text] = l_limit
+        chosen = choose_clue(eligible, remaining, clue_budget, tracked_slot, reserved,
+                             priorities=priorities, price_limits=price_limits)
+        return ClueSelectionPlan(chosen, enriched_fallback, voi_evals, priorities, price_limits,
+                                 None, voi_ranking, legacy_ranking, False)
+
+    priorities = {}
+    price_limits = {}
+    sort_keys: dict[int, tuple[int, ...]] = {}
+    enriched = dict(assessments)
+    fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
+    for row in clues:
+        l_prio, l_reason, l_limit = assessments[row.text]
+        ev = voi_evals[row.slot]
+        if l_prio == 0:
+            priorities[row.text] = 0
+            sort_keys[row.slot] = (0, 0, -row.price, -row.slot)
+        elif ev.supported:
+            priorities[row.text] = min(5, max(l_prio, 1 + ev.voi // 20_000)) if ev.net_value > 0 else max(1, l_prio)
+            price_limits[row.text] = min(clue_budget, ev.voi)
+            sort_keys[row.slot] = (2, ev.net_value, ev.voi, -row.price, -row.slot)
+            enriched[row.text] = (priorities[row.text], f'{ev.reason}｜{l_reason}', price_limits[row.text])
+        else:
+            priorities[row.text] = l_prio
+            capped = min(l_limit, fallback_limit) if l_limit is not None else fallback_limit
+            price_limits[row.text] = capped
+            if 'VOI 不可建模' not in l_reason:
+                enriched[row.text] = (l_prio, f'{l_reason}（VOI 不可建模，按兜底限价 {capped:,}）', capped)
+            sort_keys[row.slot] = (1, *clue_sort_key(row, l_prio))
+
+    chosen = choose_clue(eligible, remaining, clue_budget, tracked_slot, reserved,
+                         priorities=priorities, price_limits=price_limits, sort_keys=sort_keys)
+    return ClueSelectionPlan(chosen, enriched, voi_evals, priorities, price_limits,
+                             sort_keys, voi_ranking, legacy_ranking, True)
