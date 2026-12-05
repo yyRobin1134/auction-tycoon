@@ -17,9 +17,10 @@ from .config import AuctionConfig
 from .const import APP_ID, APP_NAME
 from .facts import (METRIC_NAMES, Fact, ParsedFact, clue_title_key, is_highest_complete_clue, is_highest_shape_clue,
                     is_highest_value_reveal_clue, read_fact_details, read_facts, validate_fact)
+from .local_ai import LocalAiBundle
 from .recorder import MatchRecorder
 from .revealed_matcher import load_incremental_atlas, recognize_revealed
-from .screen import Text, View, read_view, red_outline
+from .screen import FinalRoiAnchors, Text, View, read_final_fast_view, read_view, red_outline
 from .settlement import SettlementSummary, parse_settlement_summary, reconcile_settlement, save_settlement_sample
 from .simulator import ev_optimal_bid_cap, fit_rival_distribution
 from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, STARTING_BID, Evidence, Phase, choose_clue,
@@ -171,6 +172,10 @@ class AuctionApp(ZApplication):
         self.reconciled_live_count = self._count_reconciled_matches()
         self.rival_model = fit_rival_distribution((), ds_path) if self.reconciled_live_count >= 15 else None
         self.extra_atlas = load_incremental_atlas(data_dir)
+        self.local_ai = LocalAiBundle.load(data_dir)
+        if self.local_ai.embedder is not None:
+            log.info('本地小 AI 已就绪：嵌入后端 %s（%d 类贴图）',
+                     self.local_ai.embedder.provider, len(self.local_ai.embedder.prices))
         self._last_runtime_sig: tuple | None = None
         self.board: tuple[BoardItem, ...] = ()
         self.visible_board: tuple[BoardItem, ...] = ()
@@ -195,6 +200,7 @@ class AuctionApp(ZApplication):
         self.settlement_started: float | None = None
         self.settlement_last: tuple[SettlementSummary, list[Text], object] | None = None
         self.settlement_stable_sig: tuple | None = None
+        self.final_anchors: FinalRoiAnchors | None = None
         log.info('%s：%s', APP_NAME, '自动购买和出价' if self.limits.auto_actions else '只分析')
 
     def _count_reconciled_matches(self) -> int:
@@ -318,6 +324,7 @@ class AuctionApp(ZApplication):
             return self.round_fail('请先进入绝区零富豪场对局')
         if not controller.game_win.is_win_active:
             self.previous = None
+            self.final_anchors = None
             self.revealed_observations.clear()
             self.highest_outline_offer = None
             if not getattr(self, 'inactive_reported', False):
@@ -337,6 +344,27 @@ class AuctionApp(ZApplication):
             return self.round_fail('拍卖 OCR 需要标准 1920×1080 截图')
         if self.ctx.ocr is None:
             return self.round_fail('一条龙 OCR 尚未初始化')
+
+        if getattr(self, 'final_anchors', None) is not None and self.settlement_last is None:
+            def read_fast_line(crop, threshold: float) -> str:
+                return self.ctx.ocr.run_ocr_single_line(crop, threshold=threshold)
+
+            fast_view = read_final_fast_view(
+                screenshot, self.final_anchors, read_fast_line, digit_ocr=getattr(self, 'digit_ocr', None),
+            )
+            if fast_view is not None:
+                self.last_seen = captured_at
+                self.bid_dialog_closed = False
+                previous, self.previous = self.previous, fast_view
+                if fast_view.highest and fast_view.leader_is_self is False and fast_view.highest > (self.rival_highest or 0):
+                    self.rival_highest = fast_view.highest
+                    updated_ev = self.collect_evidence(fast_view.evidence, (), self.board, final=True)
+                    self.final_anchors = replace(self.final_anchors, evidence=updated_ev)
+                    fast_view = replace(fast_view, evidence=updated_ev)
+                    self.previous = fast_view
+                self.handle_final(fast_view, previous, captured_at)
+                return self.round_wait(wait_round_time=0.035)
+
         text_map = self.ctx.ocr.run_ocr(screenshot, threshold=0.67)
         words = [Text(text, match.center.x, match.center.y)
                  for text, matches in text_map.items() for match in matches.arr]
@@ -352,6 +380,7 @@ class AuctionApp(ZApplication):
         view = read_view(words, screenshot, read_highest, read_timer, read_spend)
         previous, self.previous = self.previous, view
         if view.phase == 'settlement':
+            self.final_anchors = None
             self.last_seen = monotonic()
             if self.settlement_started is None:
                 self.settlement_started = self.last_seen
@@ -366,10 +395,12 @@ class AuctionApp(ZApplication):
                 return self.round_success('拍卖结束，请查看结算')
             return self.round_wait('等待结算画面完全揭晓', wait=0.4)
         if self.settlement_last is not None:
+            self.final_anchors = None
             prev_summary, prev_words, prev_img = self.settlement_last
             self._finalize_settlement(prev_words, prev_img, prev_summary)
             return self.round_success('拍卖结束，请查看结算')
         if view.bid_rejected:
+            self.final_anchors = None
             self.handle_bid_rejection(view, previous, captured_at)
             return self.round_wait(wait_round_time=0.24)
         if view.clue_panel:
@@ -428,6 +459,13 @@ class AuctionApp(ZApplication):
         if self.maybe_open_clues(view, previous, captured_at):
             return self.round_wait(wait_round_time=0.24)
         if view.phase == 'final':
+            if (view.add is not None and view.subtract is not None and view.leader_is_self is not None
+                    and self.board_value is not None):
+                self.final_anchors = FinalRoiAnchors(
+                    view.round_no or self.last_round_no,
+                    view.spend, view.balance, view.starting,
+                    view.add, view.add_large, view.subtract, view.confirm, view.evidence,
+                )
             self.handle_final(view, previous, captured_at)
         elif view.phase == 'clue':
             self.handle_clue(view, previous, captured_at)
@@ -441,7 +479,7 @@ class AuctionApp(ZApplication):
                     self.candidate_pending = monotonic()
         if ready_to_continue and self.candidate_pending is None:
             self.maybe_continue(view, previous, captured_at)
-        return self.round_wait(wait_round_time=0.24)
+        return self.round_wait(wait_round_time=0.04 if view.phase == 'final' else 0.24)
 
     def observe_highest_purchase(self, view: View, previous: View | None, now: float) -> None:
         if (self.highest_outline_offer is not None or not self.stable_board or view.phase != 'buy'
@@ -687,7 +725,9 @@ class AuctionApp(ZApplication):
                 updated.append(item)
                 continue
             candidate = replace(item, category=old.category) if matching_grade and item.category is None else item
-            match = recognize_revealed(screenshot, candidate, extra_atlas=getattr(self, 'extra_atlas', None))
+            embedder = getattr(getattr(self, 'local_ai', None), 'embedder', None)
+            match = recognize_revealed(screenshot, candidate, extra_atlas=getattr(self, 'extra_atlas', None),
+                                       embedder=embedder)
             if match is not None:
                 value = (match.price, match.category, match.grade)
                 checked[item.visible_cells] = value

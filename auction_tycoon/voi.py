@@ -358,6 +358,31 @@ def _partition_keys_for_clue(
             if metric in ('count', 'cells'):
                 return [round(float((dist.item_cells[s] * mask[s]).sum() + dist.non_z_missing[s] * c_frac)) // 5
                         for s in range(SCENARIOS)], f'category_{group}_{metric}', True
+        elif axis == 'size' and group.isdigit():
+            target_size = int(group)
+            if target_size <= 0 or target_size > dist.max_cells:
+                return None, f'size_{target_size}_impossible', True
+            mask = dist.item_cells == target_size
+            size_cw = sum(w * row.cells for row, w in zip(dist.non_z_catalog, [1.0] * len(dist.non_z_catalog))
+                          if row.cells == target_size) if dist.non_z_catalog else 0.0
+            tot_cw = sum(row.cells for row in dist.non_z_catalog) or 1.0
+            size_vw = sum(row.price for row in dist.non_z_catalog if row.cells == target_size) if dist.non_z_catalog else 0.0
+            tot_vw = sum(row.price for row in dist.non_z_catalog) or 1.0
+            s_cfrac = size_cw / tot_cw
+            s_vfrac = size_vw / tot_vw
+            if metric in ('total', 'per_item', 'per_cell'):
+                keys = []
+                for s in range(SCENARIOS):
+                    zv = (float(dist.unseen_z_price[s])
+                          if dist.unseen_z_count[s] == 1 and round(float(dist.unseen_z_cells[s])) == target_size
+                          else 0.0)
+                    board_v = float((dist.corrected[s] * mask[s]).sum()) if mask.shape[1] else 0.0
+                    unseen_v = float(dist.non_z_missing[s] * dist.non_z_density * s_vfrac)
+                    keys.append(round((board_v + zv + unseen_v) / 450_000))
+                return keys, f'size_{target_size}_{metric}', True
+            if metric in ('count', 'cells'):
+                return [round(float((dist.item_cells[s] * mask[s]).sum() + dist.non_z_missing[s] * s_cfrac)) // 4
+                        for s in range(SCENARIOS)], f'size_{target_size}_{metric}', True
 
     if '随机显示' in line or ('轮廓' in line and '最高' not in line):
         n = clue_reveal_count(line)

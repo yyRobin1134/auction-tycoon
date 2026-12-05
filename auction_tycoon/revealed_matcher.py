@@ -227,7 +227,7 @@ def has_z_artwork(crop: np.ndarray, width: int, height: int) -> bool:
 
 
 def recognize_revealed(
-    image: np.ndarray, item: 'BoardItem', *, extra_atlas: IncrementalAtlas | None = None,
+    image: np.ndarray, item: 'BoardItem', *, extra_atlas: IncrementalAtlas | None = None, embedder=None,
 ) -> RevealedMatch | None:
     """Recognize a complete board item from a normalized RGB client image.
 
@@ -274,12 +274,16 @@ def recognize_revealed(
         candidate = (support, total)
         if candidate > scores.get(key, (0, 0)):
             scores[key] = candidate
-    if not scores:
-        return None
-    ordered = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
-    (category, price), (support, total) = ordered[0]
-    rival = ordered[1][1][0] if len(ordered) > 1 else 0
-    if (support < 10 or support / total < .72 or support < 2.1 * rival
-            or support - rival < 5 or (item.category is not None and item.category != category)):
-        return None
-    return RevealedMatch(price, category, item.grade, support / total)
+    if scores:
+        ordered = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
+        (category, price), (support, total) = ordered[0]
+        rival = ordered[1][1][0] if len(ordered) > 1 else 0
+        if (support >= 10 and support / total >= .72 and support >= 2.1 * rival
+                and support - rival >= 5 and (item.category is None or item.category == category)):
+            return RevealedMatch(price, category, item.grade, support / total)
+    if embedder is not None:
+        emb = embedder.match_crop(crop, item.grade, item.width, item.height, category=item.category,
+                                  min_similarity=0.90, min_margin=0.12)
+        if emb is not None:
+            return RevealedMatch(emb.price, emb.category, emb.grade, emb.similarity)
+    return None

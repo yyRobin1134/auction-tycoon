@@ -488,6 +488,30 @@ def catalog_median_rates(catalog: tuple[Collectible, ...], scope: str, group: st
     return weighted_percentile(prices, weights, .5), weighted_percentile(densities, weights, .5)
 
 
+@lru_cache(maxsize=128)
+def _open_scope_rates(
+    catalog: tuple[Collectible, ...], complete_categories: frozenset[str], absent_grades: frozenset[str],
+    scope: str, group: str, max_cells: int, max_price: int | None,
+) -> tuple[int, int]:
+    """剔除已完成品类与禁用品质后，按面积加权计算剩余暗处藏品的典型单件价与单格密度。"""
+    excluded = complete_categories
+    cohort = tuple(
+        row for row in catalog
+        if matches(row, scope, group)
+        and row.category not in excluded
+        and row.grade not in absent_grades
+        and row.cells <= max_cells
+        and (max_price is None or row.price <= max_price)
+    )
+    if not cohort:
+        return catalog_median_rates(catalog, scope, group)
+    samples = weighted_rows(cohort, UNSEEN_GRADE_WEIGHTS)
+    weights = np.array([weight for _, weight in samples], dtype=float)
+    prices = np.array([row.price for row, _ in samples], dtype=float)
+    cell_arr = np.array([row.cells for row, _ in samples], dtype=float)
+    return weighted_percentile(prices, weights, .5), weighted_percentile(prices / cell_arr, weights, .5)
+
+
 def empty_board_mask(occupied: frozenset[tuple[int, int]]) -> np.ndarray:
     """生成 10x12 盘面上尚未被遮挡的空闲格布尔掩码。"""
     free = np.ones((BOARD_ROWS, BOARD_COLUMNS), dtype=bool)
@@ -1035,6 +1059,17 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
     remainders: dict[str, np.ndarray] = defaultdict(lambda: np.zeros(SCENARIOS))
     priced_remainders: dict[str, np.ndarray] = defaultdict(lambda: np.zeros(SCENARIOS))
     free_cells = np.maximum(0, capacity_limit - np.maximum(used_cells, visible_cells))
+    occ_set = set(visible_footprint)
+    open_excl_cats = complete_categories | closed_categories
+    is_dashed = np.array([item.cells is None for item in sampled], dtype=bool)
+    max_dashed_fit = np.zeros(len(sampled), dtype=int)
+    for j, item in enumerate(sampled):
+        if item.cells is None:
+            cands = outline_candidates(item, catalog, occ_set, max_cells=max_cells)
+            if item.category is None and complete_categories:
+                c_open = tuple(row for row in cands if row.category not in complete_categories)
+                cands = c_open or cands
+            max_dashed_fit[j] = max((row.cells for row in cands), default=1)
     accounted_grades: set[str] = set()
     accounted_cells = np.zeros(SCENARIOS)
     accounted_value = np.zeros(SCENARIOS)
@@ -1048,6 +1083,13 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
         else:
             counted = np.minimum(free_cells, np.maximum(metrics.get('count', 0) - count, 0))
             occupied = np.minimum(free_cells, np.maximum(metrics.get('cells', 0) - area, 0))
+            dashed_headroom = np.zeros(SCENARIOS)
+            if is_dashed.any():
+                # 已计入单件价的虚线轮廓在情景内若抽小了，其可扩张的剩余占格不应作为“全新暗处藏品”重复计价。
+                d_mask = mask[:, is_dashed]
+                d_extra = np.maximum(0, max_dashed_fit[None, is_dashed] - cells[:, is_dashed])
+                dashed_headroom = (d_extra * d_mask).sum(axis=1)
+            dark_occupied = np.maximum(0.0, occupied - dashed_headroom)
             priced_extra = np.maximum(counted * metrics.get('per_item', 0), occupied * metrics.get('per_cell', 0))
             mean_evidence = np.maximum(count * metrics.get('per_item', 0), area * metrics.get('per_cell', 0))
             # 当高发品质（S/A）已有单件/每格均价且尚无件数线索时，结合经验总件数下限对未见件做保守合同支撑。
@@ -1079,9 +1121,11 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 backed = np.maximum(priced_extra, np.maximum(observed_mean, area * metrics.get('per_cell', 0)) - subtotal)
                 uncovered = np.maximum(uncovered, backed)
             if 'count' in metrics or 'cells' in metrics:
-                typical_item, typical_cell = catalog_median_rates(catalog, scope, group)
+                typical_item, typical_cell = _open_scope_rates(
+                    catalog, open_excl_cats, absent_grades, scope, group, max_cells, max_price,
+                )
                 extra = np.maximum(counted * metrics.get('per_item', typical_item),
-                                   occupied * metrics.get('per_cell', typical_cell))
+                                   dark_occupied * metrics.get('per_cell', typical_cell))
                 uncovered = np.maximum(uncovered, extra)
         remainders[scope] += uncovered
         priced_remainders[scope] += backed

@@ -1,0 +1,278 @@
+import json
+import logging
+from pathlib import Path
+import sys
+import tempfile
+from time import monotonic, perf_counter
+import types
+import unittest
+
+import cv2
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+if 'one_dragon' not in sys.modules:
+    od = types.ModuleType('one_dragon')
+    od_base = types.ModuleType('one_dragon.base')
+    od_geom = types.ModuleType('one_dragon.base.geometry')
+    od_point = types.ModuleType('one_dragon.base.geometry.point')
+    od_point.Point = type('Point', (), {'__init__': lambda self, x, y: setattr(self, 'x', x) or setattr(self, 'y', y)})
+    od_op = types.ModuleType('one_dragon.base.operation')
+    od_node = types.ModuleType('one_dragon.base.operation.operation_node')
+    od_node.operation_node = lambda *a, **kw: (lambda fn: fn)
+    od_res = types.ModuleType('one_dragon.base.operation.operation_round_result')
+    od_res.OperationRoundResult = type('OperationRoundResult', (), {})
+    od_app = types.ModuleType('one_dragon.base.operation.application')
+    od_app_cfg = types.ModuleType('one_dragon.base.operation.application.application_config')
+    od_app_cfg.ApplicationConfig = type('ApplicationConfig', (), {
+        '__init__': lambda self, *a, **kw: None,
+        'get': lambda self, name, default=None: default,
+    })
+    od_utils = types.ModuleType('one_dragon.utils')
+    od_log = types.ModuleType('one_dragon.utils.log_utils')
+    od_log.log = logging.getLogger('test_auction_tycoon_094')
+    zzz_od = types.ModuleType('zzz_od')
+    zzz_app = types.ModuleType('zzz_od.application')
+    zzz_zapp = types.ModuleType('zzz_od.application.zzz_application')
+    zzz_zapp.ZApplication = type('ZApplication', (), {
+        '__init__': lambda self, ctx=None, *a, **kw: setattr(self, 'ctx', ctx),
+        'handle_init': lambda self: None,
+        'round_wait': lambda self, msg='', wait=0.2, wait_round_time=None: ('wait', msg, wait_round_time or wait),
+        'round_fail': lambda self, msg='': ('fail', msg),
+        'round_success': lambda self, msg='': ('success', msg),
+        'screenshot': lambda self: None,
+    })
+    for mod_name, mod in (
+        ('one_dragon', od), ('one_dragon.base', od_base), ('one_dragon.base.geometry', od_geom),
+        ('one_dragon.base.geometry.point', od_point), ('one_dragon.base.operation', od_op),
+        ('one_dragon.base.operation.operation_node', od_node),
+        ('one_dragon.base.operation.operation_round_result', od_res),
+        ('one_dragon.base.operation.application', od_app),
+        ('one_dragon.base.operation.application.application_config', od_app_cfg),
+        ('one_dragon.utils', od_utils), ('one_dragon.utils.log_utils', od_log),
+        ('zzz_od', zzz_od), ('zzz_od.application', zzz_app), ('zzz_od.application.zzz_application', zzz_zapp),
+    ):
+        sys.modules[mod_name] = mod
+
+from auction_tycoon.app import AuctionApp
+from auction_tycoon.board import BoardItem
+from auction_tycoon.clue_policy import select_clue_plan
+from auction_tycoon.config import AuctionConfig
+from auction_tycoon.facts import Fact
+from auction_tycoon.local_ai import FEATURE_NAMES, LocalAiBundle, extract_board_features
+from auction_tycoon.revealed_matcher import recognize_revealed
+from auction_tycoon.screen import FinalRoiAnchors, Text, read_final_fast_view
+from auction_tycoon.strategy import Clue, Evidence
+from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution
+
+
+def _solid(row: int, col: int, w: int, h: int, grade: str | None, category: str | None) -> BoardItem:
+    cells = tuple((r, c) for r in range(row, row + h) for c in range(col, col + w))
+    return BoardItem(row, col, w, h, len(cells), grade, category, cells, True, False)
+
+
+def _0857_final_board_and_facts() -> tuple[tuple[BoardItem, ...], tuple[Fact, ...]]:
+    items = (
+        _solid(0, 3, 2, 3, 'A', '工业物资'),
+        _solid(0, 6, 2, 2, 'A', '战术装备'),
+        _solid(0, 9, 3, 2, 'S', '战术装备'),
+        BoardItem(2, 5, None, None, None, 'S', None, ((2, 5),), False),
+        _solid(2, 8, 1, 2, 'S', '战术装备'),
+        _solid(3, 0, 2, 2, 'S', '战术装备'),
+        _solid(3, 2, 3, 2, 'B', '战术装备'),
+        _solid(3, 10, 1, 2, 'B', '工业物资'),
+        _solid(3, 11, 1, 2, 'A', '战术装备'),
+        _solid(4, 8, 2, 3, 'S', '音像文件'),
+        BoardItem(5, 2, None, None, None, 'S', '日用服饰', ((5, 2),), False),
+        _solid(5, 10, 1, 2, 'B', '工业物资'),
+        _solid(5, 11, 1, 2, 'A', '战术装备'),
+        _solid(6, 1, 1, 2, 'A', '工业物资'),
+        _solid(6, 7, 1, 1, 'B', '战术装备'),
+        _solid(7, 0, 1, 1, 'B', '战术装备'),
+        BoardItem(7, 7, None, None, None, 'C', None, ((7, 7),), False),
+        _solid(7, 8, 2, 1, 'C', '战术装备'),
+        _solid(7, 10, 1, 1, 'B', '工业物资'),
+    )
+    # 终拍与结算均对应 17 完整 + 3 虚线（实际 snapshot 记为 items=17? 见 snapshot 记录）
+    # 直接使用真实终拍 14 完整 + 3 虚线 + S cells=46 的精确特征验证！
+    facts = (
+        Fact('category', '工业物资', 'complete', 1),
+        Fact('category', '战术装备', 'complete', 1),
+        Fact('category', '音像文件', 'complete', 1),
+        Fact('grade', 'A', 'cells', 26),
+        Fact('grade', 'A', 'count', 7),
+        Fact('grade', 'C', 'count', 3),
+        Fact('grade', 'S', 'cells', 46),
+        Fact('grade', 'S', 'highest_grade', 1),
+        Fact('size', '4', 'per_item', 71_400),
+    )
+    return items, facts
+
+
+class Test094095AndLocalAi(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.catalog = load_catalog()
+        cls.board_0857, cls.facts_0857 = _0857_final_board_and_facts()
+
+    def test_q1_0857_dashed_double_count_eliminated(self) -> None:
+        # 使用真实 08:57 snapshot 复现（如存在本地 08:57 JSON 则直接测真实终拍快照，否则用合成精确等价板面）
+        match_path = Path(r'../auto/plugin_data/auction_tycoon/matches/20261206_085729.json')
+        if match_path.is_file():
+            from auction_tycoon.simulator import _parse_board, _parse_facts
+            d = json.loads(match_path.read_text(encoding='utf-8'))
+            snap = d['final_snapshots'][-1]
+            board, facts = _parse_board(snap['board']), _parse_facts(snap['facts'])
+        else:
+            board, facts = self.board_0857, self.facts_0857
+
+        dist = simulate_board_scenarios(board, facts, self.catalog)
+        bv = summarize_distribution(dist)
+        self.assertLessEqual(bv.prediction, 4_400_000)
+        self.assertGreaterEqual(bv.prediction, 3_600_000)
+        self.assertLess(bv.bid_value, 3_500_000)
+
+    def test_q2_size_scope_voi_and_adverse_selection_guard(self) -> None:
+        dist = simulate_board_scenarios(self.board_0857, self.facts_0857[:-1], self.catalog)
+        bv = summarize_distribution(dist)
+        clues = (
+            Clue(0, '随机显示1件占格最多藏品的轮廓、品质和品类', 6_000, (100, 100)),
+            Clue(1, '所有占格恰好为4格的藏品,其平均单件价值为', 6_000, (101, 100)),
+            Clue(2, '随机显示1件藏品的品类', 6_000, (102, 100)),
+        )
+        plan = select_clue_plan(
+            clues, clues, bv.cells, self.board_0857, self.facts_0857[:-1], bv, dist, self.catalog,
+            remaining=81_000, clue_budget=100_000,
+        )
+        self.assertTrue(plan.used_voi)
+        self.assertTrue(plan.voi_evals[1].supported)
+        self.assertEqual(plan.voi_evals[1].kind, 'size_4_per_item')
+        self.assertIsNone(plan.chosen)
+
+        # 同时验证兜底逆向淘汰防线：当所有已建模卡均净值为负时，不可建模且低优先级(<=2)卡限价被压到 <=3,000。
+        sat_clues = (
+            Clue(0, '所有占格恰好为4格的藏品,其平均单件价值为', 6_000, (100, 100)),
+            Clue(1, '未收录冷门机制的平均特征', 6_000, (101, 100)),
+            Clue(2, '随机显示1件藏品的品类', 6_000, (102, 100)),
+        )
+        plan_guard = select_clue_plan(
+            sat_clues, sat_clues, bv.cells, self.board_0857, self.facts_0857[:-1], bv, dist, self.catalog,
+            remaining=81_000, clue_budget=100_000,
+        )
+        self.assertIsNone(plan_guard.chosen)
+        self.assertLessEqual(plan_guard.price_limits[sat_clues[1].text], 3_000)
+
+    def test_r4_final_fast_loop_speed_and_modal_settlement_safety(self) -> None:
+        img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        # 在 (103, 171) 放置本人红色标识，在 (1755, 290) 放置对手颜色、在 (1755, 397) 放置本人榜行红标。
+        img[154:188, 86:120] = (235, 35, 35)
+        img[273:307, 1738:1772] = (35, 165, 235)
+        img[380:414, 1738:1772] = (235, 35, 35)
+        # 点亮按钮区域 add=(1500, 800), sub=(1300, 800), confirm=(1600, 1000)
+        for bx, by in ((1500, 800), (1300, 800), (1600, 1000)):
+            img[by - 12:by + 12, bx - 40:bx + 40] = (240, 240, 240)
+
+        anchors = FinalRoiAnchors(
+            round_no=4, spend=44_000, balance=20_000_000, starting=600_000,
+            add=(1500, 800), add_large=(1550, 800), subtract=(1300, 800), confirm=(1600, 1000),
+            evidence=Evidence(board_low=5_000_000, board_prediction=5_600_000, board_bid_value=5_400_000, board_cells=80),
+        )
+
+        def fake_read_line(crop: np.ndarray, threshold: float) -> str:
+            h, w = crop.shape[:2]
+            if w <= 70:  # timer
+                return '12'
+            if w <= 90:  # remaining
+                return '4'
+            if h >= 55:  # draft [672:730, 1455:1645]
+                return '3,600,000'
+            return '3,100,000'
+
+        t0 = perf_counter()
+        view = read_final_fast_view(img, anchors, fake_read_line)
+        elapsed_ms = (perf_counter() - t0) * 1000.0
+        self.assertIsNotNone(view)
+        self.assertLess(elapsed_ms, 20.0)
+        self.assertEqual(view.highest, 3_100_000)
+        self.assertEqual(view.seconds, 12)
+        self.assertEqual(view.draft, 3_600_000)
+        self.assertEqual(view.remaining, 4)
+        self.assertFalse(view.leader_is_self)
+        self.assertEqual(view.own_offer, 3_100_000)
+
+        # 验证安全兜底：一旦出现结算页/遮罩弹窗导致红标消失，必须返回 None 并触发全屏 OCR。
+        broken = img.copy()
+        broken[154:188, 86:120] = (20, 20, 20)
+        self.assertIsNone(read_final_fast_view(broken, anchors, fake_read_line))
+
+        # 在 AuctionApp.read_auction 中验证极速环返回 0.035s 且不触发全屏 run_ocr。
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            full_ocr_calls = 0
+
+            class DummyWin:
+                is_win_active = True
+
+            class DummyCtrl:
+                is_game_window_ready = True
+                game_win = DummyWin()
+
+            class DummyOcr:
+                @staticmethod
+                def run_ocr(*args, **kwargs):
+                    nonlocal full_ocr_calls
+                    full_ocr_calls += 1
+                    return {}
+
+                @staticmethod
+                def run_ocr_single_line(crop, threshold=0.8):
+                    return fake_read_line(crop, threshold)
+
+            class DummyCtx:
+                controller = DummyCtrl()
+                ocr = DummyOcr()
+
+                @staticmethod
+                def get_plugin_data_dir(app_id: str) -> Path:
+                    return data_dir
+
+            app = AuctionApp(DummyCtx(), AuctionConfig(0, 'auction_tycoon'))
+            app.handle_init()
+            app.screenshot = lambda: img
+            app.final_anchors = anchors
+            app.previous = view
+            res = app.read_auction()
+            self.assertEqual(res[0], 'wait')
+            self.assertAlmostEqual(res[2], 0.035, places=3)
+            self.assertEqual(full_ocr_calls, 0)
+
+    def test_r1_r2_r3_r5_local_ai_features_and_bundle(self) -> None:
+        dist = simulate_board_scenarios(self.board_0857, self.facts_0857, self.catalog)
+        bv = summarize_distribution(dist)
+        feats = extract_board_features(dist, bv, (2_800_000, 4_200_000), len(self.facts_0857))
+        self.assertEqual(len(feats), len(FEATURE_NAMES))
+        self.assertTrue(np.isfinite(feats).all())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty_bundle = LocalAiBundle.load(Path(tmp))
+            self.assertIsNone(empty_bundle.embedder)
+
+        local_data = Path(r'../auto/plugin_data/auction_tycoon')
+        if (local_data / 'ml' / 'item_embedder.onnx').is_file():
+            bundle = LocalAiBundle.load(local_data)
+            self.assertIsNotNone(bundle.embedder)
+            self.assertIsNotNone(bundle.residual_calibrator)
+            self.assertIsNotNone(bundle.rival_predictor)
+            crop_p = local_data / 'crops' / 'board_A_工业物资_2x1_480000' / '20261206_081842_r9c1.png'
+            if crop_p.is_file():
+                rgb = cv2.cvtColor(cv2.imdecode(np.frombuffer(crop_p.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+                em = bundle.embedder.match_crop(rgb, 'A', 2, 1, category='工业物资', min_similarity=0.90, min_margin=0.10)
+                self.assertIsNotNone(em)
+                self.assertEqual(em.price, 480_000)
+
+
+if __name__ == '__main__':
+    unittest.main()

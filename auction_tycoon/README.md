@@ -43,3 +43,5 @@
 0.9.1 修复 `AuctionApp.handle_init()` 中因方法顺序嵌套导致 `revealed_observations`、`board`、`catalog`、`recorder` 等运行态属性未完成初始化的启动崩溃，并补充真实 `handle_init()` → `read_auction()` 端到端启动回归测试。
 
 0.9.2–0.9.3 落地 O1–O3 与 P1–P4：将 `complete_categories` 扩展至确认无品类图标轮廓（0.05 软权重保底防漏检），支持 `最高价值`/`最高品质` 卡跨 `buy → public` 绑定与扣费 1.8 秒延迟续行并约束已知精准高价下限；结算多格底色改采外圈 3px 与四角样本并支持品质线索跨品质对账（`08:18` 对账残差由 `+23,700` 清零）；未见格改按盘面空闲连通块可放面积与几何紧致度条件化总占格，避免单品质占格截零；终拍领先提前 6 秒预调并支持 `+150万` 跳价优先走大步加价按钮；完善分级条件对手模型 $P(B_{\text{rival}} \mid V)$（实盘保留 `>= 15` 局 `reconciled` 样本门槛）及零残差 `crops/` 增量 SIFT 双轨匹配闭环。
+
+0.9.4–0.9.5 落地 Q1–Q2、R4 与本地小 AI 推理底座（R1–R3/R5）：`_open_scope_rates` 自动排除已完成品类，并在 `simulate_board_scenarios` 扣除虚线格可落位占比消除 S 级虚线大件与 `grade cells` 双重计价（`08:57` 回放预测由 `5.69M` 收敛至 `4,072,944`）；VOI 新增 `size` 维度情景拆分并与低优先级未建模线索逆向淘汰保护联动；终拍冻结盘面后启用 4 个小 ROI 双速极速轮询环（35–40 ms 周期，弹出结算/拒价弹窗自动退回全屏 OCR）；内置可选本地 ONNX 运行时加载器（`plugin_data/auction_tycoon/ml/`，按 `CUDA → DirectML → CPU` 自动降级，无模型时纯 CPU 零依赖平稳运行）。

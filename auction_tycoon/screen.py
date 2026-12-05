@@ -101,6 +101,20 @@ class View:
     own_offer: int | None = None
 
 
+@dataclass(frozen=True)
+class FinalRoiAnchors:
+    """终拍盘面冻结后缓存的固定控件坐标与静态证据，供高频极速环复用。"""
+    round_no: int | None
+    spend: int | None
+    balance: int | None
+    starting: int | None
+    add: tuple[int, int] | None
+    add_large: tuple[int, int] | None
+    subtract: tuple[int, int] | None
+    confirm: tuple[int, int] | None
+    evidence: Evidence
+
+
 def inside(words: list[Text], x1: int, y1: int, x2: int, y2: int) -> list[Text]:
     return [word for word in words if x1 <= word.x <= x2 and y1 <= word.y <= y2]
 
@@ -427,3 +441,66 @@ def read_view(raw_words: list[Text], image=None, read_highest=None, read_timer=N
                 subtract=minus.point if minus else None, confirm=confirm.point if plus and confirm else None,
                 leader_is_self=leader_is_self(image), open_clues=clue_button,
                 own_offer=own_ranked_offer(words, image))
+
+
+def read_final_fast_view(image, anchors: FinalRoiAnchors, read_line, *, digit_ocr=None) -> View | None:
+    """终拍冻结后的 4 区域高频极速解析：遇结算、弹窗或任一关键字段异常时返回 None 以自动回退全屏 OCR。"""
+    if image is None or image.shape[:2] != (1080, 1920):
+        return None
+    if player_badge(image, 103, 171) != 'red':
+        return None
+    leader = player_badge(image, 1755, 290)
+    if leader not in ('red', 'rival'):
+        return None
+    if anchors.add is None or anchors.subtract is None:
+        return None
+
+    def _read_roi(crop, threshold: float, kind: str) -> str:
+        if digit_ocr is not None:
+            pred = digit_ocr.predict(crop, kind=kind)
+            if pred is not None:
+                return pred
+        return read_line(crop, threshold)
+
+    highest = amount(clean(_read_roi(image[268:316, 1540:1715], 0.78, 'money')))
+    sec_text = clean(_read_roi(image[38:88, 926:988], 0.78, 'timer')).rstrip(')秒')
+    seconds = amount(sec_text)
+    if seconds is not None and seconds > 60:
+        seconds = None
+    draft = amount(clean(_read_roi(image[672:730, 1455:1645], 0.75, 'money')))
+    rem_raw = clean(_read_roi(image[885:948, 1525:1605], 0.75, 'remaining'))
+    rem_match = re.search(r'([0-5])', rem_raw)
+    remaining = int(rem_match[1]) if rem_match else None
+    if highest is None or seconds is None or draft is None or remaining is None:
+        return None
+
+    own_offer: int | None = None
+    if leader == 'rival':
+        for y in (290, 397, 504, 611):
+            if player_badge(image, 1755, y) == 'red':
+                own_offer = amount(clean(_read_roi(image[y - 26:y + 26, 1535:1715], 0.76, 'money')))
+                break
+
+    add_pt = anchors.add if button_is_lit(image, *anchors.add) else None
+    add_large_pt = (anchors.add_large if (add_pt and anchors.add_large and button_is_lit(image, *anchors.add_large))
+                    else None)
+    sub_pt = anchors.subtract if button_is_lit(image, *anchors.subtract) else None
+    conf_pt = anchors.confirm if (add_pt and anchors.confirm and button_is_lit(image, *anchors.confirm)) else None
+    return View(
+        'final',
+        anchors.evidence,
+        anchors.round_no,
+        seconds,
+        anchors.spend,
+        anchors.balance,
+        highest=highest,
+        starting=anchors.starting,
+        draft=draft,
+        remaining=remaining,
+        add=add_pt,
+        add_large=add_large_pt,
+        subtract=sub_pt,
+        confirm=conf_pt,
+        leader_is_self=(leader == 'red'),
+        own_offer=own_offer,
+    )

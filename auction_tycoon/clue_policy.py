@@ -330,6 +330,7 @@ def select_clue_plan(
     sort_keys: dict[int, tuple[int, ...]] = {}
     enriched = dict(assessments)
     fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
+    all_modeled_negative = used_voi and not any(ev.supported and ev.net_value > 0 for ev in voi_evals.values())
     for row in clues:
         l_prio, l_reason, l_limit = assessments[row.text]
         ev = voi_evals[row.slot]
@@ -342,8 +343,13 @@ def select_clue_plan(
             sort_keys[row.slot] = (2, ev.net_value, ev.voi, -row.price, -row.slot)
             enriched[row.text] = (priorities[row.text], f'{ev.reason}｜{l_reason}', price_limits[row.text])
         else:
+            # 消除兜底逆向淘汰：若同轮已建模卡片净值全为负，低优先级未建模冷门卡不再放行高额兜底。
+            if all_modeled_negative and l_prio <= 2:
+                cap_base = min(3_000, clue_budget // 20)
+                capped = min(l_limit, cap_base) if l_limit is not None else cap_base
+            else:
+                capped = min(l_limit, fallback_limit) if l_limit is not None else fallback_limit
             priorities[row.text] = l_prio
-            capped = min(l_limit, fallback_limit) if l_limit is not None else fallback_limit
             price_limits[row.text] = capped
             if 'VOI 不可建模' not in l_reason:
                 enriched[row.text] = (l_prio, f'{l_reason}（VOI 不可建模，按兜底限价 {capped:,}）', capped)

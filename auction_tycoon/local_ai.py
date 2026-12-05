@@ -1,0 +1,291 @@
+"""轻量化本地小 AI 运行时推理器（纯 onnxruntime + numpy + cv2，支持 CUDA/DirectML GPU 与 CPU 自动回退）。"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import json
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+import cv2
+import numpy as np
+
+from .strategy import BOARD_CAPACITY
+
+if TYPE_CHECKING:
+    from .board import BoardItem
+    from .valuation import BoardValue, ScenarioDistribution
+
+try:
+    import onnxruntime as _ort
+except ImportError:
+    _ort = None
+
+
+FEATURE_NAMES: tuple[str, ...] = (
+    'log_p50',
+    'p10_ratio',
+    'p25_ratio',
+    'p80_ratio',
+    'p90_ratio',
+    'std_ratio',
+    'supported_ratio',
+    'floor_ratio',
+    'unseen_ratio',
+    'coverage_ratio',
+    'solid_ratio',
+    'inferred_ratio',
+    'z_cells_ratio',
+    's_cells_ratio',
+    'a_cells_ratio',
+    'unseen_z_prob',
+    'unseen_z_ratio',
+    'density_norm',
+    'complete_cats_norm',
+    'facts_norm',
+    'has_display',
+    'disp_low_ratio',
+    'disp_high_ratio',
+)
+
+
+def select_ort_providers() -> list[str]:
+    """按性能优先返回 ONNX Runtime 执行后端：CUDA -> DirectML -> CPU。"""
+    if _ort is None:
+        return []
+    available = set(_ort.get_available_providers())
+    ordered = [p for p in ('CUDAExecutionProvider', 'DmlExecutionProvider', 'CPUExecutionProvider') if p in available]
+    return ordered or ['CPUExecutionProvider']
+
+
+def _create_session(model_path: Path):
+    if _ort is None or not model_path.is_file():
+        return None, None
+    providers = select_ort_providers()
+    opts = _ort.SessionOptions()
+    opts.graph_optimization_level = _ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+    try:
+        sess = _ort.InferenceSession(str(model_path), sess_options=opts, providers=providers)
+        active = sess.get_providers()[0] if sess.get_providers() else providers[-1]
+        return sess, active
+    except Exception:
+        try:
+            sess = _ort.InferenceSession(str(model_path), sess_options=opts, providers=['CPUExecutionProvider'])
+            return sess, 'CPUExecutionProvider'
+        except Exception:
+            return None, None
+
+
+def extract_board_features(
+    dist: 'ScenarioDistribution',
+    board_value: 'BoardValue',
+    display_range: tuple[int, int] | None = None,
+    facts_count: int = 0,
+) -> np.ndarray:
+    """从情景分布和盘面汇总提取固定 23 维归一化特征向量（供 R2 残差校准微模型使用）。"""
+    weights = dist.weights
+    total_w = float(weights.sum()) or 1.0
+    probs = weights / total_w
+    proj = dist.projected
+    order = np.argsort(proj)
+    cdf = np.cumsum(probs[order])
+    def _q(pct: float) -> float:
+        idx = min(len(order) - 1, int(np.searchsorted(cdf, pct)))
+        return float(proj[order[idx]])
+
+    p10, p25, p50, p80, p90 = _q(0.10), _q(0.25), _q(0.50), _q(0.80), _q(0.90)
+    scale = max(p50, 100_000.0)
+    mean_v = float(np.sum(proj * probs))
+    std_v = float(np.sqrt(np.sum(((proj - mean_v) ** 2) * probs)))
+    gmap = dict(board_value.grade_cells)
+    solid_cells = float(sum(item.cells or 0 for item in dist.sampled if item.cells is not None))
+    unseen_med = float(board_value.unseen_cell_value_median or 0)
+    unseen_z_prob = float(np.sum((dist.unseen_z_count > 0) * probs))
+    unseen_z_mean = float(np.sum(dist.unseen_z_price * probs))
+    sup = float(board_value.supported_prediction or board_value.low or 0)
+    has_disp = 1.0 if display_range is not None else 0.0
+    d_low = float(display_range[0]) / scale if display_range else p25 / scale
+    d_high = float(display_range[1]) / scale if display_range else p80 / scale
+
+    return np.array([
+        float(np.log1p(scale / 1_000_000.0)),
+        p10 / scale,
+        p25 / scale,
+        p80 / scale,
+        p90 / scale,
+        min(2.0, std_v / scale),
+        sup / scale,
+        float(dist.floor) / scale,
+        unseen_med / scale,
+        min(1.0, float(dist.cells) / BOARD_CAPACITY),
+        min(1.0, solid_cells / BOARD_CAPACITY),
+        min(1.0, float(dist.inferred) / 20.0),
+        min(1.0, float(gmap.get('Z', 0)) / 30.0),
+        min(1.0, float(gmap.get('S', 0)) / 80.0),
+        min(1.0, float(gmap.get('A', 0)) / 80.0),
+        unseen_z_prob,
+        min(2.0, unseen_z_mean / scale),
+        min(3.0, float(dist.non_z_density) / 100_000.0),
+        min(1.0, float(len(dist.complete_categories)) / 6.0),
+        min(1.0, float(facts_count) / 12.0),
+        has_disp,
+        min(3.0, d_low),
+        min(5.0, d_high),
+    ], dtype=np.float32)
+
+
+def preprocess_crop_tensor(rgb_crops: list[np.ndarray], size: int = 64) -> np.ndarray:
+    """将任意尺寸 RGB 裁图批量转换为 NCHW float32 模型输入张量。"""
+    batch = np.empty((len(rgb_crops), 3, size, size), dtype=np.float32)
+    for i, img in enumerate(rgb_crops):
+        resized = cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA)
+        batch[i] = resized.transpose(2, 0, 1).astype(np.float32) / 255.0
+    return batch
+
+
+@dataclass(frozen=True)
+class EmbeddingMatch:
+    price: int
+    category: str
+    grade: str
+    similarity: float
+    margin: float
+
+
+class OnnxItemEmbedder:
+    """R1 轻量 CNN 藏品贴图向量检索器（作为 SIFT 低纹理场景的双轨补充/复核）。"""
+
+    def __init__(self, session, provider: str, proto_path: Path) -> None:
+        self._sess = session
+        self.provider = provider
+        self._input_name = session.get_inputs()[0].name
+        with np.load(proto_path, allow_pickle=False) as data:
+            self.embeddings = data['embeddings'].astype(np.float32)
+            self.grades = data['grades']
+            self.categories = data['categories']
+            self.dimensions = data['dimensions'].astype(np.int32)
+            self.prices = data['prices'].astype(np.int64)
+
+    def embed_batch(self, rgb_crops: list[np.ndarray]) -> np.ndarray:
+        if not rgb_crops:
+            return np.zeros((0, 64), dtype=np.float32)
+        tensor = preprocess_crop_tensor(rgb_crops, size=64)
+        out = self._sess.run(None, {self._input_name: tensor})[0].astype(np.float32)
+        norms = np.maximum(1e-6, np.linalg.norm(out, axis=1, keepdims=True))
+        return out / norms
+
+    def match_crop(
+        self,
+        crop: np.ndarray,
+        grade: str,
+        width: int,
+        height: int,
+        *,
+        category: str | None = None,
+        min_similarity: float = 0.88,
+        min_margin: float = 0.08,
+    ) -> EmbeddingMatch | None:
+        mask = (self.grades == grade) & (self.dimensions[:, 0] == width) & (self.dimensions[:, 1] == height)
+        if category is not None:
+            mask &= (self.categories == category)
+        ids = np.flatnonzero(mask)
+        if ids.size == 0:
+            return None
+        vec = self.embed_batch([crop])[0]
+        sims = self.embeddings[ids] @ vec
+        by_key: dict[tuple[str, int], float] = {}
+        for idx, sim in zip(ids, sims):
+            key = (str(self.categories[idx]), int(self.prices[idx]))
+            s_val = float(sim)
+            if s_val > by_key.get(key, -1.0):
+                by_key[key] = s_val
+        ordered = sorted(by_key.items(), key=lambda pair: pair[1], reverse=True)
+        (best_cat, best_price), best_sim = ordered[0]
+        second_sim = ordered[1][1] if len(ordered) > 1 else 0.0
+        margin = best_sim - second_sim
+        if best_sim < min_similarity or margin < min_margin:
+            return None
+        return EmbeddingMatch(best_price, best_cat, grade, round(best_sim, 4), round(margin, 4))
+
+
+class OnnxTabularRegressor:
+    """R2 残差校准 / R3 对手比率预测的亚毫秒纯 CPU ONNX 推理封装。"""
+
+    def __init__(self, session, provider: str, mean: np.ndarray, std: np.ndarray, out_clip: tuple[float, float]) -> None:
+        self._sess = session
+        self.provider = provider
+        self._input_name = session.get_inputs()[0].name
+        self._mean = mean.astype(np.float32)
+        self._std = np.maximum(1e-6, std).astype(np.float32)
+        self._clip = out_clip
+
+    def predict(self, features: np.ndarray) -> float:
+        x = ((features.astype(np.float32) - self._mean) / self._std)[None, :]
+        val = float(self._sess.run(None, {self._input_name: x})[0].reshape(-1)[0])
+        return max(self._clip[0], min(self._clip[1], val))
+
+
+@dataclass(frozen=True)
+class LocalAiBundle:
+    """本地导出 ONNX 微模型统一加载入口；缺失依赖或未达样本门槛时安全退化为 None。"""
+    embedder: OnnxItemEmbedder | None = None
+    residual_calibrator: OnnxTabularRegressor | None = None
+    rival_predictor: OnnxTabularRegressor | None = None
+    meta: dict | None = None
+
+    @classmethod
+    def load(cls, data_dir: Path | None) -> 'LocalAiBundle':
+        if data_dir is None or _ort is None:
+            return cls()
+        ml_dir = data_dir / 'ml'
+        if not ml_dir.is_dir():
+            return cls()
+        meta: dict | None = None
+        meta_path = ml_dir / 'train_report.json'
+        if meta_path.is_file():
+            try:
+                meta = json.loads(meta_path.read_text(encoding='utf-8'))
+            except (OSError, json.JSONDecodeError):
+                meta = None
+
+        embedder = None
+        emb_onnx = ml_dir / 'item_embedder.onnx'
+        emb_npz = ml_dir / 'item_embeddings.npz'
+        if emb_onnx.is_file() and emb_npz.is_file():
+            sess, prov = _create_session(emb_onnx)
+            if sess is not None and prov is not None:
+                embedder = OnnxItemEmbedder(sess, prov, emb_npz)
+
+        calibrator = None
+        cal_onnx = ml_dir / 'residual_calibrator.onnx'
+        cal_meta_path = ml_dir / 'residual_calibrator_meta.json'
+        if cal_onnx.is_file() and cal_meta_path.is_file():
+            try:
+                cmeta = json.loads(cal_meta_path.read_text(encoding='utf-8'))
+                # 表格微模型按 R5 策略固定放 CPU，避免 <1ms 推理被显存传输拖慢。
+                sess = _ort.InferenceSession(str(cal_onnx), providers=['CPUExecutionProvider'])
+                calibrator = OnnxTabularRegressor(
+                    sess, 'CPUExecutionProvider',
+                    np.asarray(cmeta['mean'], dtype=np.float32),
+                    np.asarray(cmeta['std'], dtype=np.float32),
+                    (-0.22, 0.22),
+                )
+            except Exception:
+                calibrator = None
+
+        rival_pred = None
+        riv_onnx = ml_dir / 'rival_predictor.onnx'
+        riv_meta_path = ml_dir / 'rival_predictor_meta.json'
+        if riv_onnx.is_file() and riv_meta_path.is_file():
+            try:
+                rmeta = json.loads(riv_meta_path.read_text(encoding='utf-8'))
+                sess = _ort.InferenceSession(str(riv_onnx), providers=['CPUExecutionProvider'])
+                rival_pred = OnnxTabularRegressor(
+                    sess, 'CPUExecutionProvider',
+                    np.asarray(rmeta['mean'], dtype=np.float32),
+                    np.asarray(rmeta['std'], dtype=np.float32),
+                    (0.55, 1.05),
+                )
+            except Exception:
+                rival_pred = None
+
+        return cls(embedder, calibrator, rival_pred, meta)
