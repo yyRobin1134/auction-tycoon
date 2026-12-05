@@ -490,15 +490,59 @@ def _non_z_placement_weights(
     return feasible, weights
 
 
+def _apply_observed_means(
+    feasible: tuple[Collectible, ...],
+    weights: np.ndarray,
+    observed_means: tuple[tuple[str, str, str, int], ...],
+    shrink: float,
+) -> np.ndarray:
+    """用局内已确认的品质/品类均价线索，对未见区可摆放候选价做贝叶斯收缩。"""
+    prices = np.array([row.price for row in feasible], dtype=float)
+    if not observed_means or shrink <= 0 or not feasible:
+        return prices
+    cells = np.array([row.cells for row in feasible], dtype=float)
+    grades = np.array([row.grade for row in feasible], dtype=object)
+    cats = np.array([row.category for row in feasible], dtype=object)
+    # 品类先收、品质后收或按给定顺序融合；各自比对同范围加权均值后做有界收缩。
+    scale_by_item = np.ones(len(feasible), dtype=float)
+    for scope, group, metric, obs_val in observed_means:
+        if obs_val <= 0:
+            continue
+        mask = (grades == group) if scope == 'grade' else (cats == group) if scope == 'category' else None
+        if mask is None or not mask.any():
+            continue
+        w_sub = weights[mask]
+        w_sum = float(w_sub.sum())
+        if w_sum <= 0:
+            continue
+        if metric == 'per_item':
+            prior_mean = float((prices[mask] * w_sub).sum() / w_sum)
+            denom = prior_mean
+        elif metric == 'per_cell':
+            area_sub = float((cells[mask] * w_sub).sum())
+            denom = float((prices[mask] * w_sub).sum() / area_sub) if area_sub > 0 else 0.0
+        else:
+            denom = 0.0
+        if denom > 0:
+            ratio = max(0.25, min(2.8, obs_val / denom))
+            factor = 1.0 + shrink * (ratio - 1.0)
+            scale_by_item[mask] *= factor
+    return prices * scale_by_item
+
+
 @lru_cache(maxsize=128)
-def remaining_density(catalog: tuple[Collectible, ...], occupied: frozenset[tuple[int, int]],
-                      grade_counts: tuple[tuple[str, int], ...]) -> float:
-    """只在尚能放下该轮廓的位置上补值，用已确认品质作 Dirichlet 平滑修正。"""
+def remaining_density(
+    catalog: tuple[Collectible, ...], occupied: frozenset[tuple[int, int]],
+    grade_counts: tuple[tuple[str, int], ...],
+    observed_means: tuple[tuple[str, str, str, int], ...] = (),
+    shrink: float = 0.0,
+) -> float:
+    """只在尚能放下该轮廓的位置上补值，用已确认品质与品质/品类均价作贝叶斯修正。"""
     feasible, weights = _non_z_placement_weights(catalog, occupied, grade_counts)
     if not feasible:
         return 0.0
     cells = np.array([row.cells for row in feasible], dtype=float)
-    prices = np.array([row.price for row in feasible], dtype=float)
+    prices = _apply_observed_means(feasible, weights, observed_means, shrink)
     area = float((cells * weights).sum())
     return float((prices * weights).sum()) / area if area else 0.0
 
@@ -507,6 +551,7 @@ def sample_unseen_non_z_items(
     non_z_catalog: tuple[Collectible, ...], occupied: frozenset[tuple[int, int]],
     grade_counts: tuple[tuple[str, int], ...], missing_counts: np.ndarray,
     hard_room: np.ndarray, target_cells: int | None = None, used_plus_accounted_z: np.ndarray | None = None,
+    observed_means: tuple[tuple[str, str, str, int], ...] = (), shrink: float = 0.0,
 ) -> tuple[np.ndarray, np.ndarray]:
     """已知整盒总件数时，按经验品质频率与盘面可放形状抽取未见非 Z 藏品。"""
     out_price = np.zeros(SCENARIOS)
@@ -516,7 +561,7 @@ def sample_unseen_non_z_items(
         return out_price, out_cells
 
     probs = raw_weights / raw_weights.sum()
-    cat_prices = np.array([row.price for row in feasible], dtype=float)
+    cat_prices = _apply_observed_means(feasible, raw_weights, observed_means, shrink)
     cat_cells = np.array([row.cells for row in feasible], dtype=int)
     min_cell = int(cat_cells.min())
     rng = np.random.default_rng(9103)
@@ -903,6 +948,27 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
             occupied = np.minimum(free_cells, np.maximum(metrics.get('cells', 0) - area, 0))
             priced_extra = np.maximum(counted * metrics.get('per_item', 0), occupied * metrics.get('per_cell', 0))
             mean_evidence = np.maximum(count * metrics.get('per_item', 0), area * metrics.get('per_cell', 0))
+            # 当高发品质（S/A）已有单件/每格均价且尚无件数线索时，结合经验总件数下限对未见件做保守合同支撑。
+            if scope == 'grade' and group in ('S', 'A') and ('per_item' in metrics or 'per_cell' in metrics):
+                min_box_occ = min(float(capacity_limit), float(OCCUPANCY_PRIOR[0]))
+                min_rem_cells = np.maximum(0.0, min_box_occ - np.maximum(used_cells, visible_cells))
+                min_rem_items = min_rem_cells / 3.3
+                if whole_count is not None:
+                    min_rem_items = np.minimum(min_rem_items, float(max(0, whole_count - len(sampled))))
+                prior_p = ARCHIVED_GRADE_COUNTS[group] / sum(ARCHIVED_GRADE_COUNTS.values())
+                seen_obs = max(1, sum(grade_counts.values()))
+                post_p = (24.0 * prior_p + count) / (24.0 + seen_obs)
+                exp_extra = min_rem_items * post_p
+                cons_extra = np.maximum(0.0, exp_extra - 1.25 * np.sqrt(np.maximum(0.0, exp_extra * (1.0 - post_p))))
+                min_total_cap = 6.0 if group == 'S' else 5.0
+                cons_total = np.minimum(np.maximum(count.astype(float), min_total_cap), count + cons_extra)
+                if metrics.get('per_item', 0) > 0:
+                    mean_evidence = np.maximum(mean_evidence, cons_total * metrics['per_item'])
+                elif metrics.get('per_cell', 0) > 0:
+                    t_item, t_cell = catalog_rates(catalog, 'grade', group)
+                    avg_cells_g = (t_item / t_cell) if t_cell else 3.0
+                    extra_g_cells = np.maximum(0.0, cons_total - count) * avg_cells_g
+                    mean_evidence = np.maximum(mean_evidence, (area + extra_g_cells) * metrics['per_cell'])
             backed = np.maximum(priced_extra, mean_evidence - subtotal)
             uncovered = backed
             if scope == 'category' and group in visible_means:
@@ -985,7 +1051,18 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
         )
         non_z_catalog = tuple(row for row in remaining_catalog if row.grade != 'Z')
         non_z_counts = tuple(sorted((grade, cnt) for grade, cnt in grade_counts.items() if grade != 'Z'))
-        non_z_density = remaining_density(non_z_catalog, visible_footprint, non_z_counts)
+        observed_means = tuple(
+            sorted(
+                (scope, group, metric, value)
+                for (scope, group), metrics in by_group.items()
+                if scope in ('grade', 'category') and known_scope_amount(metrics) is None
+                and 'count' not in metrics and 'cells' not in metrics
+                for metric, value in metrics.items()
+                if metric in ('per_item', 'per_cell')
+            )
+        )
+        mean_shrink = min(0.85, 0.55 + 0.30 * min(1.0, visible_cells / BOARD_CAPACITY)) if observed_means else 0.0
+        non_z_density = remaining_density(non_z_catalog, visible_footprint, non_z_counts, observed_means, mean_shrink)
         if 'Z' not in excluded_grades:
             free_mask = empty_board_mask(visible_footprint)
             z_catalog = tuple(row for row in remaining_catalog if row.grade == 'Z')
@@ -1008,6 +1085,7 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 non_z_catalog, visible_footprint, non_z_counts, rem_non_z_items, hard_room,
                 target_cells=capacity_limit if whole_cells is not None else None,
                 used_plus_accounted_z=used_with_acct_z,
+                observed_means=observed_means, shrink=mean_shrink,
             )
             if float(non_z_missing.sum()) > 0:
                 non_z_density = float(unseen_non_z_price.sum() / non_z_missing.sum())
@@ -1053,14 +1131,35 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
 
 
 RIVAL_SIGNAL_MIN_BID = 5_600_000
+EARLY_RIVAL_SIGNAL_MIN_BID = 3_600_000
 RIVAL_SIGNAL_OFFSET = 500_000.0
+EARLY_RIVAL_SIGNAL_OFFSET = 200_000.0
 RIVAL_SIGNAL_SIGMA = 850_000.0
+EARLY_RIVAL_SIGNAL_SIGMA = 1_100_000.0
 RIVAL_SIGNAL_MIN_WEIGHT = 0.05
+EARLY_RIVAL_SIGNAL_MIN_WEIGHT = 0.20
 
 
-def rival_bid_likelihood(dist: ScenarioDistribution, rival_highest: int | None) -> np.ndarray | None:
-    """当对手在终拍跟到高价档时，温和下调明显低于该出价的情景权重。"""
-    if rival_highest is None or rival_highest < RIVAL_SIGNAL_MIN_BID or dist.whole_value is not None:
+def rival_bid_likelihood(
+    dist: ScenarioDistribution,
+    rival_highest: int | None,
+    *,
+    early_final: bool = False,
+    has_large_jump: bool = False,
+) -> np.ndarray | None:
+    """结合终拍阶段与对手激进跳价特征，分级下调明显低于对手出价的情景权重。"""
+    if rival_highest is None or dist.whole_value is not None:
+        return None
+    if early_final and (has_large_jump or dist.cells < 65):
+        if rival_highest >= EARLY_RIVAL_SIGNAL_MIN_BID:
+            offset = EARLY_RIVAL_SIGNAL_OFFSET if has_large_jump else 350_000.0
+            shortfall = np.maximum(0.0, (rival_highest - offset) - dist.projected)
+            return np.maximum(
+                EARLY_RIVAL_SIGNAL_MIN_WEIGHT,
+                np.exp(-0.5 * (shortfall / EARLY_RIVAL_SIGNAL_SIGMA) ** 2),
+            )
+        return None
+    if rival_highest < RIVAL_SIGNAL_MIN_BID:
         return None
     shortfall = np.maximum(0.0, (rival_highest - RIVAL_SIGNAL_OFFSET) - dist.projected)
     return np.maximum(RIVAL_SIGNAL_MIN_WEIGHT, np.exp(-0.5 * (shortfall / RIVAL_SIGNAL_SIGMA) ** 2))
@@ -1068,6 +1167,7 @@ def rival_bid_likelihood(dist: ScenarioDistribution, rival_highest: int | None) 
 
 def summarize_scenario_distribution(
     dist: ScenarioDistribution | None, rival_highest: int | None = None,
+    *, early_final: bool = False, has_large_jump: bool = False,
 ) -> dict[str, int | float] | None:
     """提炼终拍情景分布的量化摘要，供对局记录保存与离线利润回测使用。"""
     if dist is None:
@@ -1077,7 +1177,8 @@ def summarize_scenario_distribution(
         return {'p10': total, 'p25': total, 'p50': total, 'p80': total, 'p90': total,
                 'mean': total, 'std': 0, 'unseen_z_prob': 0.0, 'unseen_z_mean': 0}
     weights = dist.weights
-    if (likelihood := rival_bid_likelihood(dist, rival_highest)) is not None:
+    if (likelihood := rival_bid_likelihood(dist, rival_highest, early_final=early_final,
+                                           has_large_jump=has_large_jump)) is not None:
         candidate = weights * likelihood
         if float(candidate.sum()) > 0:
             weights = candidate
@@ -1102,13 +1203,15 @@ def summarize_scenario_distribution(
 def summarize_distribution(
     dist: ScenarioDistribution, extra_weights: np.ndarray | None = None, *,
     bid_percentile: float = .25, spread_discount: float = .10,
-    rival_highest: int | None = None,
+    rival_highest: int | None = None, low_cov_p10_factor: float = 0.65,
+    early_final: bool = False, has_large_jump: bool = False,
 ) -> BoardValue:
     """根据给定情景权重与对手出价信号汇总 BoardValue。"""
     if dist.whole_value is not None:
         return dist.whole_value
     weights = dist.weights if extra_weights is None else dist.weights * extra_weights
-    if (likelihood := rival_bid_likelihood(dist, rival_highest)) is not None:
+    if (likelihood := rival_bid_likelihood(dist, rival_highest, early_final=early_final,
+                                           has_large_jump=has_large_jump)) is not None:
         weights = weights * likelihood
     if float(weights.sum()) <= 0:
         weights = dist.weights
@@ -1124,8 +1227,16 @@ def summarize_distribution(
         scale = max(1, weighted_percentile(dist.projected, weights, .50))
         forecast_weights = weights / (np.maximum(dist.projected, 1) / scale) ** (2 * coverage)
         active_bid_pct = max(0.05, active_bid_pct - spread_discount * coverage)
-    bid_value = max(low, weighted_percentile(dist.supported, weights, active_bid_pct))
-    supported_prediction = max(bid_value, weighted_percentile(dist.supported, weights, 0.50))
+    raw_bid_value = max(low, weighted_percentile(dist.supported, weights, active_bid_pct))
+    supported_prediction = max(raw_bid_value, weighted_percentile(dist.supported, weights, 0.50))
+    bid_value = raw_bid_value
+    if dist.cells < 60 and dist.priced and low_cov_p10_factor > 0:
+        # 提前终拍导致盘面不足 60 格时，以剔除部分未见 Z 风险后的低分位 p10 做保守软抬升。
+        p10_proj = weighted_percentile(dist.projected, weights, 0.10)
+        total_w = float(weights.sum()) or 1.0
+        unseen_z_exp = float((dist.unseen_z_price * weights).sum() / total_w)
+        safe_unseen_bid = round(max(0.0, p10_proj - 0.5 * unseen_z_exp) * low_cov_p10_factor)
+        bid_value = max(bid_value, safe_unseen_bid)
     prediction = max(bid_value, weighted_percentile(dist.projected, forecast_weights, 0.50))
     upper = max(prediction, weighted_percentile(dist.projected, weights, 0.80))
     # 这是各情景的未见格补估中位数；不能直接当作两个预测中位数之差。

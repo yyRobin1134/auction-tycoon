@@ -40,6 +40,7 @@ class Evidence:
     board_bid_value: int | None = None
     board_supported_prediction: int | None = None
     final_bid_buffer_allowed: bool = False
+    board_cells: int | None = None
 
     def estimate(self) -> tuple[int, int] | None:
         if self.whole_total is not None:
@@ -51,10 +52,15 @@ class Evidence:
             low = max(proven, self.display_range[0] if self.display_range else 0)
             prediction = self.board_prediction
             if self.display_range and self.board_supported_prediction is not None:
-                # The game's upper estimate can temper extrapolation about unseen cells.
-                # Recognized items and confirmed clues can still support a value above it.
+                # 屏幕参考区只在较高覆盖度时足够完整；低覆盖时按覆盖率适度放宽对未见格补估的下拉权重。
                 guide = max(self.board_supported_prediction, self.display_range[1])
-                prediction -= max(0, prediction - guide) * 3 // 4
+                if self.board_cells is None or self.board_cells >= 70:
+                    ratio = 0.75
+                elif self.board_cells < 55:
+                    ratio = 0.62
+                else:
+                    ratio = 0.62 + 0.13 * (self.board_cells - 55) / 15.0
+                prediction -= round(max(0, prediction - guide) * ratio)
             return low, max(low, prediction)
         if self.display_range is None:
             return (proven, proven) if proven else None

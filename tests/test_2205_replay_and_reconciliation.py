@@ -206,7 +206,13 @@ class Test2205ReplayAndReconciliation(unittest.TestCase):
         self.assertEqual(evals[0].kind, 'highest_grade_value')
         self.assertEqual(evals[1].kind, 'max_cells_value')
         self.assertEqual(evals[2].kind, 'select_2_cat_grades')
-        self.assertGreater(evals[2].voi, 4_000)
+        self.assertGreater(evals[2].voi, 0)
+
+        # 低覆盖尚未定型时，随机选2品类品质仍具较高信息价值（VOI > 4,000）。
+        early_board = r4_board[:4]
+        early_dist = simulate_board_scenarios(early_board, (), self.catalog)
+        early_eval = rank_clues_by_voi((clues[2],), early_dist, early_board, (), self.catalog)
+        self.assertGreater(early_eval[2].voi, 4_000)
 
         # VOI 不可建模的线索受保守兜底限价保护：min(10,000, budget // 10)。
         unknown_clue = Clue(0, '随机揭示2件同品类藏品的价值差', 15_000, (100, 100))

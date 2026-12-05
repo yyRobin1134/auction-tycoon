@@ -1,6 +1,7 @@
 from collections import Counter
-from dataclasses import dataclass, replace
-from time import monotonic
+from dataclasses import asdict, dataclass, replace
+import json
+from time import monotonic, time
 
 from typing import Literal
 
@@ -22,8 +23,8 @@ from .screen import Text, View, read_view, red_outline
 from .settlement import SettlementSummary, parse_settlement_summary, reconcile_settlement, save_settlement_sample
 from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, STARTING_BID, Evidence, Phase, choose_clue,
                        clue_rejection, clue_sort_key, final_bid_window, next_bid)
-from .valuation import (RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution, estimate_board,
-                        highest_outline_candidates, load_catalog, possible_highest_grades,
+from .valuation import (EARLY_RIVAL_SIGNAL_MIN_BID, RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution,
+                        estimate_board, highest_outline_candidates, load_catalog, possible_highest_grades,
                         simulate_board_scenarios, summarize_distribution)
 
 
@@ -143,6 +144,24 @@ class AuctionApp(ZApplication):
         self.fact_grouped: dict[tuple[str, str, str], set[int]] = {}
         self.fact_raw_texts: dict[tuple[str, str, str], dict[int, set[str]]] = {}
         self.clue_wait_started: tuple[str, int | None, float] | None = None
+        self.inactive_reported = False
+        self.runtime_restored = False
+        self.final_round_no: int | None = None
+        self.reconciled_live_count = self._count_reconciled_matches()
+        self._last_runtime_sig: tuple | None = None
+
+    def _count_reconciled_matches(self) -> int:
+        data_dir = self._data_dir()
+        if data_dir is None:
+            return 0
+        ds = data_dir / 'settlements' / 'dataset.jsonl'
+        if not ds.is_file():
+            return 0
+        try:
+            return sum(1 for line in ds.read_text(encoding='utf-8').splitlines()
+                       if line.strip() and '"reconciled": true' in line)
+        except OSError:
+            return 0
         self.board: tuple[BoardItem, ...] = ()
         self.visible_board: tuple[BoardItem, ...] = ()
         self.stable_board: tuple[BoardItem, ...] = ()
@@ -172,7 +191,78 @@ class AuctionApp(ZApplication):
         getter = getattr(self.ctx, 'get_plugin_data_dir', None)
         return getter(APP_ID) if callable(getter) else None
 
+    def _save_runtime_state(self, spend: int | None = None) -> None:
+        data_dir = self._data_dir()
+        if data_dir is None or (not self.known_facts and not self.board):
+            return
+        cur_spend = spend if spend is not None else self.base_spend
+        sig = (cur_spend, self.known_facts, self.board)
+        if sig == getattr(self, '_last_runtime_sig', None):
+            return
+        self._last_runtime_sig = sig
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            payload = {
+                'saved_at': time(),
+                'spend': cur_spend or 0,
+                'facts': [asdict(f) for f in self.known_facts],
+                'board': [asdict(i) for i in self.board],
+            }
+            (data_dir / 'runtime_state.json').write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
+        except OSError:
+            pass
+
+    def _clear_runtime_state(self) -> None:
+        data_dir = self._data_dir()
+        if data_dir is None:
+            return
+        try:
+            (data_dir / 'runtime_state.json').unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    def _try_restore_runtime_state(self, view: View, visible: tuple[BoardItem, ...]) -> tuple[BoardItem, ...]:
+        if self.runtime_restored or self.known_facts:
+            return visible
+        data_dir = self._data_dir()
+        if data_dir is None or view.spend is None or view.spend <= 0:
+            return visible
+        self.runtime_restored = True
+        state_file = data_dir / 'runtime_state.json'
+        if not state_file.is_file():
+            return visible
+        try:
+            raw = json.loads(state_file.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return visible
+        if time() - float(raw.get('saved_at') or 0.0) > 300.0 or int(raw.get('spend') or 0) > view.spend:
+            return visible
+        saved_board = tuple(
+            BoardItem(
+                r['row'], r['col'], r.get('width'), r.get('height'), r.get('cells'),
+                r.get('grade'), r.get('category'),
+                tuple((int(c[0]), int(c[1])) for c in r.get('visible_cells', ())),
+                bool(r.get('revealed', False)), bool(r.get('outline_confirmed', False)),
+                r.get('exact_price'), bool(r.get('highest_quality', False)), bool(r.get('highest_value', False)),
+            )
+            for r in raw.get('board', ())
+        )
+        saved_cells = {c for item in saved_board for c in item.visible_cells}
+        vis_cells = {c for item in visible for c in item.visible_cells}
+        if visible and saved_cells and len(saved_cells & vis_cells) < min(2, len(vis_cells)):
+            return visible
+        saved_facts = tuple(Fact(r['scope'], r['group'], r['metric'], int(r['value'])) for r in raw.get('facts', ()))
+        for fact in saved_facts:
+            group = (fact.scope, str(fact.value) if fact.metric == 'known_item' else fact.group, fact.metric)
+            self.fact_history.setdefault(group, Counter())[fact.value] += 2
+        if saved_board:
+            self.board = self.update_board(saved_board)
+        if saved_facts or saved_board:
+            log.info('重启恢复：载入 %d 条局内线索与 %d 件盘面记忆', len(saved_facts), len(saved_board))
+        return visible
+
     def _finalize_settlement(self, words: list[Text], screenshot, fast_summary: SettlementSummary) -> None:
+        self._clear_runtime_state()
         final_summary = parse_settlement_summary(words, screenshot, match_items=True) if fast_summary.ready else fast_summary
         if final_summary.ready:
             final_summary = reconcile_settlement(final_summary, self.catalog, self.known_facts)
@@ -203,12 +293,17 @@ class AuctionApp(ZApplication):
         if not controller.game_win.is_win_active:
             self.previous = None
             self.revealed_observations.clear()
-            self.visible_board = ()
-            self.stable_board = ()
             self.highest_outline_offer = None
-            if monotonic() - self.last_seen > 15:
+            if not getattr(self, 'inactive_reported', False):
+                self.inactive_reported = True
+                log.info('游戏窗口不在前台，暂停自动操作并保留当前 %d 条线索与 %d 件盘面记忆',
+                         len(self.known_facts), len(self.board))
+            if monotonic() - self.last_seen > 180:
                 return self.round_fail('游戏窗口长时间未在前台')
-            return self.round_wait('等待游戏窗口置前', wait=0.2)
+            return self.round_wait('等待游戏窗口置前', wait=0.5)
+        if getattr(self, 'inactive_reported', False):
+            self.inactive_reported = False
+            self.last_seen = monotonic()
 
         captured_at = monotonic()
         screenshot = self.screenshot()
@@ -282,6 +377,7 @@ class AuctionApp(ZApplication):
         self.update_phase(view)
         self.settle_clue_reservation(view, previous)
         visible = read_board(screenshot)
+        visible = self._try_restore_runtime_state(view, visible)
         self.stable_board = visible if visible == self.visible_board else ()
         self.visible_board = visible
         if view.phase == 'final' and view.highest and view.leader_is_self is False:
@@ -291,6 +387,7 @@ class AuctionApp(ZApplication):
                                                             final=view.phase == 'final'))
         self.previous = view
         self.report_valuation(view)
+        self._save_runtime_state(view.spend)
         if self.base_spend is None and view.spend is not None:
             self.base_spend = view.spend
         if self.clue_scan is not None and monotonic() - self.clue_scan[0] > 1.5:
@@ -452,6 +549,11 @@ class AuctionApp(ZApplication):
                 facts.append(Fact(scope, group_name, metric, value))
         known = tuple(facts)
         active_rival = getattr(self, 'rival_highest', None) if final else None
+        live_early = (getattr(self, 'reconciled_live_count', 0) >= 15 and getattr(self.recorder, 'early_final', False))
+        rb = getattr(self.recorder, 'rival_bids', ())
+        live_jump = any((b['amount'] - a['amount']) >= 2 * BID_STEP for a, b in zip(rb, rb[1:]))
+        board_cells_cnt = sum(item.cells or 0 for item in board_now)
+        min_signal = EARLY_RIVAL_SIGNAL_MIN_BID if (live_early and (live_jump or board_cells_cnt < 65)) else RIVAL_SIGNAL_MIN_BID
         if self.board_value is None or (board_now, known) != (self.board, self.known_facts):
             for fact in known:
                 if fact not in self.known_facts:
@@ -466,7 +568,10 @@ class AuctionApp(ZApplication):
                         log.info('已读线索：%s %s %s%s', group, METRIC_NAMES[fact.metric], f'{fact.value:,}', suffix)
             old_means = self.board_value.category_means if self.board_value is not None else ()
             self.scenario_dist = simulate_board_scenarios(board_now, known, self.catalog)
-            self.board_value = summarize_distribution(self.scenario_dist, rival_highest=active_rival)
+            self.board_value = summarize_distribution(
+                self.scenario_dist, rival_highest=active_rival,
+                early_final=live_early, has_large_jump=live_jump,
+            )
             self.reweighted_rival_highest = active_rival
             for line in self.board_value.category_means:
                 if line in old_means:
@@ -481,10 +586,13 @@ class AuctionApp(ZApplication):
         elif (final and getattr(self, 'scenario_dist', None) is not None
               and active_rival != getattr(self, 'reweighted_rival_highest', None)):
             previous_val = self.board_value
-            updated_val = summarize_distribution(self.scenario_dist, rival_highest=active_rival)
+            updated_val = summarize_distribution(
+                self.scenario_dist, rival_highest=active_rival,
+                early_final=live_early, has_large_jump=live_jump,
+            )
             self.board_value = updated_val
             self.reweighted_rival_highest = active_rival
-            if (active_rival is not None and active_rival >= RIVAL_SIGNAL_MIN_BID
+            if (active_rival is not None and active_rival >= min_signal
                     and (updated_val.prediction != previous_val.prediction
                          or updated_val.bid_value != previous_val.bid_value)):
                 log.info('对手出价信号：对手领先 %s，重加权后整盒预测 %s → %s，可计入报价 %s → %s',
@@ -498,6 +606,7 @@ class AuctionApp(ZApplication):
             board_low=value.low, board_prediction=value.prediction, whole_total=value.whole_total,
             board_bid_value=value.bid_value, board_supported_prediction=value.supported_prediction,
             final_bid_buffer_allowed=final and qualifies_for_final_bid_buffer(value),
+            board_cells=value.cells,
         )
 
     def update_board(self, current: tuple[BoardItem, ...]) -> tuple[BoardItem, ...]:
@@ -577,7 +686,10 @@ class AuctionApp(ZApplication):
         previous_premium = old[0].premium_range if old else None
         previous_joint = old[0].premium_joint_range if old else None
         self.last_valuation_report = state
-        self.recorder.record_valuation_snapshot(view.phase, view.round_no or self.last_round_no, board, self.known_facts)
+        self.recorder.record_valuation_snapshot(
+            view.phase, view.round_no or self.last_round_no, board, self.known_facts,
+            exact_priced=exact, display_prediction=estimate[1],
+        )
         grades = '，'.join(f'{grade}级{cells}格' for grade, cells in board.grade_cells) or '品质未揭示'
         facts = len(self.known_facts)
         groups = '，'.join(f'{name}{count}件' for name, count in categories) or '暂无'
@@ -616,15 +728,23 @@ class AuctionApp(ZApplication):
 
     def maybe_open_clues(self, view: View, previous: View | None, captured_at: float) -> bool:
         # 终拍可能随时被超价，不打开会遮挡报价按钮的线索面板。
-        if view.phase == 'final':
+        if view.phase == 'final' or not self.limits.auto_actions or not view.open_clues or view.seconds is None:
             return False
-        if (not self.limits.auto_actions or not view.open_clues or view.seconds is None
-                or view.seconds < 8 or previous is None or previous.phase != view.phase):
+        if self.pending_adjustment is not None or self.pending_bid is not None:
+            return False
+        # 重启冷启动补偿：若局内已有投入但已知线索为空，只要倒计时充足立即打开一次「已有线索」补读。
+        if (not self.known_facts and view.spend is not None and view.spend > 0
+                and view.phase in ('buy', 'public', 'clue') and view.seconds >= 4):
+            rec_key = ('recover', view.phase, view.round_no or self.last_round_no or 0)
+            if rec_key not in self.scanned_clues and self.click(view.open_clues, captured_at):
+                self.scanned_clues.add(rec_key)
+                self.clue_scan = monotonic(), 0
+                log.info('检测到本局已投入 %s 但线索为空，主动打开「已有线索」补读', f'{view.spend:,}')
+                return True
+        if view.seconds < 8 or previous is None or previous.phase != view.phase:
             return False
         if not (view.phase == 'public' or (view.phase == 'buy' and self.purchase_confirmed
                                                       and view.continue_button is not None)):
-            return False
-        if self.pending_adjustment is not None or self.pending_bid is not None:
             return False
         key = (view.phase, view.round_no or self.last_round_no or 0)
         if key in self.scanned_clues or not self.click(view.open_clues, captured_at):
@@ -662,6 +782,8 @@ class AuctionApp(ZApplication):
             self.rejected_clue_price = 0
         if view.round_no is not None:
             self.last_round_no = view.round_no
+        if view.phase == 'final' and not self.final_started and self.final_round_no is None:
+            self.final_round_no = view.round_no or self.last_round_no
         if view.phase != self.last_phase or new_round:
             self.clue_wait_started = None
         self.last_phase = view.phase
@@ -1003,7 +1125,8 @@ class AuctionApp(ZApplication):
             log.info('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
                      f'{cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
         self.recorder.record_final_state(view, cap, basis, spend, self.board_value, self.board, self.known_facts,
-                                         scenario_dist=getattr(self, 'scenario_dist', None))
+                                         scenario_dist=getattr(self, 'scenario_dist', None),
+                                         round_no=self.final_round_no or self.last_round_no)
         if (view.remaining is not None and previous is not None and previous.phase == 'final'
                 and previous.remaining == view.remaining):
             self.final_remaining = min(self.final_remaining, view.remaining)

@@ -233,7 +233,7 @@ def assess_clue(
         fields = sum(label in line for label in ('轮廓', '品质', '品类'))
         return limit_partial_reveal(priority, reason, fields, clue_budget)
     fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
-    return priority, f'{reason}（VOI 不可建模，按兜底限价 {fallback_limit:,}）', fallback_limit
+    return priority, f'{reason}，信息限价 {fallback_limit:,}', fallback_limit
 
 
 @dataclass(frozen=True)

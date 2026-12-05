@@ -10,8 +10,8 @@ from .clue_policy import qualifies_for_final_bid_buffer
 from .facts import Fact
 from .strategy import BID_STEP, ENTRY_FEE, FINAL_BID_BUFFER, STARTING_BID, Evidence
 from .valuation import (
-    BoardValue, Collectible, ScenarioDistribution, simulate_board_scenarios, summarize_distribution,
-    weighted_percentile,
+    BoardValue, Collectible, ScenarioDistribution, rival_bid_likelihood, simulate_board_scenarios,
+    summarize_distribution, weighted_percentile,
 )
 from .voi import RIVAL_RATIO_QUANTILES, RIVAL_SPEND_QUANTILES, VOI_BID_GRID
 
@@ -31,6 +31,8 @@ class BacktestCase:
     rival_max_bid: int | None
     own_pnl: int | None
     board_value: BoardValue | None = None
+    early_final: bool = False
+    has_large_jump: bool = False
 
 
 @dataclass(frozen=True)
@@ -41,9 +43,10 @@ class SimulationParams:
     profit: int = 500_000
     final_bid_buffer: int = FINAL_BID_BUFFER
     use_rival_signal: bool = False
+    low_cov_p10_factor: float = 0.65
     use_ev_cap: bool = False
-    ev_profit_floor: int = 400_000
-    ev_max_tail_loss: int = 100_000
+    ev_profit_floor: int = 500_000
+    ev_max_tail_loss: int = 0
 
 
 @dataclass(frozen=True)
@@ -141,6 +144,7 @@ def load_recorded_matches(matches_dir: Path) -> tuple[BacktestCase, ...]:
         total_spend = int(final.get('spend') or ENTRY_FEE)
         clue_spend = max(0, total_spend - ENTRY_FEE)
         disp = tuple(final['display_range']) if final.get('display_range') else None
+        rival_sum = data.get('rival_summary') or {}
         cases.append(BacktestCase(
             name=path.stem,
             board=_parse_board(final.get('board', [])),
@@ -153,6 +157,8 @@ def load_recorded_matches(matches_dir: Path) -> tuple[BacktestCase, ...]:
             winner_spend=settlement.get('winner_spend'),
             rival_max_bid=data.get('rival_max_bid'),
             own_pnl=settlement.get('own_pnl'),
+            early_final=bool(rival_sum.get('early_final') or final.get('early_final')),
+            has_large_jump=bool(rival_sum.get('has_large_jump')),
         ))
     return tuple(cases)
 
@@ -216,20 +222,25 @@ def ev_optimal_bid_cap(
     cost: int,
     balance: int,
     *,
-    profit_floor: int = 400_000,
-    max_tail_loss: int = 100_000,
+    profit_floor: int = 500_000,
+    max_tail_loss: int = 0,
     rival_spends: tuple[float, ...] = RIVAL_SPEND_QUANTILES,
     rival_ratios: tuple[float, ...] = RIVAL_RATIO_QUANTILES,
     rival_highest: int | None = None,
     estimate_ceiling: int | None = None,
+    early_final: bool = False,
+    has_large_jump: bool = False,
 ) -> int | None:
-    """在支持估值上限与 P10 尾端亏损约束下，计算最大化期望净收益的封顶价 c*。"""
+    """在支持估值上限与 10% 尾部亏损约束下，计算最大化期望净收益的封顶价 c*。"""
     if dist is None:
         return None
     if dist.whole_value is not None:
         val = dist.whole_value.prediction or dist.whole_value.low
         return max(0, min(balance, val - cost - profit_floor))
     weights = dist.weights
+    if (lik := rival_bid_likelihood(dist, rival_highest, early_final=early_final,
+                                    has_large_jump=has_large_jump)) is not None:
+        weights = weights * lik
     if weights.sum() <= 0:
         return None
     probs = weights / weights.sum()
@@ -237,8 +248,17 @@ def ev_optimal_bid_cap(
     if estimate_ceiling is not None:
         values = np.minimum(values, float(estimate_ceiling))
     p10_sup = weighted_percentile(np.maximum(float(dist.floor), dist.supported), weights, 0.10)
+    p25_sup = weighted_percentile(np.maximum(float(dist.floor), dist.supported), weights, 0.25)
     p50_val = weighted_percentile(values, weights, 0.50)
-    hard_tail_limit = max(0, min(balance, p10_sup - cost + max_tail_loss, p50_val - cost - profit_floor))
+    hard_tail_limit = max(
+        0,
+        min(
+            balance,
+            p10_sup - cost + max_tail_loss,
+            p25_sup - cost - profit_floor + max(0, max_tail_loss),
+            p50_val - cost - profit_floor,
+        ),
+    )
 
     r_cond = np.clip(values[:, None] * np.asarray(rival_ratios, dtype=float)[None, :], STARTING_BID, 10_000_000.0)
     r_uncond = np.broadcast_to(np.asarray(rival_spends, dtype=float)[None, :], r_cond.shape)
@@ -287,13 +307,15 @@ def simulate_case(
     if dist is not None:
         bv = summarize_distribution(
             dist, bid_percentile=params.bid_percentile, spread_discount=params.spread_discount,
-            rival_highest=rival_high,
+            rival_highest=rival_high, low_cov_p10_factor=params.low_cov_p10_factor,
+            early_final=case.early_final, has_large_jump=case.has_large_jump,
         )
     elif case.board:
         built = simulate_board_scenarios(case.board, case.facts, catalog)
         bv = summarize_distribution(
             built, bid_percentile=params.bid_percentile, spread_discount=params.spread_discount,
-            rival_highest=rival_high,
+            rival_highest=rival_high, low_cov_p10_factor=params.low_cov_p10_factor,
+            early_final=case.early_final, has_large_jump=case.has_large_jump,
         )
     else:
         bv = case.board_value
@@ -310,6 +332,7 @@ def simulate_case(
         board_supported_prediction=bv.supported_prediction,
         whole_total=bv.whole_total,
         final_bid_buffer_allowed=buffer_ok,
+        board_cells=bv.cells,
     )
     est = evidence.estimate()
     low_est, pred_est = est if est is not None else (bv.low, bv.prediction or bv.low)
@@ -331,6 +354,8 @@ def simulate_case(
             max_tail_loss=params.ev_max_tail_loss,
             rival_highest=rival_high,
             estimate_ceiling=pred_est,
+            early_final=case.early_final,
+            has_large_jump=case.has_large_jump,
         )
         cap = ev_cap if ev_cap is not None else max(0, min(case.balance, basis - cost - params.profit))
     else:

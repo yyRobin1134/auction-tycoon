@@ -23,6 +23,7 @@ class MatchRecorder:
         self.final_snapshots: list[dict] = []
         self.our_bids: list[dict] = []
         self.rival_bids: list[dict] = []
+        self.early_final = False
         self.fact_anomalies: list[dict] = []
         self.fact_raw_tokens: dict[str, dict[str, list[str]]] = {}
         self.valuation_history: list[dict] = []
@@ -60,18 +61,19 @@ class MatchRecorder:
 
     def record_valuation_snapshot(
         self, phase: str, round_no: int | None, board_value: BoardValue | None, known_facts: tuple[Fact, ...],
-        trigger: str = '',
+        trigger: str = '', *, exact_priced: int | None = None, display_prediction: int | None = None,
     ) -> None:
         if board_value is None:
             return
         sig = (
             phase, round_no, board_value.items, board_value.cells, board_value.priced,
-            board_value.prediction, board_value.bid_value, len(known_facts),
+            exact_priced, board_value.prediction, display_prediction, board_value.bid_value, len(known_facts),
         )
         if sig == self._last_val_sig:
             return
         self._last_val_sig = sig
-        summary = _valuation_summary(board_value, known_facts) or {}
+        summary = _valuation_summary(board_value, known_facts, exact_priced=exact_priced,
+                                     display_prediction=display_prediction) or {}
         self.valuation_history.append({
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
             'phase': phase,
@@ -151,7 +153,12 @@ class MatchRecorder:
         board: tuple[BoardItem, ...],
         known_facts: tuple[Fact, ...],
         scenario_dist: ScenarioDistribution | None = None,
+        *,
+        round_no: int | None = None,
     ) -> None:
+        effective_round = view.round_no if view.round_no is not None else round_no
+        if effective_round is not None and effective_round < 4:
+            self.early_final = True
         if view.highest and view.leader_is_self is False and view.highest != self._last_rival_highest:
             self._last_rival_highest = view.highest
             self.rival_bids.append({
@@ -165,8 +172,13 @@ class MatchRecorder:
         if sig == self._last_final_signature:
             return
         self._last_final_signature = sig
+        exact_cnt = sum(item.exact_price is not None for item in board)
+        est = view.evidence.estimate()
+        display_pred = est[1] if est is not None else None
         entry = {
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
+            'round_no': effective_round,
+            'early_final': self.early_final,
             'seconds': view.seconds,
             'highest': view.highest,
             'leader_is_self': view.leader_is_self,
@@ -177,7 +189,8 @@ class MatchRecorder:
             'cap': cap,
             'basis': basis,
             'display_range': list(view.evidence.display_range) if view.evidence.display_range else None,
-            'valuation': _valuation_summary(board_value, known_facts),
+            'valuation': _valuation_summary(board_value, known_facts, exact_priced=exact_cnt,
+                                            display_prediction=display_pred),
             'scenario_summary': summarize_scenario_distribution(scenario_dist, rival_max),
             'rival_highest_seen': rival_max,
             'board': [asdict(item) for item in board],
@@ -223,10 +236,13 @@ class MatchRecorder:
                 'jump': (amt - prev_amt) if prev_amt is not None else amt,
             })
             prev_amt = amt
+        has_large_jump = any((row.get('jump') or 0) >= 1_000_000 for row in rival_trace[1:])
         rival_summary = {
             'bid_count': len(rival_trace),
             'first_bid': rival_trace[0]['amount'] if rival_trace else None,
             'max_bid': rival_max,
+            'early_final': self.early_final,
+            'has_large_jump': has_large_jump,
             'ratio_to_value': round(rival_max / actual, 4) if (rival_max and actual) else None,
         }
         return {
@@ -303,12 +319,16 @@ def render_match_review(payload: dict) -> str:
         if idx in (0, len(vals) - 1) or (prev_pred is not None and pred is not None and abs(pred - prev_pred) >= 250_000):
             delta = f' ({pred - prev_pred:+,})' if (prev_pred is not None and pred is not None) else ''
             pred_str = f'{pred:,}' if pred is not None else '?'
+            disp_pred = entry.get('display_prediction')
+            disp_str = f'（屏显校正 {disp_pred:,}）' if (disp_pred is not None and disp_pred != pred) else ''
             bid_v = entry.get('bid_value')
             bid_str = f'{bid_v:,}' if bid_v is not None else '?'
+            exact_cnt = entry.get('exact_priced')
+            exact_str = f'{exact_cnt}件' if exact_cnt is not None else '未统计'
             lines.append(
                 f'- `{entry.get("at", "")}` 第{entry.get("round_no") or "?"}回合 {entry.get("phase", "")}：'
-                f'{entry.get("items", 0)}件/{entry.get("cells", 0)}格/已定价{entry.get("priced", 0)}件/线索{entry.get("facts_count", 0)}条'
-                f' → 预测 `{pred_str}`{delta}，报价依据 `{bid_str}`'
+                f'{entry.get("items", 0)}件/{entry.get("cells", 0)}格/图鉴匹配{entry.get("priced", 0)}件/图标定价{exact_str}/线索{entry.get("facts_count", 0)}条'
+                f' → 情景预测 `{pred_str}`{delta}{disp_str}，报价依据 `{bid_str}`'
             )
         prev_pred = pred
 
@@ -370,7 +390,13 @@ def render_match_review(payload: dict) -> str:
     return '\n'.join(lines) + '\n'
 
 
-def _valuation_summary(board_value: BoardValue | None, known_facts: tuple[Fact, ...]) -> dict | None:
+def _valuation_summary(
+    board_value: BoardValue | None,
+    known_facts: tuple[Fact, ...],
+    *,
+    exact_priced: int | None = None,
+    display_prediction: int | None = None,
+) -> dict | None:
     if board_value is None:
         return None
     premium = getattr(board_value, 'premium_range', None)
@@ -379,10 +405,12 @@ def _valuation_summary(board_value: BoardValue | None, known_facts: tuple[Fact, 
         'items': getattr(board_value, 'items', 0),
         'cells': getattr(board_value, 'cells', 0),
         'priced': getattr(board_value, 'priced', 0),
+        'exact_priced': exact_priced,
         'inferred': getattr(board_value, 'inferred', 0),
         'grade_cells': dict(getattr(board_value, 'grade_cells', ())),
         'low': getattr(board_value, 'low', 0),
         'prediction': getattr(board_value, 'prediction', None),
+        'display_prediction': display_prediction,
         'upper': getattr(board_value, 'upper', None),
         'bid_value': getattr(board_value, 'bid_value', None),
         'supported_prediction': getattr(board_value, 'supported_prediction', None),

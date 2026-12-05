@@ -261,7 +261,10 @@ def parse_settlement_summary(
     )
 
 
-def _passes_known_facts(items: tuple[SettlementItem, ...], total_cells: int, known_facts: tuple['Fact', ...]) -> bool:
+def _passes_known_facts(
+    items: tuple[SettlementItem, ...], total_cells: int, known_facts: tuple['Fact', ...],
+    *, rel_tol: float = 0.0,
+) -> bool:
     if not known_facts:
         return True
     item_area = sum(item.width * item.height for item in items)
@@ -281,16 +284,21 @@ def _passes_known_facts(items: tuple[SettlementItem, ...], total_cells: int, kno
             return False
         if fact.metric == 'total':
             total = sum(item.price or 0 for item in matched)
-            if abs(total - fact.value) > max(50, len(matched)):
+            tol = max(50, len(matched), round(fact.value * rel_tol))
+            if abs(total - fact.value) > tol:
                 return False
         elif fact.metric == 'per_item' and matched:
             total = sum(item.price or 0 for item in matched)
-            if abs(total - fact.value * len(matched)) > max(100, len(matched) * 2):
+            expected = fact.value * len(matched)
+            tol = max(100, len(matched) * 2, round(expected * rel_tol))
+            if abs(total - expected) > tol:
                 return False
         elif fact.metric == 'per_cell' and matched:
             cells = sum(item.width * item.height for item in matched)
             total = sum(item.price or 0 for item in matched)
-            if abs(total - fact.value * cells) > max(100, cells * 2):
+            expected = fact.value * cells
+            tol = max(100, cells * 2, round(expected * rel_tol))
+            if abs(total - expected) > tol:
                 return False
     return True
 
@@ -409,6 +417,10 @@ def reconcile_settlement(
         if solutions:
             solutions.sort(key=lambda pair: pair[0])
             return solutions[0][1]
+
+    if gap == 0 and _passes_known_facts(summary.items, summary.total_cells, known_facts, rel_tol=0.02):
+        grades = tuple(sorted(Counter(i.grade for i in summary.items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
+        return replace(summary, grade_counts=grades, reconciled=True, residual=0)
 
     return replace(summary, reconciled=False, residual=gap)
 

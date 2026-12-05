@@ -44,6 +44,7 @@ class VoiContext:
     nz_cells_grade: np.ndarray
     nz_avg_cells: np.ndarray
     nz_densities: dict[str, float]
+    nz_grade_values: np.ndarray
     cat_cell_shares: Mapping[str, float]
     total_cell_weight: float
     cat_val_shares: Mapping[str, float]
@@ -73,16 +74,15 @@ def _pnl_matrix(
     rival_spends: tuple[float, ...] = RIVAL_SPEND_QUANTILES,
     rival_ratios: tuple[float, ...] = RIVAL_RATIO_QUANTILES,
 ) -> np.ndarray:
-    """计算各情景在不同出价档位下的期望收益矩阵（含 2x 亏损厌恶、焉知非福补偿与 Z 档对手竞争调整）。"""
+    """按整盒能否稳定跨过对手竞争上沿（5M–5.8M）评估期望收益矩阵，同时识别 Z 与高 S 右尾。"""
     ratios = np.asarray(rival_ratios, dtype=float)
     base_spends = np.asarray(rival_spends, dtype=float)
     r_cond = np.clip(values[:, None] * ratios[None, :], STARTING_BID, 10_000_000.0)
+    # 高价值右尾（>5.5M，无论来自 Z 还是多 S/高 S）都会吸引对手跟进到更高竞价走廊。
+    right_tail_pressure = 1.0 + 0.06 * np.tanh((values - 5_500_000.0) / 1_200_000.0)
     if z_present is not None:
-        # 存在 Z 藏品时，对手倾向跟进至较高出价分位；无 Z 时竞争上限略收敛。
-        z_scale = np.where(z_present, 1.04, 0.96)[:, None]
-        r_uncond = np.clip(base_spends[None, :] * z_scale, STARTING_BID, 10_000_000.0)
-    else:
-        r_uncond = np.broadcast_to(base_spends[None, :], r_cond.shape)
+        right_tail_pressure = np.where(z_present, np.maximum(right_tail_pressure, 1.03), right_tail_pressure)
+    r_uncond = np.clip(base_spends[None, :] * right_tail_pressure[:, None], STARTING_BID, 10_000_000.0)
     rivals = np.concatenate([r_cond, r_uncond], axis=1)
     pass_comp = np.maximum(0.0, (rivals - values[:, None]) // 4.0)
     pay = np.maximum(STARTING_BID, rivals)
@@ -95,8 +95,8 @@ def _pnl_matrix(
 
 def _non_z_composition(
     dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
-) -> tuple[np.ndarray, np.ndarray, dict[str, float], dict[str, float], float, dict[str, float], float, np.ndarray]:
-    """为未见非 Z 占格抽样品质/品类构成，使各品质计数与占格线索可改变场景估值。"""
+) -> tuple[np.ndarray, np.ndarray, dict[str, float], dict[str, float], float, dict[str, float], float, np.ndarray, np.ndarray]:
+    """为未见非 Z 占格抽样品质构成与单品质量方差，识别无 Z 高 S 右尾行情。"""
     nz_cat = dist.non_z_catalog or tuple(row for row in catalog if row.grade != 'Z')
     by_grade: dict[str, list[Collectible]] = defaultdict(list)
     for row in nz_cat:
@@ -131,18 +131,23 @@ def _non_z_composition(
     mix = rng.dirichlet(alpha, size=SCENARIOS)
     nz_cells = dist.non_z_missing[:, None] * mix
     dens_arr = np.array([g_density.get(grade, 0.0) for grade in _NON_Z_GRADES], dtype=float)
+    # 局间同品质单品均价自身存在显著离散（尤其 S 级 15万–70万/件），使 S 级均价/总价线索对高 S 右尾灵敏。
+    disp_sigma = np.array([0.15, 0.18, 0.22, 0.42], dtype=float)
+    grade_price_mult = np.exp(rng.normal(0.0, disp_sigma, size=(SCENARIOS, len(_NON_Z_GRADES))) - 0.5 * disp_sigma ** 2)
+    grade_price_mult = np.clip(grade_price_mult, 0.35, 2.5)
+    nz_grade_values = nz_cells * dens_arr[None, :] * grade_price_mult
     base_mix = np.array([g_cell_w.get(grade, 0.01) for grade in _NON_Z_GRADES], dtype=float)
     base_mix /= max(float(base_mix.sum()), 1e-9)
     base_dens = float((base_mix * dens_arr).sum())
-    delta_v = (nz_cells * dens_arr[None, :]).sum(axis=1) - dist.non_z_missing * base_dens
+    delta_v = nz_grade_values.sum(axis=1) - dist.non_z_missing * base_dens
     avg_cells_arr = np.array([g_avg_cells.get(grade, 3.0) for grade in _NON_Z_GRADES], dtype=float)
-    return nz_cells, avg_cells_arr, full_densities, cat_cells, tot_cw, cat_vals, tot_vw, delta_v
+    return nz_cells, avg_cells_arr, full_densities, cat_cells, tot_cw, cat_vals, tot_vw, delta_v, nz_grade_values
 
 
 def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
                       cost: int = ENTRY_FEE + 12_000) -> VoiContext:
     """构建本轮复用的 VOI 上下文，将多张线索的并行评估压缩到毫秒级。"""
-    nz_cells, avg_cells, densities, cat_cells, tot_cw, cat_vals, tot_vw, delta_v = _non_z_composition(dist, catalog)
+    nz_cells, avg_cells, densities, cat_cells, tot_cw, cat_vals, tot_vw, delta_v, nz_grade_values = _non_z_composition(dist, catalog)
     base_values = _unclipped_values(dist)
     values = np.maximum(float(dist.floor), base_values + delta_v)
     seen_z = (dist.qualities == 'Z').any(axis=1) if dist.qualities.shape[1] else np.zeros(len(values), dtype=bool)
@@ -156,6 +161,7 @@ def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ..
         nz_cells_grade=nz_cells,
         nz_avg_cells=avg_cells,
         nz_densities=densities,
+        nz_grade_values=nz_grade_values,
         cat_cell_shares=cat_cells,
         total_cell_weight=tot_cw,
         cat_val_shares=cat_vals,
@@ -329,7 +335,7 @@ def _partition_keys_for_clue(
                     return [int((dist.item_cells[s] * mask[s]).sum() + round(float(context.nz_cells_grade[s, gi]))) // 6
                             for s in range(SCENARIOS)], f'grade_{group}_cells', True
                 if metric in ('total', 'per_item', 'per_cell'):
-                    return [round(float(((dist.corrected[s] * mask[s]).sum() + context.nz_cells_grade[s, gi] * dens) / 450_000))
+                    return [round(float(((dist.corrected[s] * mask[s]).sum() + context.nz_grade_values[s, gi]) / 450_000))
                             for s in range(SCENARIOS)], f'grade_{group}_{metric}', True
         elif axis == 'category':
             if group in dist.closed_categories:
