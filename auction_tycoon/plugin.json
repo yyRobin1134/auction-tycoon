@@ -1,0 +1,18 @@
+{
+  "id": "auction_tycoon",
+  "name": "拍卖大亨",
+  "version": "0.6.1",
+  "versionCode": 1,
+  "summary": "富豪场图标定价、盘面与线索联合估价、自动选线索和限价跟拍。",
+  "author": {
+    "name": "yyRobin1134",
+    "url": "https://github.com/yyRobin1134"
+  },
+  "homepage": "https://github.com/yyRobin1134/auction-tycoon",
+  "risk": ["automation", "ocr", "filesystem"],
+  "compatibility": {
+    "minAppVersion": "2.6.1",
+    "minCoreApiVersion": 1,
+    "python": ">=3.11"
+  }
+}

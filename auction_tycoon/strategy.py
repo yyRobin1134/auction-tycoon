@@ -1,0 +1,161 @@
+from dataclasses import dataclass, field
+from collections.abc import Mapping
+from typing import Literal
+
+
+ENTRY_FEE = 100_000
+BID_STEP = 500_000
+STARTING_BID = 600_000
+BOARD_CAPACITY = 120
+MAX_FINAL_BIDS = 5
+FINAL_BID_BUFFER = 150_000
+
+
+def final_bid_window(remaining: int) -> int:
+    """Seconds left at which to submit with this many bids still available."""
+    return 2 * remaining + 2
+
+Phase = Literal['buy', 'public', 'clue', 'final', 'settlement', 'unknown']
+
+
+@dataclass(frozen=True)
+class Clue:
+    slot: int
+    text: str
+    price: int
+    button: tuple[int, int]
+    highest: int | None = None
+
+
+@dataclass(frozen=True)
+class Evidence:
+    display_range: tuple[int, int] | None = None
+    category_totals: dict[str, int] = field(default_factory=dict)
+    grade_totals: dict[str, int] = field(default_factory=dict)
+    largest_item: int = 0
+    candidate_average: int | None = None
+    board_low: int = 0
+    board_prediction: int | None = None
+    whole_total: int | None = None
+    board_bid_value: int | None = None
+    board_supported_prediction: int | None = None
+    final_bid_buffer_allowed: bool = False
+
+    def estimate(self) -> tuple[int, int] | None:
+        if self.whole_total is not None:
+            return self.whole_total, self.whole_total
+        # The grade and category groups overlap. Never add the two subtotals.
+        proven = max(sum(self.category_totals.values()), sum(self.grade_totals.values()),
+                     self.largest_item, self.board_low)
+        if self.board_prediction is not None:
+            low = max(proven, self.display_range[0] if self.display_range else 0)
+            prediction = self.board_prediction
+            if self.display_range and self.board_supported_prediction is not None:
+                # The game's upper estimate can temper extrapolation about unseen cells.
+                # Recognized items and confirmed clues can still support a value above it.
+                guide = max(self.board_supported_prediction, self.display_range[1])
+                prediction -= max(0, prediction - guide) * 3 // 4
+            return low, max(low, prediction)
+        if self.display_range is None:
+            return (proven, proven) if proven else None
+        displayed_low, displayed_high = self.display_range
+        low = max(proven, displayed_low)
+        # Candidate average can contain the very same items as the displayed range.
+        uncertainty = min((displayed_high - displayed_low) * 35 // 100, max(BID_STEP, displayed_low // 2))
+        prediction = displayed_low + uncertainty
+        return low, max(low, prediction)
+
+    def bid_value(self) -> int | None:
+        estimate = self.estimate()
+        if estimate is None:
+            return None
+        low, prediction = estimate
+        if self.board_bid_value is not None:
+            basis = min(prediction, max(low, self.board_bid_value))
+            if self.final_bid_buffer_allowed and self.board_supported_prediction is not None:
+                supported = min(prediction, self.board_supported_prediction)
+                basis += min(FINAL_BID_BUFFER, max(0, supported - basis))
+            return basis
+        return min(prediction, low + BID_STEP)
+
+
+@dataclass(frozen=True)
+class Limits:
+    auto_actions: bool = False
+    clue_budget: int = 100_000
+    bid_limit: int = 0
+    profit: int = 500_000
+
+    def cap(self, evidence: Evidence, spend: int | None, balance: int | None) -> int | None:
+        usable = evidence.bid_value()
+        if usable is None or spend is None or balance is None:
+            return None
+        cap = max(0, min(balance, usable - max(ENTRY_FEE, spend) - self.profit))
+        return min(cap, self.bid_limit) if self.bid_limit > 0 else cap
+
+
+def clue_priority(text: str) -> int:
+    total = any(word in text for word in ('总价值', '总价', '价值总和'))
+    high_grade = any(word in text for word in ('z级', 's级', '最高品质', '最高稀有度'))
+    if '最高价值' in text and any(word in text for word in ('完整', '信息', '揭示', '情报')):
+        return 5
+    if total:
+        return 5 if high_grade else 4
+    if '所有藏品' in text and any(word in text for word in ('均价', '平均单件价值')):
+        return 4
+    if high_grade and any(word in text for word in ('数量', '件数', '件藏品', '完整', '轮廓', '品类', '占格')):
+        return 3
+    if any(word in text for word in ('平均', '数量', '完整', '品质', '品类', '类型', '轮廓', '占格')):
+        return 2
+    return 0
+
+
+def choose_clue(
+    clues: tuple[Clue, ...], remaining: int, budget: int, tracked_slot: int | None = None,
+    reserved: int = 0, *, priorities: Mapping[str, int] | None = None, price_limits: Mapping[str, int] | None = None,
+) -> Clue | None:
+    choices = []
+    for clue in clues:
+        priority = clue_priority(clue.text) if priorities is None else priorities[clue.text]
+        limit = price_limits.get(clue.text) if price_limits is not None else None
+        if clue_rejection(clue, priority, limit, remaining, budget, tracked_slot, reserved):
+            continue
+        choices.append((*clue_sort_key(clue, priority), clue))
+    return max(choices, default=(0, 0, 0, 0, None))[-1]
+
+
+def clue_sort_key(clue: Clue, priority: int) -> tuple[int, int, int, int]:
+    reveal_count = next((n for n in range(8, 0, -1) if f'显示{n}件' in clue.text), 1)
+    return priority, reveal_count, -clue.price, -clue.slot
+
+
+def clue_rejection(clue: Clue, priority: int, price_limit: int | None, remaining: int, budget: int,
+                   tracked_slot: int | None, reserved: int) -> str | None:
+    if priority == 0:
+        return '当前证据下无需购买'
+    if tracked_slot is not None and clue.slot != tracked_slot:
+        return '本轮在跟另一张线索'
+    if price_limit is not None and clue.price > price_limit:
+        return '超过信息限价'
+    if clue.price > budget * min(priority, 5) // 5 or clue.price > remaining + reserved:
+        return '超过线索预算'
+    if tracked_slot is not None:
+        if clue.highest is None:
+            return '等待读取最新最高价'
+        if clue.highest <= reserved:
+            return '尚未被超价'
+        if clue.price <= clue.highest:
+            return '等待游戏刷新下一口'
+    return None
+
+
+def next_bid(highest: int | None, starting: int | None, cap: int | None,
+             remaining: int | None, own_highest: int | None) -> int | None:
+    if highest is None or cap is None or not remaining:
+        return None
+    if highest > 0 and highest == own_highest:
+        return None
+    target = highest + BID_STEP if highest else starting
+    if target is None or target <= 0 or target > cap:
+        return None
+    return target

@@ -1,0 +1,14 @@
+name: Validate Plugin
+
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    uses: OneDragon-Anyone/plugin-tools/.github/workflows/reusable-validate.yml@v1

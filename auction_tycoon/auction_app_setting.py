@@ -1,0 +1,43 @@
+from one_dragon_qt.services.app_setting.app_setting_provider import AppSettingProvider, SettingType
+from one_dragon_qt.widgets.app_setting.app_setting_flyout import AppSettingFlyout
+from one_dragon_qt.widgets.setting_card.spin_box_setting_card import SpinBoxSettingCard
+from one_dragon_qt.widgets.setting_card.switch_setting_card import SwitchSettingCard
+from one_dragon_qt.widgets.setting_card.yaml_config_adapter import YamlConfigAdapter
+
+from .const import APP_ID
+from .strategy import Limits
+
+
+class AuctionSettingsFlyout(AppSettingFlyout):
+    def _setup_ui(self, layout):
+        self.cards = {
+            'auto_actions': SwitchSettingCard(icon='', title='自动购买和出价', margins=self.card_margins),
+        }
+        self.cards['clue_budget'] = SpinBoxSettingCard(
+            icon='', title='每局线索预算', maximum=100_000_000, step=5_000, margins=self.card_margins,
+        )
+        self.cards['bid_limit'] = SpinBoxSettingCard(
+            icon='', title='终拍出价上限', content='自动随估值、投入和余额更新，也可输入个人最高价',
+            maximum=100_000_000, step=500_000, margins=self.card_margins,
+        )
+        self.cards['bid_limit'].spin_box.setSpecialValueText('自动')
+        self.cards['profit'] = SpinBoxSettingCard(
+            icon='', title='预留利润', maximum=100_000_000, step=100_000, margins=self.card_margins,
+        )
+        for card in self.cards.values():
+            layout.addWidget(card)
+
+    def init_config(self):
+        config = self.ctx.run_context.get_config(APP_ID, self.ctx.current_instance_idx, self.group_id)
+        defaults = Limits()
+        for key, card in self.cards.items():
+            card.init_with_adapter(YamlConfigAdapter(config, key, default_val=getattr(defaults, key)))
+
+
+class AuctionAppSetting(AppSettingProvider):
+    app_id = APP_ID
+    setting_type = SettingType.FLYOUT
+
+    @staticmethod
+    def get_setting_cls():
+        return AuctionSettingsFlyout
