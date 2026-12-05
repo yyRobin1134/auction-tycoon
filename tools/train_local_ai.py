@@ -1,82 +1,36 @@
-"""离线本地小 AI 训练脚本（R1 藏品嵌入 + R2 盘面残差校准 + R3 对手比率微模型，导出静态 ONNX）。
+"""离线本地小 AI 训练脚本（R1 全图鉴域适配嵌入 + R2 盘面残差校准 + R3 对手比率微模型，导出静态 ONNX）。
 
 训练端运行在含 PyTorch/ONNX/sklearn 的 Python 环境；导出的 .onnx 模型仅依赖 OneDragon 自带的 onnxruntime/numpy/cv2 运行。
+仅导出嵌入原型与 ONNX 权重，不打包图鉴原图（遵循 ASSETS.md 数据合规要求）。
 """
 from __future__ import annotations
 
 import argparse
 from collections import defaultdict
 import json
+import os
 from pathlib import Path
 import random
+import re
+import subprocess
 import sys
 from time import perf_counter
 
 import cv2
 import numpy as np
-from sklearn.linear_model import RidgeCV
-from sklearn.model_selection import GroupKFold
-import torch
-import torch.nn as nn
-import torch.nn.functional as F
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from auction_tycoon.board import BoardItem
-from auction_tycoon.facts import Fact
 from auction_tycoon.local_ai import FEATURE_NAMES, extract_board_features, preprocess_crop_tensor
 from auction_tycoon.revealed_matcher import collect_reconciled_crops
-from auction_tycoon.simulator import _parse_board, _parse_facts, load_recorded_matches
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution
 
-
-class TinyItemEmbedderNet(nn.Module):
-    """极轻深度可分离 CNN（~220K 参数），输出 64 维 L2 归一化藏品嵌入向量。"""
-
-    def __init__(self, emb_dim: int = 64) -> None:
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Conv2d(3, 32, kernel_size=3, stride=2, padding=1, bias=False),
-            nn.BatchNorm2d(32),
-            nn.SiLU(inplace=True),
-            nn.Conv2d(32, 32, kernel_size=3, stride=1, padding=1, groups=32, bias=False),
-            nn.Conv2d(32, 64, kernel_size=1, bias=False),
-            nn.BatchNorm2d(64),
-            nn.SiLU(inplace=True),
-            nn.MaxPool2d(2),
-            nn.Conv2d(64, 64, kernel_size=3, stride=1, padding=1, groups=64, bias=False),
-            nn.Conv2d(64, 128, kernel_size=1, bias=False),
-            nn.BatchNorm2d(128),
-            nn.SiLU(inplace=True),
-            nn.MaxPool2d(2),
-            nn.Conv2d(128, 128, kernel_size=3, stride=1, padding=1, groups=128, bias=False),
-            nn.Conv2d(128, 160, kernel_size=1, bias=False),
-            nn.BatchNorm2d(160),
-            nn.SiLU(inplace=True),
-            nn.AdaptiveAvgPool2d(1),
-        )
-        self.head = nn.Linear(160, emb_dim)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        feat = self.net(x).flatten(1)
-        return F.normalize(self.head(feat), p=2, dim=1)
-
-
-class TinyTabularMLP(nn.Module):
-    """两层 SiLU 微网络（<20 KB），用于 R2 残差校准与 R3 对手封顶比率预测。"""
-
-    def __init__(self, in_dim: int, hidden: int = 32) -> None:
-        super().__init__()
-        self.fc1 = nn.Linear(in_dim, hidden)
-        self.fc2 = nn.Linear(hidden, 16)
-        self.out = nn.Linear(16, 1)
-
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
-        h = F.silu(self.fc1(x))
-        h = F.silu(self.fc2(h))
-        return self.out(h)
+DEFAULT_DATA_DIR = Path(r'../auto/plugin_data/auction_tycoon')
+DEFAULT_CARDS_DIR = ROOT.parent / '图鉴卡片'
+DEFAULT_VENV_PY = ROOT.parent / 'auto' / '.venv' / 'Scripts' / 'python.exe'
+CATEGORIES = ('战术装备', '工业物资', '珠宝饰品', '音像文件', '收藏纪念', '日用服饰')
 
 
 def _read_rgb_utf8(path: Path) -> np.ndarray | None:
@@ -85,112 +39,538 @@ def _read_rgb_utf8(path: Path) -> np.ndarray | None:
     return cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB) if bgr is not None else None
 
 
-def _augment_crop(img: np.ndarray, rng: np.random.Generator, *, size: int = 64) -> np.ndarray:
+def _read_card_dot_shape(patch: np.ndarray) -> tuple[int, int] | None:
+    gray = cv2.cvtColor(patch, cv2.COLOR_RGB2GRAY)
+    bw = (gray > 150).astype(np.uint8)
+    _, _, stats, centers = cv2.connectedComponentsWithStats(bw)
+    dots = [
+        (float(c[0]), float(c[1]))
+        for s, c in zip(stats[1:], centers[1:])
+        if 15 <= s[4] <= 240 and 3 <= s[2] <= 18 and 3 <= s[3] <= 18
+    ]
+    if not dots:
+        return None
+    x0 = min(p[0] for p in dots)
+    y0 = min(p[1] for p in dots)
+    dx = [round((p[0] - x0) / 11.8) for p in dots]
+    dy = [round((p[1] - y0) / 11.8) for p in dots]
+    w, h = max(dx) + 1, max(dy) + 1
+    return (w, h) if 1 <= w <= 4 and 1 <= h <= 4 else None
+
+
+def _clean_catalog_icon(icon_96: np.ndarray) -> np.ndarray:
+    """裁掉图鉴卡片外圈 4px 黑框并用邻域修复去除右下角圆形品质角标，缩小与局内格子图标的域差。"""
+    inner = icon_96[4:92, 4:92].copy()  # 88x88
+    h, w = inner.shape[:2]
+    yy, xx = np.ogrid[:h, :w]
+    # 右下角圆形角标约在中心 (77, 76)、半径 ~20px；仅对角标圆内插值恢复渐变底色。
+    badge_mask = (((xx - 76) ** 2 + (yy - 75) ** 2) <= 21 ** 2).astype(np.uint8) * 255
+    cleaned = cv2.inpaint(inner, badge_mask, inpaintRadius=4, flags=cv2.INPAINT_TELEA)
+    return cleaned
+
+
+def _shifted_mae(a: np.ndarray, b: np.ndarray, pad: int = 2) -> float:
+    h, w = a.shape[:2]
+    core_a = a[pad:h - pad, pad:w - pad].astype(np.float32)
+    best = 999.0
+    for dy in range(-pad, pad + 1):
+        for dx in range(-pad, pad + 1):
+            patch_b = b[pad + dy:h - pad + dy, pad + dx:w - pad + dx].astype(np.float32)
+            err = float(np.mean(np.abs(core_a - patch_b)))
+            if err < best:
+                best = err
+    return best
+
+
+def _white_cursor_score(icon: np.ndarray) -> int:
+    # 鼠标白色箭头高亮通常具有高亮且极低饱和度
+    mx = icon.max(axis=2)
+    mn = icon.min(axis=2)
+    return int(np.count_nonzero((mn > 215) & ((mx - mn) < 18)))
+
+
+def extract_catalog_cards_cache(cards_dir: Path, cache_path: Path) -> Path:
+    """使用一条龙 OnnxOcrMatcher 从图鉴卡片/ 提取并校验全部 329 组藏品的洁净图标缓存。"""
+    auto_dir = ROOT.parent / 'auto'
+    auto_src = str(auto_dir / 'src')
+    if auto_src not in sys.path:
+        sys.path.insert(0, auto_src)
+    prev_cwd = os.getcwd()
+    try:
+        os.chdir(auto_dir)
+        from one_dragon.base.matcher.ocr.onnx_ocr_matcher import OnnxOcrMatcher, OnnxOcrParam
+
+        ocr = OnnxOcrMatcher(OnnxOcrParam(use_gpu=False))
+        if not ocr.init_model():
+            raise RuntimeError('OnnxOcrMatcher 初始化失败')
+    finally:
+        os.chdir(prev_cwd)
+
+    catalog = load_catalog()
+    valid = {(it.grade, it.category, it.width, it.height, it.price) for it in catalog}
+    by_key: dict[tuple[str, str, int, int, int], list[tuple[str, np.ndarray]]] = defaultdict(list)
+
+    for p in sorted(cards_dir.glob('*.jpg')):
+        grade = p.stem.split('-')[0]
+        img = _read_rgb_utf8(p)
+        if img is None:
+            continue
+        tm = ocr.run_ocr(img, threshold=0.50)
+        words = [(m.x, m.y, m.w, m.h, t) for t, ms in tm.items() for m in ms.arr]
+        for x, y, w, h, t in sorted(words, key=lambda r: (r[1], r[0])):
+            mc = next((c for c in CATEGORIES if c in t), None)
+            if not mc or not (10 <= y <= 490):
+                continue
+            col = 0 if x < 320 else 1
+            x0 = 10 if col == 0 else 331
+            y_top = y - 18
+            if y_top < 0 or y_top + 180 > img.shape[0]:
+                continue
+            pwords = [tw for tx, ty, _, _, tw in words if x0 + 130 <= tx <= x0 + 320 and y + 85 <= ty <= y + 145]
+            cands = [int(ds) for pw in pwords if (ds := re.sub(r'[^0-9]', '', pw)).isdigit() and int(ds) >= 50]
+            price = max(cands) if cands else None
+            shape = _read_card_dot_shape(img[y_top + 8:y_top + 76, x0 + 228:x0 + 305])
+            if price is None or shape is None:
+                continue
+            key = (grade, mc, shape[0], shape[1], price)
+            if key in valid:
+                raw_icon = img[y_top + 72:y_top + 168, x0 + 23:x0 + 119]
+                if raw_icon.shape == (96, 96, 3):
+                    by_key[key].append((p.name, _clean_catalog_icon(raw_icon)))
+
+    # 聚类同一 (grade, cat, w, h, price) 内不同视觉外观的藏品，并合并多屏重叠滚动截图
+    icons_out: list[np.ndarray] = []
+    alt_icons_out: list[np.ndarray] = []
+    has_alt: list[bool] = []
+    grades_out: list[str] = []
+    cats_out: list[str] = []
+    dims_out: list[tuple[int, int]] = []
+    prices_out: list[int] = []
+    sources_out: list[str] = []
+
+    for key in sorted(by_key.keys()):
+        grade, mc, cw, ch, price = key
+        clusters: list[list[tuple[str, np.ndarray]]] = []
+        for fn, ic in by_key[key]:
+            matched = False
+            for cl in clusters:
+                # 仅看左上部排除边缘抖动来区分真·不同藏品与同卡跨屏滚动重叠
+                if _shifted_mae(cl[0][1][:56, :56], ic[:56, :56]) < 12.0:
+                    cl.append((fn, ic))
+                    matched = True
+                    break
+            if not matched:
+                clusters.append([(fn, ic)])
+        for cl in clusters:
+            cl_sorted = sorted(cl, key=lambda pair: _white_cursor_score(pair[1]))
+            icons_out.append(cl_sorted[0][1])
+            if len(cl_sorted) > 1:
+                alt_icons_out.append(cl_sorted[1][1])
+                has_alt.append(True)
+            else:
+                alt_icons_out.append(cl_sorted[0][1])
+                has_alt.append(False)
+            grades_out.append(grade)
+            cats_out.append(mc)
+            dims_out.append((cw, ch))
+            prices_out.append(price)
+            sources_out.append(cl_sorted[0][0])
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez_compressed(
+        cache_path,
+        icons=np.stack(icons_out).astype(np.uint8),
+        alt_icons=np.stack(alt_icons_out).astype(np.uint8),
+        has_alt=np.asarray(has_alt, dtype=bool),
+        grades=np.asarray(grades_out, dtype='U2'),
+        categories=np.asarray(cats_out, dtype='U16'),
+        dimensions=np.asarray(dims_out, dtype=np.int32),
+        prices=np.asarray(prices_out, dtype=np.int64),
+        sources=np.asarray(sources_out, dtype='U32'),
+        catalog_unique=np.asarray(len(by_key), dtype=np.int32),
+        catalog_total=np.asarray(len(valid), dtype=np.int32),
+    )
+    print(f'[ExtractCards] keys={len(by_key)}/{len(valid)}, visual_classes={len(icons_out)}, multi_screen_classes={sum(has_alt)}')
+    return cache_path
+
+
+def _ensure_cards_cache(cards_dir: Path, data_dir: Path, venv_py: Path) -> Path | None:
+    cache_path = data_dir / 'ml' / 'catalog_cards_cache.npz'
+    if not cards_dir.is_dir():
+        return cache_path if cache_path.is_file() else None
+    if cache_path.is_file():
+        return cache_path
+    if not venv_py.is_file():
+        raise RuntimeError(f'需要提取图鉴卡片但未找到 {venv_py}')
+    subprocess.run(
+        [str(venv_py), str(Path(__file__).resolve()), '--extract-cards',
+         '--data-dir', str(data_dir), '--cards-dir', str(cards_dir)],
+        check=True,
+    )
+    return cache_path
+
+
+def _augment_domain_crop(
+    img: np.ndarray, rng: np.random.Generator, *, grade: str, from_catalog: bool, size: int = 64,
+) -> np.ndarray:
+    """域自适应增强：缩放到小格分辨率、轻微透视/平移、亮度反差、半透明叠色、模糊与 Z 级亮边。"""
     h, w = img.shape[:2]
-    # 模拟结算缩放与盘面截取之间的分辨率差异、微移、明暗起伏和轻微模糊。
-    down_scale = float(rng.uniform(0.68, 1.0))
-    if rng.random() < 0.7:
-        dw, dh = max(12, round(w * down_scale)), max(12, round(h * down_scale))
-        small = cv2.resize(img, (dw, dh), interpolation=cv2.INTER_AREA)
+    # 1) 居中裁到主图方盒（模拟 preprocess_crop_tensor 的主体对齐）并随机略微偏移 ±3px
+    short = min(h, w)
+    cap = max(short, round(short * 1.15))
+    th, tw = min(h, cap), min(w, cap)
+    y0 = max(0, min(h - th, (h - th) // 2 + int(rng.integers(-3, 4))))
+    x0 = max(0, min(w - tw, (w - tw) // 2 + int(rng.integers(-3, 4))))
+    work = img[y0:y0 + th, x0:x0 + tw]
+
+    # 2) 分辨率缩放扰动（模拟 48px 结算格子与 63px 盘面格子差异）
+    if rng.random() < 0.78:
+        down = float(rng.uniform(0.55, 0.98))
+        dw = max(18, round(work.shape[1] * down))
+        dh = max(18, round(work.shape[0] * down))
+        small = cv2.resize(work, (dw, dh), interpolation=cv2.INTER_AREA)
         work = cv2.resize(small, (size, size), interpolation=cv2.INTER_CUBIC)
     else:
-        work = cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA)
-    dx, dy = int(rng.integers(-3, 4)), int(rng.integers(-3, 4))
-    if dx or dy:
-        mat = np.float32([[1, 0, dx], [0, 1, dy]])
-        work = cv2.warpAffine(work, mat, (size, size), borderMode=cv2.BORDER_REPLICATE)
-    alpha = float(rng.uniform(0.86, 1.15))
-    beta = float(rng.uniform(-14.0, 14.0))
-    work = np.clip(work.astype(np.float32) * alpha + beta, 0, 255).astype(np.uint8)
-    if rng.random() < 0.35:
-        work = cv2.GaussianBlur(work, (3, 3), 0.6)
+        work = cv2.resize(work, (size, size), interpolation=cv2.INTER_AREA)
+
+    # 3) 微旋转 (±5°) + 平移
+    angle = float(rng.uniform(-4.5, 4.5)) if rng.random() < 0.55 else 0.0
+    dx, dy = float(rng.uniform(-2.5, 2.5)), float(rng.uniform(-2.5, 2.5))
+    mat = cv2.getRotationMatrix2D((size / 2.0, size / 2.0), angle, float(rng.uniform(0.94, 1.06)))
+    mat[0, 2] += dx
+    mat[1, 2] += dy
+    work = cv2.warpAffine(work, mat, (size, size), borderMode=cv2.BORDER_REPLICATE)
+
+    # 4) 亮度/对比度/轻度半透明覆盖
+    alpha = float(rng.uniform(0.80, 1.22))
+    beta = float(rng.uniform(-18.0, 18.0))
+    fwork = np.clip(work.astype(np.float32) * alpha + beta, 0, 255)
+    if rng.random() < 0.25:
+        tint = fwork[:4, :4].mean(axis=(0, 1))
+        mix = float(rng.uniform(0.06, 0.16))
+        fwork = fwork * (1.0 - mix) + tint[None, None, :] * mix
+    work = np.clip(fwork, 0, 255).astype(np.uint8)
+
+    # 5) 对局内高亮边框合成（重点覆盖带亮边的 Z 级实物图块与外框干扰）
+    if (grade == 'Z' and rng.random() < 0.38) or (from_catalog and rng.random() < 0.14):
+        rim = np.array([255, 72, 72], dtype=np.uint8) if grade == 'Z' else work[6, 6]
+        t = int(rng.integers(2, 5))
+        work[:t, :] = rim
+        work[-t:, :] = rim
+        work[:, :t] = rim
+        work[:, -t:] = rim
+
+    if rng.random() < 0.30:
+        work = cv2.GaussianBlur(work, (3, 3), 0.55)
     return work
 
 
-def train_r1_embedder(data_dir: Path, out_dir: Path, epochs: int = 90) -> dict:
-    entries = collect_reconciled_crops(data_dir)
-    if len(entries) < 8:
-        return {'status': 'skipped', 'reason': f'verified_crops={len(entries)} < 8'}
+def _torch_imports():
+    import torch
+    import torch.nn as nn
+    import torch.nn.functional as F
+    return torch, nn, F
 
-    rng = np.random.default_rng(202612)
-    by_class: dict[tuple[str, str, int, int, int], list[np.ndarray]] = defaultdict(list)
+
+def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: Path, steps: int = 750) -> dict:
+    torch, nn, F = _torch_imports()
+    from auction_tycoon.simulator import _parse_board
+    from auction_tycoon.board import read_board
+
+    class TinyItemEmbedderNet(nn.Module):
+        """轻量化深度可分离 CNN + 残差投影（输出 96 维 L2 归一化藏品嵌入向量，推理 < 0.5ms）。"""
+
+        def __init__(self, emb_dim: int = 96) -> None:
+            super().__init__()
+            self.stem = nn.Sequential(
+                nn.Conv2d(3, 32, kernel_size=3, stride=2, padding=1, bias=False),
+                nn.BatchNorm2d(32),
+                nn.SiLU(inplace=True),
+            )
+            self.b1 = self._dw(32, 64, pool=True)
+            self.b2 = self._dw(64, 128, pool=True)
+            self.b3 = self._dw(128, 192, pool=True)
+            self.b4 = self._dw(192, 256, pool=False)
+            self.pool = nn.AdaptiveAvgPool2d(1)
+            self.head = nn.Linear(256, emb_dim)
+
+        @staticmethod
+        def _dw(cin: int, cout: int, pool: bool) -> nn.Module:
+            layers: list[nn.Module] = [
+                nn.Conv2d(cin, cin, kernel_size=3, stride=1, padding=1, groups=cin, bias=False),
+                nn.Conv2d(cin, cout, kernel_size=1, bias=False),
+                nn.BatchNorm2d(cout),
+                nn.SiLU(inplace=True),
+            ]
+            if pool:
+                layers.append(nn.MaxPool2d(2))
+            return nn.Sequential(*layers)
+
+        def forward(self, x: torch.Tensor) -> torch.Tensor:
+            h = self.b4(self.b3(self.b2(self.b1(self.stem(x)))))
+            return F.normalize(self.head(self.pool(h).flatten(1)), p=2, dim=1)
+
+    cache_path = _ensure_cards_cache(cards_dir, data_dir, venv_py)
+    classes: list[dict] = []
+    by_key_indices: dict[tuple[str, str, int, int, int], list[int]] = defaultdict(list)
+
+    if cache_path is not None and cache_path.is_file():
+        with np.load(cache_path, allow_pickle=False) as cp:
+            icons = cp['icons']
+            alt_icons = cp['alt_icons']
+            has_alt = cp['has_alt']
+            c_grades = cp['grades']
+            c_cats = cp['categories']
+            c_dims = cp['dimensions']
+            c_prices = cp['prices']
+            cat_unique = int(cp['catalog_unique'].item())
+            cat_total = int(cp['catalog_total'].item())
+            for i in range(len(icons)):
+                key = (str(c_grades[i]), str(c_cats[i]), int(c_dims[i, 0]), int(c_dims[i, 1]), int(c_prices[i]))
+                cls_idx = len(classes)
+                classes.append({
+                    'key': key,
+                    'catalog_icon': icons[i],
+                    'alt_catalog_icon': alt_icons[i] if bool(has_alt[i]) else None,
+                    'crops': [],
+                    'holdout_crops': [],
+                })
+                by_key_indices[key].append(cls_idx)
+    else:
+        cat_unique, cat_total = 0, 329
+
+    # 融合实盘 zero-residual crops/（将多图类别各保留 1 张结算实拍图作为真实跨域留出集）
+    entries = collect_reconciled_crops(data_dir)
+    crops_by_key: dict[tuple[str, str, int, int, int], list[np.ndarray]] = defaultdict(list)
     for path, grade, cat, w, h, price in entries:
         rgb = _read_rgb_utf8(path)
         if rgb is not None:
-            by_class[(grade, cat, w, h, price)].append(rgb)
+            crops_by_key[(grade, cat, w, h, price)].append(rgb)
 
-    class_keys = sorted(by_class.keys())
-    raw_imgs = [imgs[0] for imgs in (by_class[k] for k in class_keys)]
-    print(f'[R1] Verified classes={len(class_keys)}, crop images={len(entries)}')
+    fused_crop_count = 0
+    for key, crop_imgs in sorted(crops_by_key.items()):
+        c_indices = by_key_indices.get(key)
+        if not c_indices:
+            cls_idx = len(classes)
+            train_imgs = crop_imgs[:-1] if len(crop_imgs) > 1 else crop_imgs
+            hold_imgs = crop_imgs[-1:] if len(crop_imgs) > 1 else []
+            classes.append({
+                'key': key,
+                'catalog_icon': None,
+                'alt_catalog_icon': None,
+                'crops': train_imgs,
+                'holdout_crops': hold_imgs,
+            })
+            by_key_indices[key].append(cls_idx)
+            fused_crop_count += len(train_imgs)
+            continue
 
+        for img in crop_imgs:
+            if len(c_indices) == 1:
+                best_idx = c_indices[0]
+            else:
+                # 多外观同价类按中心像素相关性将真实裁图挂到最相似的图鉴外观类
+                center = preprocess_crop_tensor([img], size=64)[0]
+                best_idx = min(
+                    c_indices,
+                    key=lambda idx: float(np.mean(np.abs(
+                        preprocess_crop_tensor([classes[idx]['catalog_icon']], size=64)[0] - center
+                    ))),
+                )
+            target_cls = classes[best_idx]
+            target_cls['crops'].append(img)
+            fused_crop_count += 1
+
+    # 多图实拍类各抽 1 张作严格留出集
+    for c in classes:
+        if len(c['crops']) >= 2:
+            c['holdout_crops'].append(c['crops'].pop())
+
+    if len(classes) < 8:
+        return {'status': 'skipped', 'reason': f'classes={len(classes)} < 8'}
+
+    # 建立同 (grade, width, height) 难负样本桶
+    bucket_to_cls: dict[tuple[str, int, int], list[int]] = defaultdict(list)
+    for idx, c in enumerate(classes):
+        g, _, w, h, _ = c['key']
+        bucket_to_cls[(g, w, h)].append(idx)
+    hard_buckets = [b for b, idxs in bucket_to_cls.items() if len(idxs) >= 2]
+    all_indices = list(range(len(classes)))
+
+    print(f'[R1] Total visual classes={len(classes)}, catalog={cat_unique}/{cat_total}, '
+          f'z_classes={sum(1 for c in classes if c["key"][0] == "Z")}, fused_real_crops={fused_crop_count}')
+
+    rng = np.random.default_rng(202612)
+    py_rng = random.Random(202612)
     torch.manual_seed(42)
-    model = TinyItemEmbedderNet(emb_dim=64)
-    opt = torch.optim.AdamW(model.parameters(), lr=2.5e-3, weight_decay=2e-4)
-    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=epochs)
-    temp = 0.09
+    model = TinyItemEmbedderNet(emb_dim=96)
+    opt = torch.optim.AdamW(model.parameters(), lr=2.2e-3, weight_decay=2.5e-4)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=steps)
     t0 = perf_counter()
     model.train()
-    for ep in range(epochs):
+
+    def _pick_pair(cls_dict: dict) -> tuple[np.ndarray, np.ndarray, bool, bool]:
+        pool: list[tuple[np.ndarray, bool]] = []
+        if cls_dict['catalog_icon'] is not None:
+            pool.append((cls_dict['catalog_icon'], True))
+        if cls_dict['alt_catalog_icon'] is not None:
+            pool.append((cls_dict['alt_catalog_icon'], True))
+        for im in cls_dict['crops']:
+            pool.append((im, False))
+        a, from_a = pool[int(rng.integers(0, len(pool)))]
+        b, from_b = pool[int(rng.integers(0, len(pool)))]
+        # 若既有图鉴卡又有局内裁图，高频强配对以拉近跨域一致度
+        if cls_dict['catalog_icon'] is not None and cls_dict['crops'] and rng.random() < 0.65:
+            a, from_a = cls_dict['catalog_icon'], True
+            b, from_b = cls_dict['crops'][int(rng.integers(0, len(cls_dict['crops'])))], False
+        return a, b, from_a, from_b
+
+    for step in range(steps):
+        # 每个 batch 优先把同一 (grade, w, h) 难负样本整桶采进同一批次（含 Z 级同形不同价样本）
+        batch_ids: list[int] = []
+        py_rng.shuffle(hard_buckets)
+        for b in hard_buckets:
+            cand = bucket_to_cls[b]
+            if len(batch_ids) + len(cand) <= 180 or not batch_ids:
+                batch_ids.extend(cand)
+            if len(batch_ids) >= 136:
+                break
+        if len(batch_ids) < 180:
+            rem = [i for i in all_indices if i not in set(batch_ids)]
+            batch_ids.extend(py_rng.sample(rem, min(len(rem), 180 - len(batch_ids))))
+
         va_list, vb_list = [], []
-        for k in class_keys:
-            imgs = by_class[k]
-            img_a = imgs[int(rng.integers(0, len(imgs)))]
-            img_b = imgs[int(rng.integers(0, len(imgs)))]
-            va_list.append(_augment_crop(img_a, rng))
-            vb_list.append(_augment_crop(img_b, rng))
+        for idx in batch_ids:
+            c = classes[idx]
+            g = c['key'][0]
+            im_a, im_b, fa, fb = _pick_pair(c)
+            va_list.append(_augment_domain_crop(im_a, rng, grade=g, from_catalog=fa))
+            vb_list.append(_augment_domain_crop(im_b, rng, grade=g, from_catalog=fb))
+
         xa = torch.from_numpy(preprocess_crop_tensor(va_list))
         xb = torch.from_numpy(preprocess_crop_tensor(vb_list))
         za = model(xa)
         zb = model(xb)
-        logits = (za @ zb.T) / temp
-        targets = torch.arange(len(class_keys), dtype=torch.long)
-        loss = 0.5 * (F.cross_entropy(logits, targets) + F.cross_entropy(logits.T, targets))
+        sim_ab = za @ zb.T
+        n = len(batch_ids)
+        targets = torch.arange(n, dtype=torch.long)
+
+        # 全局 InfoNCE
+        global_loss = 0.5 * (F.cross_entropy(sim_ab / 0.07, targets) + F.cross_entropy(sim_ab.T / 0.07, targets))
+
+        # 同桶难负样本隔离损失（对同 (grade, w, h) 非同类附加 +0.08 余弦边界罚项，向量化计算）
+        bkeys = np.array([hash((classes[i]['key'][0], classes[i]['key'][2], classes[i]['key'][3])) for i in batch_ids], dtype=np.int64)
+        same_bucket = torch.from_numpy((bkeys[:, None] == bkeys[None, :]).astype(np.float32))
+        eye = torch.eye(n, dtype=torch.float32)
+        hard_logits = torch.where(same_bucket > 0.5, sim_ab, torch.full_like(sim_ab, -10.0))
+        # 对同桶异类给予 +0.08 additive margin，拉开同形不同价间距（特别是 Z 级）
+        hard_logits = hard_logits + (same_bucket - eye) * 0.08
+        hard_loss = F.cross_entropy(hard_logits / 0.055, targets)
+
+        loss = 0.45 * global_loss + 0.55 * hard_loss
         opt.zero_grad()
         loss.backward()
         opt.step()
         sched.step()
-    train_s = round(perf_counter() - t0, 2)
 
+    train_s = round(perf_counter() - t0, 2)
     model.eval()
-    # 用未见强增强视图验证检索准确率
-    holdout_ok = 0
-    holdout_tot = 0
+
     with torch.no_grad():
-        proto_vecs = []
-        for k in class_keys:
-            views = [cv2.resize(img, (64, 64), interpolation=cv2.INTER_AREA) for img in by_class[k]]
-            vecs = model(torch.from_numpy(preprocess_crop_tensor(views))).numpy()
+        proto_vecs: list[np.ndarray] = []
+        for c in classes:
+            proto_views: list[np.ndarray] = []
+            if c['catalog_icon'] is not None:
+                proto_views.append(c['catalog_icon'])
+            if c['alt_catalog_icon'] is not None:
+                proto_views.append(c['alt_catalog_icon'])
+            # 若有局内真实零残差实拍，混入原型以兼顾图鉴与局内双重视觉特性
+            for rc in c['crops']:
+                proto_views.append(rc)
+            vecs = model(torch.from_numpy(preprocess_crop_tensor(proto_views))).numpy()
             proto = vecs.mean(axis=0)
             proto /= max(1e-6, float(np.linalg.norm(proto)))
             proto_vecs.append(proto.astype(np.float32))
         proto_mat = np.stack(proto_vecs, axis=0)
-        for idx, k in enumerate(class_keys):
-            q_views = [_augment_crop(by_class[k][0], rng) for _ in range(3)]
-            q_vecs = model(torch.from_numpy(preprocess_crop_tensor(q_views))).numpy()
-            same_bucket = [j for j, ck in enumerate(class_keys) if (ck[0], ck[2], ck[3]) == (k[0], k[2], k[3])]
-            for q in q_vecs:
-                if len(same_bucket) <= 1:
-                    continue
-                sims = [(proto_mat[j] @ q, j) for j in same_bucket]
-                sims.sort(reverse=True)
-                holdout_tot += 1
-                if sims[0][1] == idx:
-                    holdout_ok += 1
 
-        # 测试实盘棋盘图 board_A_工业物资_2x1_480000 与结算库检索排名
-        board_crop_test = None
-        bc_path = data_dir / 'crops' / 'board_A_工业物资_2x1_480000' / '20261206_081842_r9c1.png'
-        if bc_path.is_file():
-            bc_rgb = _read_rgb_utf8(bc_path)
-            if bc_rgb is not None:
-                q_bc = model(torch.from_numpy(preprocess_crop_tensor([bc_rgb]))).numpy()[0]
-                a21 = [(float(proto_mat[j] @ q_bc), class_keys[j]) for j, ck in enumerate(class_keys) if (ck[0], ck[2], ck[3]) == ('A', 2, 1)]
-                a21.sort(reverse=True)
-                board_crop_test = {
-                    'top1': list(a21[0][1]) if a21 else None,
-                    'top1_sim': round(a21[0][0], 4) if a21 else None,
-                    'margin': round(a21[0][0] - a21[1][0], 4) if len(a21) > 1 else None,
-                }
+        def _eval_query(rgb_img: np.ndarray, grade: str, w: int, h: int, cat_filter: str | None = None):
+            q = model(torch.from_numpy(preprocess_crop_tensor([rgb_img]))).numpy()[0]
+            ids = [
+                j for j, c in enumerate(classes)
+                if c['key'][0] == grade and c['key'][2] == w and c['key'][3] == h
+                and (cat_filter is None or c['key'][1] == cat_filter)
+            ]
+            by_k: dict[tuple[str, int], float] = {}
+            for j in ids:
+                k = (classes[j]['key'][1], classes[j]['key'][4])
+                s = float(proto_mat[j] @ q)
+                if s > by_k.get(k, -1.0):
+                    by_k[k] = s
+            ordered = sorted(by_k.items(), key=lambda x: x[1], reverse=True)
+            if not ordered:
+                return None, None, None
+            (cat, price), top1 = ordered[0]
+            margin = top1 - (ordered[1][1] if len(ordered) > 1 else 0.0)
+            return (grade, cat, w, h, price), round(top1, 4), round(margin, 4)
+
+        # 1) Z 级同形难负样本评估：多屏 Z 图跨屏 + 域扰动视图（覆盖全 Z 桶）
+        z_ok = 0
+        z_tot = 0
+        z_margins: list[float] = []
+        for idx, c in enumerate(classes):
+            g, mc, cw, ch, pr = c['key']
+            if g != 'Z' or len(bucket_to_cls[(g, cw, ch)]) <= 1:
+                continue
+            src_img = c['alt_catalog_icon'] if c['alt_catalog_icon'] is not None else c['catalog_icon']
+            for _ in range(3):
+                aug = _augment_domain_crop(src_img, rng, grade='Z', from_catalog=True)
+                pred, sim, mrg = _eval_query(aug, 'Z', cw, ch)
+                z_tot += 1
+                if pred == c['key']:
+                    z_ok += 1
+                    z_margins.append(mrg)
+
+        # 2) 全品质留出真实结算 crops 验证
+        hold_ok = 0
+        hold_tot = 0
+        for c in classes:
+            g, mc, cw, ch, pr = c['key']
+            if len(bucket_to_cls[(g, cw, ch)]) <= 1:
+                continue
+            for hc in c['holdout_crops']:
+                pred, sim, mrg = _eval_query(hc, g, cw, ch)
+                hold_tot += 1
+                if pred == c['key']:
+                    hold_ok += 1
+
+        # 3) 真实盘面跨城回放核验（board_A_2x1, board_S_1x2 [未见于crops], M01_S_4x3, M03_B_3x2）
+        board_probes: dict[str, dict] = {}
+        probe_specs = [
+            ('board_A_2x1_480000', data_dir / 'crops' / 'board_A_工业物资_2x1_480000' / '20261206_081842_r9c1.png', ('A', '工业物资', 2, 1, 480_000)),
+            ('board_S_1x2_980000', data_dir / 'crops' / 'board_S_收藏纪念_1x2_980000' / '20261206_081842_r6c6.png', ('S', '收藏纪念', 1, 2, 980_000)),
+        ]
+        for label, path, gt in probe_specs:
+            if path.is_file() and (rgb := _read_rgb_utf8(path)) is not None:
+                pred, sim, mrg = _eval_query(rgb, gt[0], gt[2], gt[3])
+                board_probes[label] = {'pred': list(pred) if pred else None, 'match': pred == gt, 'sim': sim, 'margin': mrg}
+
+        m01_path = ROOT.parent / '拍卖回放' / '2026-12-05_191724_060复测' / 'M01-191958-855-R4-revealed.png'
+        if m01_path.is_file() and (m01_rgb := _read_rgb_utf8(m01_path)) is not None:
+            for item in read_board(m01_rgb):
+                if item.revealed:
+                    x, y = round(270 + item.col * 67.7), round(240 + item.row * 67.8)
+                    x2, y2 = round(270 + (item.col + item.width) * 67.7) - 5, round(240 + (item.row + item.height) * 67.8) - 5
+                    pred, sim, mrg = _eval_query(m01_rgb[y:y2, x:x2], item.grade, item.width, item.height)
+                    board_probes['M01_S_4x3'] = {'pred': list(pred) if pred else None, 'match': pred == ('S', '收藏纪念', 4, 3, 480_000), 'sim': sim, 'margin': mrg}
+
+        m03_path = ROOT.parent / '拍卖回放' / '2026-12-05_191724_060复测' / 'M03-192906-310-R4-revealed.png'
+        if m03_path.is_file() and (m03_rgb := _read_rgb_utf8(m03_path)) is not None:
+            for item in read_board(m03_rgb):
+                if item.revealed:
+                    x, y = round(270 + item.col * 67.7), round(240 + item.row * 67.8)
+                    x2, y2 = round(270 + (item.col + item.width) * 67.7) - 5, round(240 + (item.row + item.height) * 67.8) - 5
+                    pred, sim, mrg = _eval_query(m03_rgb[y:y2, x:x2], item.grade, item.width, item.height)
+                    board_probes['M03_B_3x2'] = {'pred': list(pred) if pred else None, 'match': pred == ('B', '战术装备', 3, 2, 55_000), 'sim': sim, 'margin': mrg}
 
     emb_onnx = out_dir / 'item_embedder.onnx'
     dummy = torch.randn(1, 3, 64, 64, dtype=torch.float32)
@@ -201,28 +581,39 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, epochs: int = 90) -> dict:
         opset_version=14,
     )
     emb_npz = out_dir / 'item_embeddings.npz'
-    np.savez(
+    np.savez_compressed(
         emb_npz,
         embeddings=proto_mat,
-        grades=np.array([k[0] for k in class_keys], dtype='U2'),
-        categories=np.array([k[1] for k in class_keys], dtype='U16'),
-        dimensions=np.array([(k[2], k[3], k[2] * k[3]) for k in class_keys], dtype=np.int32),
-        prices=np.array([k[4] for k in class_keys], dtype=np.int64),
+        grades=np.array([c['key'][0] for c in classes], dtype='U2'),
+        categories=np.array([c['key'][1] for c in classes], dtype='U16'),
+        dimensions=np.array([(c['key'][2], c['key'][3], c['key'][2] * c['key'][3]) for c in classes], dtype=np.int32),
+        prices=np.array([c['key'][4] for c in classes], dtype=np.int64),
     )
+    z_covered = len({c['key'] for c in classes if c['key'][0] == 'Z'})
     return {
         'status': 'trained',
-        'classes': len(class_keys),
-        'crops': len(entries),
+        'classes': len(classes),
+        'catalog_coverage': f'{cat_unique}/{cat_total}',
+        'z_catalog_coverage': f'{z_covered}/44',
+        'fused_real_crops': fused_crop_count,
         'train_seconds': train_s,
-        'holdout_bucket_acc': round(holdout_ok / max(1, holdout_tot), 4),
-        'holdout_pairs': holdout_tot,
-        'board_crop_A_2x1_probe': board_crop_test,
+        'z_hard_top1_acc': round(z_ok / max(1, z_tot), 4),
+        'z_hard_pairs': z_tot,
+        'z_min_margin': round(min(z_margins), 4) if z_margins else None,
+        'z_mean_margin': round(float(np.mean(z_margins)), 4) if z_margins else None,
+        'holdout_real_crop_acc': round(hold_ok / max(1, hold_tot), 4),
+        'holdout_real_crops': hold_tot,
+        'board_probes': board_probes,
         'model_kb': round(emb_onnx.stat().st_size / 1024, 1),
+        'proto_kb': round(emb_npz.stat().st_size / 1024, 1),
     }
 
 
-def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """从全部历史完整对局（matches_corpus + 实盘 matches + frames_13）构造零泄漏分阶段训练集。"""
+def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict]]:
+    from auction_tycoon.board import BoardItem
+    from auction_tycoon.facts import Fact
+    from auction_tycoon.simulator import _parse_board, _parse_facts
+
     catalog = load_catalog()
     matches_corpus = json.loads((ROOT / 'tests' / 'fixtures' / 'matches_corpus.json').read_text('utf-8'))
 
@@ -244,7 +635,6 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.
         if not bv.prediction or bv.prediction <= 0:
             return
         feat = extract_board_features(dist, bv, disp, len(facts))
-        # 对齐未见格补估后的 p50 残差比例：actual / p50 - 1
         rel = max(-0.35, min(0.35, (actual - bv.prediction) / max(100_000.0, float(bv.prediction))))
         x_cal.append(feat)
         y_cal.append(rel)
@@ -252,7 +642,6 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.
         act_cal.append(float(actual))
         groups_cal.append(match_id)
 
-    # 1) 来自 matches_corpus.json 的 18 局完整结算布局，切分多阶段揭露盘面（30%..100%）
     for row in matches_corpus:
         mid = row['name']
         actual = int(row['blind_box_value'])
@@ -280,7 +669,6 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.
                 facts_list.append(Fact('grade', 'S', 'highest_grade', 1))
             _add_state(mid, tuple(partial), tuple(facts_list), actual, None)
 
-    # 2) 来自实盘 matches/*.json 的最终结算对局与中间状态
     for mf in sorted((data_dir / 'matches').glob('*.json')):
         data = json.loads(mf.read_text('utf-8'))
         sett = data.get('settlement') or {}
@@ -305,12 +693,24 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.
 def train_r2_calibrator(
     x: np.ndarray, y: np.ndarray, p50: np.ndarray, actual: np.ndarray, groups: np.ndarray, out_dir: Path,
 ) -> dict:
-    """用严格按局分组的 GroupKFold 对比强正则 Ridge 与 TinyMLP，仅选取泛化更优的方案导出 ONNX。"""
+    from sklearn.linear_model import RidgeCV
+    from sklearn.model_selection import GroupKFold
+    torch, nn, F = _torch_imports()
+
+    class TinyTabularMLP(nn.Module):
+        def __init__(self, in_dim: int, hidden: int = 12) -> None:
+            super().__init__()
+            self.fc1 = nn.Linear(in_dim, hidden)
+            self.fc2 = nn.Linear(hidden, 16)
+            self.out = nn.Linear(16, 1)
+
+        def forward(self, inp: torch.Tensor) -> torch.Tensor:
+            return self.out(F.silu(self.fc2(F.silu(self.fc1(inp)))))
+
     gkf = GroupKFold(n_splits=5)
     in_dim = x.shape[1]
     t0 = perf_counter()
 
-    # 1) 强 L2 正则线性校准器（天然抗小样本过拟合）
     oof_ridge = np.zeros_like(y)
     alphas = np.logspace(0.5, 4.0, 20)
     for tr_idx, val_idx in gkf.split(x, y, groups):
@@ -319,7 +719,6 @@ def train_r2_calibrator(
         reg = RidgeCV(alphas=alphas).fit((x[tr_idx] - mu) / sd, y[tr_idx])
         oof_ridge[val_idx] = np.clip(reg.predict((x[val_idx] - mu) / sd), -0.22, 0.22)
 
-    # 2) 保守正则化 TinyMLP
     def _fit_mlp(x_tr: np.ndarray, y_tr: np.ndarray) -> tuple[TinyTabularMLP, np.ndarray, np.ndarray]:
         mu = x_tr.mean(axis=0)
         sd = np.maximum(1e-3, x_tr.std(axis=0))
@@ -398,9 +797,12 @@ def train_r2_calibrator(
 
 
 def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Path) -> dict:
+    from sklearn.linear_model import RidgeCV
+    from sklearn.model_selection import GroupKFold
+    torch, nn, _ = _torch_imports()
+
     rows_feat: list[list[float]] = []
     rows_ratio: list[float] = []
-    # 从 18 局 matches_corpus + 实盘 settled 对局构建每局特征 -> 对手出价比例 P(B_rival | V)
     all_records = []
     for r in matches_corpus:
         all_records.append((
@@ -442,7 +844,6 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
 
     x = np.asarray(rows_feat, dtype=np.float32)
     y = np.asarray(rows_ratio, dtype=np.float32)
-    # 5 折 GroupKFold 校验对手出价比例模型的真实泛化误差
     gkf = GroupKFold(n_splits=5)
     dummy_groups = np.arange(len(y))
     oof_r = np.zeros_like(y)
@@ -488,19 +889,34 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
 
 def main() -> int:
     parser = argparse.ArgumentParser(description='Train Auction Tycoon local micro-AI ONNX models.')
-    parser.add_argument('--data-dir', default=r'../auto/plugin_data/auction_tycoon')
+    parser.add_argument('--data-dir', default=str(DEFAULT_DATA_DIR))
+    parser.add_argument('--cards-dir', default=str(DEFAULT_CARDS_DIR))
+    parser.add_argument('--venv-python', default=str(DEFAULT_VENV_PY))
+    parser.add_argument('--extract-cards', action='store_true', help='仅提取图鉴卡片/ 图标缓存至 ml/catalog_cards_cache.npz')
+    parser.add_argument('--r1-only', action='store_true', help='仅重新训练 R1 全图鉴视觉嵌入')
+    parser.add_argument('--steps', type=int, default=750)
     args = parser.parse_args()
 
     data_dir = Path(args.data_dir)
+    cards_dir = Path(args.cards_dir)
     out_dir = data_dir / 'ml'
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    r1 = train_r1_embedder(data_dir, out_dir)
-    x_cal, y_cal, p50_cal, act_cal, grp_cal, corpus = _build_tabular_datasets(data_dir)
-    r2 = train_r2_calibrator(x_cal, y_cal, p50_cal, act_cal, grp_cal, out_dir)
-    r3 = train_r3_rival_model(data_dir, corpus, out_dir)
-    report = {'r1_embedder': r1, 'r2_calibrator': r2, 'r3_rival': r3}
-    (out_dir / 'train_report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
+    if args.extract_cards:
+        extract_catalog_cards_cache(cards_dir, out_dir / 'catalog_cards_cache.npz')
+        return 0
+
+    r1 = train_r1_embedder(data_dir, out_dir, cards_dir, Path(args.venv_python), steps=args.steps)
+    report_path = out_dir / 'train_report.json'
+    if args.r1_only and report_path.is_file():
+        report = json.loads(report_path.read_text(encoding='utf-8'))
+        report['r1_embedder'] = r1
+    else:
+        x_cal, y_cal, p50_cal, act_cal, grp_cal, corpus = _build_tabular_datasets(data_dir)
+        r2 = train_r2_calibrator(x_cal, y_cal, p50_cal, act_cal, grp_cal, out_dir)
+        r3 = train_r3_rival_model(data_dir, corpus, out_dir)
+        report = {'r1_embedder': r1, 'r2_calibrator': r2, 'r3_rival': r3}
+    report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0
 

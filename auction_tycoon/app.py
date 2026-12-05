@@ -347,6 +347,8 @@ class AuctionApp(ZApplication):
 
         if (getattr(self, 'final_anchors', None) is not None
                 and self.final_anchors.confirm is not None
+                and self.final_anchors.spend is not None
+                and self.final_anchors.balance is not None
                 and self.settlement_last is None):
             def read_fast_line(crop, threshold: float) -> str:
                 return self.ctx.ocr.run_ocr_single_line(crop, threshold=threshold)
@@ -462,6 +464,7 @@ class AuctionApp(ZApplication):
             return self.round_wait(wait_round_time=0.24)
         if view.phase == 'final':
             if (view.add is not None and view.subtract is not None and view.confirm is not None
+                    and view.spend is not None and view.balance is not None
                     and view.leader_is_self is not None and self.board_value is not None):
                 self.final_anchors = FinalRoiAnchors(
                     view.round_no or self.last_round_no,

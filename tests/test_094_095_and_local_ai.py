@@ -368,6 +368,81 @@ class Test094095AndLocalAi(unittest.TestCase):
         dim_add[771:795, 1441:1521] = (45, 45, 45)
         self.assertIsNone(read_final_fast_view(dim_add, anchors, colon_noise_ocr))
 
+    def test_t2_final_anchors_requires_spend_and_balance(self) -> None:
+        from dataclasses import replace as dc_replace
+        from unittest.mock import patch
+
+        img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        img[154:188, 86:120] = (235, 35, 35)
+        img[273:307, 1738:1772] = (235, 35, 35)
+        for bx, by in ((1481, 783), (1270, 783), (1646, 996)):
+            img[by - 12:by + 12, bx - 40:bx + 40] = (240, 240, 240)
+        ev = Evidence(board_low=4_000_000, board_prediction=4_800_000, board_bid_value=4_600_000, board_cells=80)
+        base_anchors = FinalRoiAnchors(4, 44_000, 20_000_000, 600_000, (1481, 783), None, (1270, 783), (1646, 996), ev)
+        base_view = read_final_fast_view(
+            img, base_anchors, lambda c, th: '5,600,000' if c.shape[1] > 100 else ('11' if c.shape[1] <= 70 else '4'),
+        )
+        self.assertIsNotNone(base_view)
+
+        # read_final_fast_view 自身拒绝缺 spend 或缺 balance 的锚点。
+        self.assertIsNone(read_final_fast_view(img, dc_replace(base_anchors, spend=None), lambda c, th: '5'))
+        self.assertIsNone(read_final_fast_view(img, dc_replace(base_anchors, balance=None), lambda c, th: '5'))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+            full_ocr_calls = 0
+
+            class DummyWin:
+                is_win_active = True
+
+            class DummyCtrl:
+                is_game_window_ready = True
+                game_win = DummyWin()
+
+            class DummyOcr:
+                @staticmethod
+                def run_ocr(*args, **kwargs):
+                    nonlocal full_ocr_calls
+                    full_ocr_calls += 1
+                    return {}
+
+                @staticmethod
+                def run_ocr_single_line(crop, threshold=0.8):
+                    return '5'
+
+            class DummyCtx:
+                controller = DummyCtrl()
+                ocr = DummyOcr()
+
+                @staticmethod
+                def get_plugin_data_dir(app_id: str) -> Path:
+                    return data_dir
+
+            app = AuctionApp(DummyCtx(), AuctionConfig(0, 'auction_tycoon'))
+            app.handle_init()
+            app.screenshot = lambda: img
+            app.board_value = summarize_distribution(
+                simulate_board_scenarios(self.board_0857, self.facts_0857, self.catalog)
+            )
+            seq = iter((
+                dc_replace(base_view, spend=None),
+                dc_replace(base_view, balance=None),
+                base_view,
+            ))
+            with patch('auction_tycoon.app.read_view', side_effect=lambda *a, **kw: next(seq)), \
+                 patch('auction_tycoon.app.read_board', return_value=()):
+                app.read_auction()
+                self.assertIsNone(app.final_anchors)
+                app.read_auction()
+                self.assertIsNone(app.final_anchors)
+                # 即使外部异常放入缺 balance 的锚点，也会绕过极速环并触发全屏 OCR。
+                app.final_anchors = dc_replace(base_anchors, balance=None)
+                app.read_auction()
+                self.assertEqual(full_ocr_calls, 3)
+                self.assertIsNotNone(app.final_anchors)
+                self.assertEqual(app.final_anchors.spend, 44_000)
+                self.assertEqual(app.final_anchors.balance, 20_000_000)
+
     def test_r1_r2_r3_r5_local_ai_features_and_bundle(self) -> None:
         dist = simulate_board_scenarios(self.board_0857, self.facts_0857, self.catalog)
         bv = summarize_distribution(dist)
@@ -385,12 +460,48 @@ class Test094095AndLocalAi(unittest.TestCase):
             self.assertIsNotNone(bundle.embedder)
             self.assertIsNotNone(bundle.residual_calibrator)
             self.assertIsNotNone(bundle.rival_predictor)
-            crop_p = local_data / 'crops' / 'board_A_工业物资_2x1_480000' / '20261206_081842_r9c1.png'
-            if crop_p.is_file():
-                rgb = cv2.cvtColor(cv2.imdecode(np.frombuffer(crop_p.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
-                em = bundle.embedder.match_crop(rgb, 'A', 2, 1, category='工业物资', min_similarity=0.90, min_margin=0.10)
-                self.assertIsNotNone(em)
-                self.assertEqual(em.price, 480_000)
+            emb = bundle.embedder
+            self.assertEqual(set(map(str, np.unique(emb.grades))), {'Z', 'S', 'A', 'B', 'C'})
+            z_keys = {
+                (str(emb.categories[i]), int(emb.dimensions[i, 0]), int(emb.dimensions[i, 1]), int(emb.prices[i]))
+                for i in np.flatnonzero(emb.grades == 'Z')
+            }
+            self.assertGreaterEqual(len(z_keys), 44)
+
+            crop_a = local_data / 'crops' / 'board_A_工业物资_2x1_480000' / '20261206_081842_r9c1.png'
+            if crop_a.is_file():
+                rgb_a = cv2.cvtColor(cv2.imdecode(np.frombuffer(crop_a.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+                em_a = emb.match_crop(rgb_a, 'A', 2, 1, category='工业物资', min_similarity=0.84, min_margin=0.20)
+                self.assertIsNotNone(em_a)
+                self.assertEqual(em_a.price, 480_000)
+
+            crop_s = local_data / 'crops' / 'board_S_收藏纪念_1x2_980000' / '20261206_081842_r6c6.png'
+            if crop_s.is_file():
+                rgb_s = cv2.cvtColor(cv2.imdecode(np.frombuffer(crop_s.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+                em_s = emb.match_crop(rgb_s, 'S', 1, 2, min_similarity=0.84, min_margin=0.20)
+                self.assertIsNotNone(em_s)
+                self.assertEqual(em_s.price, 980_000)
+                self.assertEqual(em_s.category, '收藏纪念')
+
+            m01_path = ROOT.parent / '拍卖回放' / '2026-12-05_191724_060复测' / 'M01-191958-855-R4-revealed.png'
+            if m01_path.is_file():
+                m01_rgb = cv2.cvtColor(cv2.imdecode(np.frombuffer(m01_path.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
+                s43 = BoardItem(0, 8, 4, 3, 12, 'S', None,
+                                tuple((r, c) for r in range(3) for c in range(8, 12)), True, True)
+                res_m01 = recognize_revealed(m01_rgb, s43, embedder=emb)
+                self.assertIsNotNone(res_m01)
+                self.assertEqual((res_m01.category, res_m01.price), ('收藏纪念', 480_000))
+
+            # 纯亮边但无实物特征的普通 Z 线索块不得被误识别为具体藏品。
+            fake_frame = np.zeros((1080, 1920, 3), dtype=np.uint8)
+            x1, y1 = round(270 + 5 * 67.7), round(240 + 4 * 67.8)
+            x2, y2 = round(270 + 7 * 67.7) - 5, round(240 + 7 * 67.8) - 5
+            fake_frame[y1:y2, x1:x2] = (145, 32, 32)
+            fake_frame[y1:y1 + 4, x1:x2] = (255, 70, 70)
+            fake_frame[y1:y2, x1:x1 + 4] = (255, 70, 70)
+            z_clue = BoardItem(4, 5, 2, 3, 6, 'Z', None,
+                               tuple((r, c) for r in range(4, 7) for c in range(5, 7)), True, True)
+            self.assertIsNone(recognize_revealed(fake_frame, z_clue, embedder=emb))
 
 
 if __name__ == '__main__':

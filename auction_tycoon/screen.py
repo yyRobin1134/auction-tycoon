@@ -452,7 +452,8 @@ def read_final_fast_view(image, anchors: FinalRoiAnchors, read_line, *, digit_oc
     leader = player_badge(image, 1755, 290)
     if leader not in ('red', 'rival'):
         return None
-    if anchors.add is None or anchors.subtract is None or anchors.confirm is None:
+    if (anchors.add is None or anchors.subtract is None or anchors.confirm is None
+            or anchors.spend is None or anchors.balance is None):
         return None
 
     def _read_roi(crop, threshold: float, kind: str) -> str:

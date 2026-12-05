@@ -250,19 +250,23 @@ def recognize_revealed(
     # one as revealed. Their icons and borders can match atlas features.
     hsv = cv2.cvtColor(crop, cv2.COLOR_RGB2HSV)
     sample = np.median(hsv[8:18, 8:18], axis=(0, 1))
-    bounds = {
-        'S': ((15, 25), (155, 235), (145, 205)),
-        'A': ((118, 135), (90, 180), (90, 180)),
-        'B': ((105, 120), (110, 180), (100, 170)),
-        'C': ((65, 95), (70, 130), (65, 120)),
-    }
-    ranges = bounds.get(item.grade)
-    if ranges is None or not all(lo <= value <= hi for value, (lo, hi) in zip(sample, ranges)):
-        return None
     value = hsv[:, :, 2]
     edges = (np.max(value[:5, 9:54], axis=0), np.max(value[9:54, :5], axis=1))
-    if min(float(np.mean(edge > sample[2] + 30)) for edge in edges) > .20:
-        return None
+    bright_edge = min(float(np.mean(edge > sample[2] + 30)) for edge in edges) > .20
+    if item.grade == 'Z':
+        z_bg = ((sample[0] <= 12 or sample[0] >= 168) and 130 <= sample[1] <= 255 and 100 <= sample[2] <= 235)
+        if not z_bg or (bright_edge and not has_z_artwork(crop, item.width, item.height)):
+            return None
+    else:
+        bounds = {
+            'S': ((15, 25), (155, 235), (145, 205)),
+            'A': ((118, 135), (90, 180), (90, 180)),
+            'B': ((105, 120), (110, 180), (100, 170)),
+            'C': ((65, 95), (70, 130), (65, 120)),
+        }
+        ranges = bounds.get(item.grade)
+        if ranges is None or not all(lo <= v <= hi for v, (lo, hi) in zip(sample, ranges)) or bright_edge:
+            return None
     scores: dict[tuple[str, int], tuple[int, int]] = {}
     matches = list(_atlas_matches(crop, item.grade, item.width, item.height, min_features=10, min_matches=3))
     if extra_atlas is not None:
@@ -282,8 +286,10 @@ def recognize_revealed(
                 and support - rival >= 5 and (item.category is None or item.category == category)):
             return RevealedMatch(price, category, item.grade, support / total)
     if embedder is not None:
-        emb = embedder.match_crop(crop, item.grade, item.width, item.height, category=item.category,
-                                  min_similarity=0.90, min_margin=0.12)
+        # 带亮边的 Z 级实物裁掉外圈 6px 发光框，与图鉴卡一致聚焦中心图案本体。
+        emb_crop = crop[6:-6, 6:-6] if (item.grade == 'Z' and bright_edge and min(crop.shape[:2]) > 36) else crop
+        emb = embedder.match_crop(emb_crop, item.grade, item.width, item.height, category=item.category,
+                                  min_similarity=0.84, min_margin=0.20)
         if emb is not None:
             return RevealedMatch(emb.price, emb.category, emb.grade, emb.similarity)
     return None

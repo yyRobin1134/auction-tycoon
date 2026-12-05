@@ -134,10 +134,18 @@ def extract_board_features(
 
 
 def preprocess_crop_tensor(rgb_crops: list[np.ndarray], size: int = 64) -> np.ndarray:
-    """将任意尺寸 RGB 裁图批量转换为 NCHW float32 模型输入张量。"""
+    """保持主体宽高比将任意尺寸 RGB 裁图居中截取并缩放到 NCHW float32 模型输入张量。"""
     batch = np.empty((len(rgb_crops), 3, size, size), dtype=np.float32)
     for i, img in enumerate(rgb_crops):
-        resized = cv2.resize(img, (size, size), interpolation=cv2.INTER_AREA)
+        h, w = img.shape[:2]
+        short = min(h, w)
+        cap = max(short, round(short * 1.15))
+        th, tw = min(h, cap), min(w, cap)
+        y0 = (h - th) // 2
+        x0 = (w - tw) // 2
+        cropped = img[y0:y0 + th, x0:x0 + tw]
+        interp = cv2.INTER_AREA if min(th, tw) >= size else cv2.INTER_CUBIC
+        resized = cv2.resize(cropped, (size, size), interpolation=interp)
         batch[i] = resized.transpose(2, 0, 1).astype(np.float32) / 255.0
     return batch
 
@@ -164,10 +172,11 @@ class OnnxItemEmbedder:
             self.categories = data['categories']
             self.dimensions = data['dimensions'].astype(np.int32)
             self.prices = data['prices'].astype(np.int64)
+        self._emb_dim = int(self.embeddings.shape[1]) if self.embeddings.ndim == 2 else 64
 
     def embed_batch(self, rgb_crops: list[np.ndarray]) -> np.ndarray:
         if not rgb_crops:
-            return np.zeros((0, 64), dtype=np.float32)
+            return np.zeros((0, self._emb_dim), dtype=np.float32)
         tensor = preprocess_crop_tensor(rgb_crops, size=64)
         out = self._sess.run(None, {self._input_name: tensor})[0].astype(np.float32)
         norms = np.maximum(1e-6, np.linalg.norm(out, axis=1, keepdims=True))
