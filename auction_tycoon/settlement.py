@@ -139,13 +139,16 @@ def segment_settlement_items(image: np.ndarray, *, match_items: bool = True) -> 
         x1, x2 = round(GRID_X0 + c * GRID_DX) + 5, round(GRID_X0 + (c + 1) * GRID_DX) - 8
         return float((gray[sy - 2:sy + 3, x1:x2].min(axis=0) < 45).mean()) > 0.80
 
-    def cell_patches(r: int, c: int) -> tuple[np.ndarray, np.ndarray]:
-        x1, y1 = round(GRID_X0 + c * GRID_DX) + 2, round(GRID_Y0 + r * GRID_DY) + 2
-        x2, y2 = round(GRID_X0 + (c + 1) * GRID_DX) - 5, round(GRID_Y0 + (r + 1) * GRID_DY) - 5
+    def item_outer_patches(r0: int, c0: int, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
+        """合并整件包围盒后只采样外圈 3px 边框与四角，避免多格藏品内部子格边框切到物体颜色。"""
+        x1, y1 = round(GRID_X0 + c0 * GRID_DX) + 2, round(GRID_Y0 + r0 * GRID_DY) + 2
+        x2, y2 = round(GRID_X0 + (c0 + w) * GRID_DX) - 5, round(GRID_Y0 + (r0 + h) * GRID_DY) - 5
         p = hsv[y1:y2, x1:x2]
         rim = np.concatenate([
-            p[:4, :, :].reshape(-1, 3), p[-4:, :, :].reshape(-1, 3),
-            p[:, :4, :].reshape(-1, 3), p[:, -4:, :].reshape(-1, 3),
+            p[:3, :, :].reshape(-1, 3), p[-3:, :, :].reshape(-1, 3),
+            p[:, :3, :].reshape(-1, 3), p[:, -3:, :].reshape(-1, 3),
+            p[:8, :8, :].reshape(-1, 3), p[:8, -8:, :].reshape(-1, 3),
+            p[-8:, :8, :].reshape(-1, 3), p[-8:, -8:, :].reshape(-1, 3),
         ])
         return rim, p.reshape(-1, 3)
 
@@ -179,9 +182,7 @@ def segment_settlement_items(image: np.ndarray, *, match_items: bool = True) -> 
             w, h = max(cs) - c0 + 1, max(rs) - r0 + 1
             if len(comp) != w * h:
                 continue
-            patches = [cell_patches(cr, cc) for cr, cc in comp]
-            rim = np.concatenate([p[0] for p in patches])
-            full = np.concatenate([p[1] for p in patches])
+            rim, full = item_outer_patches(r0, c0, w, h)
             grade = _classify_settlement_grade(rim, full)
             category: str | None = None
             price: int | None = None
@@ -321,108 +322,157 @@ def reconcile_settlement(
     current_sum = sum(item.price or 0 for item in summary.items)
     gap = summary.blind_box_value - current_sum
     if gap == 0 and _passes_known_facts(summary.items, summary.total_cells, known_facts):
-        return replace(summary, reconciled=True, residual=0)
+        grades = tuple(sorted(Counter(i.grade for i in summary.items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
+        return replace(summary, grade_counts=grades, reconciled=True, residual=0)
 
-    # 仅对含歧义或低置信度的条目展开图鉴候选替代搜索。
-    candidates_per_item: list[tuple[int, list[tuple[str, int, int]]]] = []
-    for idx, item in enumerate(summary.items):
-        if not item.ambiguous and item.confidence >= confidence_cutoff:
-            continue
-        dims = {(item.width, item.height), (item.height, item.width)}
-        seen_pairs: set[tuple[str, int]] = set()
-        same_cat: list[tuple[str, int, int]] = []
-        cross_cat: list[tuple[str, int, int]] = []
-        for row in catalog:
-            if row.grade != item.grade or (row.width, row.height) not in dims:
+    def _collect_candidates(allow_cross_grade: bool, rel_tol: float) -> list[tuple[int, list[tuple[str, str, int, int]]]]:
+        grade_clues = {
+            fact.group: (fact.metric, fact.value)
+            for fact in known_facts
+            if fact.scope == 'grade' and fact.metric in ('cells', 'count', 'per_item', 'per_cell', 'total')
+        }
+        cur_cells: dict[str, int] = defaultdict(int)
+        for it in summary.items:
+            cur_cells[it.grade] += it.width * it.height
+        deficit_grades = {
+            g for g, (metric, val) in grade_clues.items()
+            if (metric == 'cells' and cur_cells.get(g, 0) < val) or metric in ('per_item', 'per_cell', 'total', 'count')
+        }
+        found: list[tuple[int, list[tuple[str, str, int, int]]]] = []
+        for idx, item in enumerate(summary.items):
+            large_multi = allow_cross_grade and item.width * item.height >= 4 and bool(deficit_grades)
+            if not item.ambiguous and item.confidence >= confidence_cutoff and not large_multi:
                 continue
-            pair = (row.category, row.price)
-            if pair in seen_pairs or (row.category == item.category and row.price == item.price):
-                continue
-            seen_pairs.add(pair)
-            if row.category == item.category:
-                same_cat.append((row.category, row.price, 0))
-            else:
-                cross_cat.append((row.category, row.price, 1))
-        opts = same_cat + cross_cat
-        if opts:
-            candidates_per_item.append((idx, opts))
+            dims = {(item.width, item.height), (item.height, item.width)}
+            seen_triples: set[tuple[str, str, int]] = set()
+            same_cat: list[tuple[str, str, int, int]] = []
+            cross_cat: list[tuple[str, str, int, int]] = []
+            cross_grade: list[tuple[str, str, int, int]] = []
+            for row in catalog:
+                if (row.width, row.height) not in dims:
+                    continue
+                if not allow_cross_grade and row.grade != item.grade:
+                    continue
+                if row.grade != item.grade and deficit_grades and row.grade not in deficit_grades:
+                    continue
+                triple = (row.grade, row.category, row.price)
+                if triple in seen_triples or (row.grade == item.grade and row.category == item.category and row.price == item.price):
+                    continue
+                seen_triples.add(triple)
+                if row.grade != item.grade:
+                    pen = 2 if (item.ambiguous or item.confidence < confidence_cutoff) else 3
+                    cross_grade.append((row.grade, row.category, row.price, pen))
+                elif row.category == item.category:
+                    same_cat.append((row.grade, row.category, row.price, 0))
+                else:
+                    cross_cat.append((row.grade, row.category, row.price, 1))
+            opts = same_cat + cross_cat + cross_grade
+            if opts:
+                found.append((idx, opts))
+        return found
 
     base_items = list(summary.items)
 
-    def finalize_solution(changes: list[tuple[int, str, int, int]]) -> SettlementSummary | None:
-        updated = list(base_items)
-        for idx, cat, price, _ in changes:
-            old = updated[idx]
-            updated[idx] = replace(old, category=cat, price=price, ambiguous=False)
-        res_items = tuple(updated)
-        if not _passes_known_facts(res_items, summary.total_cells, known_facts):
-            return None
-        grades = tuple(sorted(Counter(i.grade for i in res_items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
-        return replace(summary, items=res_items, grade_counts=grades, reconciled=True, residual=0)
+    def _search_reconcile(allow_cross_grade: bool, rel_tol: float) -> SettlementSummary | None:
+        candidates_per_item = _collect_candidates(allow_cross_grade, rel_tol)
 
-    def try_changes(changes: list[tuple[int, str, int, int]]) -> tuple[int, SettlementSummary] | None:
-        solved = finalize_solution(changes)
-        if solved is None:
-            return None
-        penalty = sum(c[3] for c in changes)
-        return penalty, solved
+        def finalize_solution(changes: list[tuple[int, str, str, int, int]]) -> SettlementSummary | None:
+            updated = list(base_items)
+            for idx, gr, cat, price, _ in changes:
+                old = updated[idx]
+                updated[idx] = replace(old, grade=gr, category=cat, price=price, ambiguous=False)
+            res_items = tuple(updated)
+            if not _passes_known_facts(res_items, summary.total_cells, known_facts, rel_tol=rel_tol):
+                return None
+            grades = tuple(sorted(Counter(i.grade for i in res_items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
+            return replace(summary, items=res_items, grade_counts=grades, reconciled=True, residual=0)
 
-    for target_k in range(1, max_changes + 1):
-        solutions: list[tuple[int, SettlementSummary]] = []
-        if target_k == 1:
-            for idx, opts in candidates_per_item:
-                cur_p = base_items[idx].price or 0
-                for cat, price, pen in opts:
-                    if price - cur_p == gap:
-                        if cand := try_changes([(idx, cat, price, pen)]):
-                            solutions.append(cand)
-        elif target_k == 2:
-            for a in range(len(candidates_per_item)):
-                ia, opts_a = candidates_per_item[a]
-                pa0 = base_items[ia].price or 0
-                for cat_a, pa, pen_a in opts_a:
-                    da = pa - pa0
-                    for b in range(a + 1, len(candidates_per_item)):
-                        ib, opts_b = candidates_per_item[b]
-                        pb0 = base_items[ib].price or 0
-                        for cat_b, pb, pen_b in opts_b:
-                            if da + (pb - pb0) == gap:
-                                if cand := try_changes([(ia, cat_a, pa, pen_a), (ib, cat_b, pb, pen_b)]):
-                                    solutions.append(cand)
-        elif target_k == 3:
-            pair_map: dict[int, list[tuple[int, tuple[int, str, int, int], tuple[int, str, int, int]]]] = defaultdict(list)
-            for a in range(len(candidates_per_item)):
-                ia, opts_a = candidates_per_item[a]
-                pa0 = base_items[ia].price or 0
-                for cat_a, pa, pen_a in opts_a:
-                    da = pa - pa0
-                    for b in range(a + 1, len(candidates_per_item)):
-                        ib, opts_b = candidates_per_item[b]
-                        pb0 = base_items[ib].price or 0
-                        for cat_b, pb, pen_b in opts_b:
-                            pair_map[da + (pb - pb0)].append((ib, (ia, cat_a, pa, pen_a), (ib, cat_b, pb, pen_b)))
-            for c in range(2, len(candidates_per_item)):
-                ic, opts_c = candidates_per_item[c]
-                pc0 = base_items[ic].price or 0
-                for cat_c, pc, pen_c in opts_c:
-                    need = gap - (pc - pc0)
-                    for ib, ch_a, ch_b in pair_map.get(need, ()):
-                        if ib < ic:
-                            if cand := try_changes([ch_a, ch_b, (ic, cat_c, pc, pen_c)]):
+        def try_changes(changes: list[tuple[int, str, str, int, int]]) -> tuple[int, SettlementSummary] | None:
+            solved = finalize_solution(changes)
+            if solved is None:
+                return None
+            penalty = sum(c[4] for c in changes)
+            return penalty, solved
+
+        for target_k in range(1, max_changes + 1):
+            solutions: list[tuple[int, SettlementSummary]] = []
+            if target_k == 1:
+                for idx, opts in candidates_per_item:
+                    cur_p = base_items[idx].price or 0
+                    for gr, cat, price, pen in opts:
+                        if price - cur_p == gap:
+                            if cand := try_changes([(idx, gr, cat, price, pen)]):
                                 solutions.append(cand)
-                            if len(solutions) >= 24:
-                                break
-                if len(solutions) >= 24:
-                    break
-        if solutions:
-            solutions.sort(key=lambda pair: pair[0])
-            return solutions[0][1]
+            elif target_k == 2:
+                for a in range(len(candidates_per_item)):
+                    ia, opts_a = candidates_per_item[a]
+                    pa0 = base_items[ia].price or 0
+                    for gr_a, cat_a, pa, pen_a in opts_a:
+                        da = pa - pa0
+                        for b in range(a + 1, len(candidates_per_item)):
+                            ib, opts_b = candidates_per_item[b]
+                            pb0 = base_items[ib].price or 0
+                            for gr_b, cat_b, pb, pen_b in opts_b:
+                                if da + (pb - pb0) == gap:
+                                    if cand := try_changes([(ia, gr_a, cat_a, pa, pen_a), (ib, gr_b, cat_b, pb, pen_b)]):
+                                        solutions.append(cand)
+            elif target_k == 3 and not allow_cross_grade:
+                pair_map: dict[int, list[tuple[int, tuple[int, str, str, int, int], tuple[int, str, str, int, int]]]] = defaultdict(list)
+                for a in range(len(candidates_per_item)):
+                    ia, opts_a = candidates_per_item[a]
+                    pa0 = base_items[ia].price or 0
+                    for gr_a, cat_a, pa, pen_a in opts_a:
+                        da = pa - pa0
+                        for b in range(a + 1, len(candidates_per_item)):
+                            ib, opts_b = candidates_per_item[b]
+                            pb0 = base_items[ib].price or 0
+                            for gr_b, cat_b, pb, pen_b in opts_b:
+                                pair_map[da + (pb - pb0)].append((ib, (ia, gr_a, cat_a, pa, pen_a), (ib, gr_b, cat_b, pb, pen_b)))
+                for c in range(2, len(candidates_per_item)):
+                    ic, opts_c = candidates_per_item[c]
+                    pc0 = base_items[ic].price or 0
+                    for gr_c, cat_c, pc, pen_c in opts_c:
+                        need = gap - (pc - pc0)
+                        for ib, ch_a, ch_b in pair_map.get(need, ()):
+                            if ib < ic:
+                                if cand := try_changes([ch_a, ch_b, (ic, gr_c, cat_c, pc, pen_c)]):
+                                    solutions.append(cand)
+                                if len(solutions) >= 24:
+                                    break
+                    if len(solutions) >= 24:
+                        break
+            if solutions:
+                solutions.sort(key=lambda pair: pair[0])
+                return solutions[0][1]
+        return None
+
+    for allow_cross, tol in ((False, 0.0), (False, 0.02), (True, 0.0), (True, 0.02)):
+        if solved := _search_reconcile(allow_cross, tol):
+            return solved
 
     if gap == 0 and _passes_known_facts(summary.items, summary.total_cells, known_facts, rel_tol=0.02):
         grades = tuple(sorted(Counter(i.grade for i in summary.items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
         return replace(summary, grade_counts=grades, reconciled=True, residual=0)
 
     return replace(summary, reconciled=False, residual=gap)
+
+
+def _write_reconciled_crops(data_dir: Path, stamp: str, image: np.ndarray, items: tuple[SettlementItem, ...]) -> None:
+    crops_root = data_dir / 'crops'
+    for item in items:
+        if item.grade not in ('Z', 'S', 'A', 'B', 'C'):
+            continue
+        if item.ambiguous and item.grade != 'Z':
+            continue
+        x1, y1 = round(GRID_X0 + item.col * GRID_DX), round(GRID_Y0 + item.row * GRID_DY)
+        x2 = round(GRID_X0 + (item.col + item.width) * GRID_DX) - 4
+        y2 = round(GRID_Y0 + (item.row + item.height) * GRID_DY) - 4
+        tag = f'{item.grade}_{item.category or "unknown"}_{item.width}x{item.height}_{item.price or 0}'
+        crop_dir = crops_root / tag
+        crop_dir.mkdir(parents=True, exist_ok=True)
+        crop_ok, crop_buf = cv2.imencode('.png', cv2.cvtColor(image[y1:y2, x1:x2], cv2.COLOR_RGB2BGR))
+        if crop_ok:
+            (crop_dir / f'{stamp}_r{item.row}c{item.col}.png').write_bytes(crop_buf.tobytes())
 
 
 def save_settlement_sample(
@@ -437,21 +487,7 @@ def save_settlement_sample(
         image_path.write_bytes(encoded.tobytes())
 
     if summary.reconciled:
-        crops_root = data_dir / 'crops'
-        for item in summary.items:
-            if item.grade not in ('Z', 'S', 'A', 'B', 'C'):
-                continue
-            if item.ambiguous and item.grade != 'Z':
-                continue
-            x1, y1 = round(GRID_X0 + item.col * GRID_DX), round(GRID_Y0 + item.row * GRID_DY)
-            x2 = round(GRID_X0 + (item.col + item.width) * GRID_DX) - 4
-            y2 = round(GRID_Y0 + (item.row + item.height) * GRID_DY) - 4
-            tag = f'{item.grade}_{item.category or "unknown"}_{item.width}x{item.height}_{item.price or 0}'
-            crop_dir = crops_root / tag
-            crop_dir.mkdir(parents=True, exist_ok=True)
-            crop_ok, crop_buf = cv2.imencode('.png', cv2.cvtColor(image[y1:y2, x1:x2], cv2.COLOR_RGB2BGR))
-            if crop_ok:
-                (crop_dir / f'{stamp}_r{item.row}c{item.col}.png').write_bytes(crop_buf.tobytes())
+        _write_reconciled_crops(data_dir, stamp, image, summary.items)
 
     record = {
         'stamp': stamp,
@@ -478,7 +514,7 @@ def save_settlement_sample(
 
 
 def reconcile_dataset_file(
-    data_dir: Path, catalog: tuple['Collectible', ...],
+    data_dir: Path, catalog: tuple['Collectible', ...], *, resegment_from_image: bool = False,
 ) -> dict[str, int]:
     """重新对账并清洗已有 dataset.jsonl 与误标记 crops 目录。"""
     from .board import BoardItem
@@ -511,13 +547,25 @@ def reconcile_dataset_file(
             )
             known_facts = tuple(f for f in candidate_facts if validate_fact(f, catalog, item_board) is None)
 
-        items = tuple(
-            SettlementItem(
-                r['row'], r['col'], r['width'], r['height'], r['grade'],
-                r.get('category'), r.get('price'), float(r.get('confidence', 0.0)), bool(r.get('ambiguous', True)),
+        img_path = Path(row['image']) if row.get('image') else None
+        png_img: np.ndarray | None = None
+        if (resegment_from_image or int(row.get('residual') or 0) != 0) and img_path is not None and img_path.is_file():
+            buf = np.frombuffer(img_path.read_bytes(), np.uint8)
+            bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+            if bgr is not None:
+                png_img = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                total_cells_new, items = segment_settlement_items(png_img, match_items=True)
+                if total_cells_new:
+                    row['total_cells'] = total_cells_new
+
+        if png_img is None:
+            items = tuple(
+                SettlementItem(
+                    r['row'], r['col'], r['width'], r['height'], r['grade'],
+                    r.get('category'), r.get('price'), float(r.get('confidence', 0.0)), bool(r.get('ambiguous', True)),
+                )
+                for r in row.get('items', [])
             )
-            for r in row.get('items', [])
-        )
         summary = SettlementSummary(
             outcome=row.get('outcome'),
             blind_box_value=row.get('blind_box_value'),
@@ -537,6 +585,8 @@ def reconcile_dataset_file(
             reconciled_cnt += 1
             row['items'] = [asdict(item) for item in rec.items]
             row['grade_counts'] = dict(rec.grade_counts)
+            if png_img is not None and stamp:
+                _write_reconciled_crops(data_dir, stamp, png_img, rec.items)
             if stamp:
                 tags = valid_crops.setdefault(stamp, set())
                 for item in rec.items:

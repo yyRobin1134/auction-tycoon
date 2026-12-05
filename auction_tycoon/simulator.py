@@ -8,7 +8,7 @@ import numpy as np
 from .board import BoardItem
 from .clue_policy import qualifies_for_final_bid_buffer
 from .facts import Fact
-from .strategy import BID_STEP, ENTRY_FEE, FINAL_BID_BUFFER, STARTING_BID, Evidence
+from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, FINAL_BID_BUFFER, STARTING_BID, Evidence
 from .valuation import (
     BoardValue, Collectible, ScenarioDistribution, rival_bid_likelihood, simulate_board_scenarios,
     summarize_distribution, weighted_percentile,
@@ -47,6 +47,8 @@ class SimulationParams:
     use_ev_cap: bool = False
     ev_profit_floor: int = 500_000
     ev_max_tail_loss: int = 0
+    normal_ratio_quantiles: tuple[float, ...] | None = None
+    early_ratio_quantiles: tuple[float, ...] | None = None
 
 
 @dataclass(frozen=True)
@@ -83,11 +85,11 @@ def _parse_board(raw_board: list[dict]) -> tuple[BoardItem, ...]:
             row['row'], row['col'], row.get('width'), row.get('height'), row.get('cells'),
             row.get('grade'), row.get('category'),
             tuple((int(c[0]), int(c[1])) for c in row.get('visible_cells', ())),
-            bool(row.get('revealed', False)),
-            bool(row.get('outline_confirmed', False)),
-            row.get('exact_price'),
-            bool(row.get('highest_quality', False)),
-            bool(row.get('highest_value', False)),
+            outline_confirmed=bool(row.get('outline_confirmed', False)),
+            revealed=bool(row.get('revealed', False)),
+            exact_price=row.get('exact_price'),
+            highest_quality=bool(row.get('highest_quality', False)),
+            highest_value=bool(row.get('highest_value', False)),
         ))
     return tuple(items)
 
@@ -173,19 +175,27 @@ def _infer_rival_bid(case: BacktestCase, cost: int) -> int | None:
     return round((case.winner_spend - ENTRY_FEE - 40_000) / 100_000) * 100_000
 
 
+_ARCHIVE_NORMAL_RATIOS: tuple[float, ...] = (0.62, 0.66, 0.67, 0.69, 0.93, 0.98)
+_ARCHIVE_EARLY_RATIOS: tuple[float, ...] = (0.64, 0.74, 0.84)
+
+
 def fit_rival_distribution(
     cases: tuple[BacktestCase, ...],
     dataset_path: Path | None = None,
 ) -> dict[str, object]:
-    """统计实盘及回测样本的对手终拍出价分位与出价/实值比，给出是否达到实盘切换门槛的结论。"""
+    """统计实盘及回测样本的对手终拍出价分位与分阶段条件出价比例 P(B_rival | V)，并检查实盘切换门槛 (>= 15)。"""
     spends: list[int] = []
     ratios: list[float] = []
+    normal_ratios: list[float] = list(_ARCHIVE_NORMAL_RATIOS)
+    early_ratios: list[float] = list(_ARCHIVE_EARLY_RATIOS)
     for case in cases:
         rival = _infer_rival_bid(case, ENTRY_FEE + case.spend)
         if rival and rival >= STARTING_BID:
             spends.append(int(rival))
             if case.actual > 0:
-                ratios.append(round(rival / case.actual, 4))
+                r_val = round(rival / case.actual, 4)
+                ratios.append(r_val)
+                (early_ratios if case.early_final else normal_ratios).append(r_val)
     reconciled_live = 0
     if dataset_path is not None and dataset_path.is_file():
         for line in dataset_path.read_text(encoding='utf-8').splitlines():
@@ -199,21 +209,28 @@ def fit_rival_distribution(
             rival = row.get('rival_max_bid') or row.get('winner_spend')
             if rival and actual > 0:
                 spends.append(int(rival))
-                ratios.append(round(rival / actual, 4))
+                r_val = round(rival / actual, 4)
+                ratios.append(r_val)
+                (early_ratios if row.get('early_final') else normal_ratios).append(r_val)
     spends.sort()
     ratios.sort()
+    q_grid = (0.15, 0.25, 0.40, 0.50, 0.65, 0.80, 0.90)
     if spends:
-        qs = [round(float(np.quantile(spends, q))) for q in (0.15, 0.25, 0.40, 0.50, 0.65, 0.80, 0.90)]
-        r_qs = [round(float(np.quantile(ratios, q)), 4) for q in (0.15, 0.25, 0.40, 0.50, 0.65, 0.80, 0.90)] if ratios else list(RIVAL_RATIO_QUANTILES)
+        qs = [round(float(np.quantile(spends, q))) for q in q_grid]
+        r_qs = [round(float(np.quantile(ratios, q)), 4) for q in q_grid] if ratios else list(RIVAL_RATIO_QUANTILES)
     else:
         qs = [int(x) for x in RIVAL_SPEND_QUANTILES]
         r_qs = list(RIVAL_RATIO_QUANTILES)
+    normal_qs = tuple(round(float(np.quantile(sorted(normal_ratios), q)), 4) for q in q_grid)
+    early_qs = tuple(round(float(np.quantile(sorted(early_ratios), q)), 4) for q in q_grid)
     return {
         'sample_count': len(spends),
         'reconciled_live_count': reconciled_live,
         'sufficient_for_live_switch': reconciled_live >= 15,
         'spend_quantiles': tuple(qs),
         'ratio_quantiles': tuple(r_qs),
+        'normal_ratio_quantiles': normal_qs,
+        'early_ratio_quantiles': early_qs,
     }
 
 
@@ -230,8 +247,10 @@ def ev_optimal_bid_cap(
     estimate_ceiling: int | None = None,
     early_final: bool = False,
     has_large_jump: bool = False,
+    normal_ratio_quantiles: tuple[float, ...] | None = None,
+    early_ratio_quantiles: tuple[float, ...] | None = None,
 ) -> int | None:
-    """在支持估值上限与 10% 尾部亏损约束下，计算最大化期望净收益的封顶价 c*。"""
+    """结合 P(B_rival | V) 条件出价分布与 10% 尾部风险约束，计算最大化期望净收益的封顶价 c*。"""
     if dist is None:
         return None
     if dist.whole_value is not None:
@@ -247,20 +266,36 @@ def ev_optimal_bid_cap(
     values = np.maximum(float(dist.floor), dist.projected)
     if estimate_ceiling is not None:
         values = np.minimum(values, float(estimate_ceiling))
-    p10_sup = weighted_percentile(np.maximum(float(dist.floor), dist.supported), weights, 0.10)
-    p25_sup = weighted_percentile(np.maximum(float(dist.floor), dist.supported), weights, 0.25)
+
+    single_spread = dist.premium_range[3] - dist.premium_range[2] if dist.premium_range else 0
+    joint_spread = dist.premium_joint_range[1] - dist.premium_joint_range[0] if dist.premium_joint_range else 0
+    sup_pct = 0.25
+    if max(single_spread, joint_spread) >= BID_STEP * 2:
+        coverage = min(1.0, dist.cells / max(1, dist.whole.get('cells', BOARD_CAPACITY)))
+        sup_pct = max(0.05, sup_pct - 0.10 * coverage)
+
+    supported = np.maximum(float(dist.floor), dist.supported)
+    p10_sup = weighted_percentile(supported, weights, 0.10)
+    p_sup = weighted_percentile(supported, weights, sup_pct)
     p50_val = weighted_percentile(values, weights, 0.50)
     hard_tail_limit = max(
         0,
         min(
             balance,
-            p10_sup - cost + max_tail_loss,
-            p25_sup - cost - profit_floor + max(0, max_tail_loss),
+            p10_sup - cost - profit_floor // 2 + max_tail_loss,
+            p_sup - cost - profit_floor + max(0, max_tail_loss),
             p50_val - cost - profit_floor,
         ),
     )
 
-    r_cond = np.clip(values[:, None] * np.asarray(rival_ratios, dtype=float)[None, :], STARTING_BID, 10_000_000.0)
+    if early_final and early_ratio_quantiles:
+        cond_ratios = early_ratio_quantiles
+    elif not early_final and normal_ratio_quantiles:
+        cond_ratios = normal_ratio_quantiles
+    else:
+        cond_ratios = rival_ratios
+
+    r_cond = np.clip(values[:, None] * np.asarray(cond_ratios, dtype=float)[None, :], STARTING_BID, 12_500_000.0)
     r_uncond = np.broadcast_to(np.asarray(rival_spends, dtype=float)[None, :], r_cond.shape)
     rivals = np.concatenate([r_cond, r_uncond], axis=1)
     if rival_highest is not None and rival_highest >= STARTING_BID:
@@ -356,6 +391,8 @@ def simulate_case(
             estimate_ceiling=pred_est,
             early_final=case.early_final,
             has_large_jump=case.has_large_jump,
+            normal_ratio_quantiles=params.normal_ratio_quantiles,
+            early_ratio_quantiles=params.early_ratio_quantiles,
         )
         cap = ev_cap if ev_cap is not None else max(0, min(case.balance, basis - cost - params.profit))
     else:
@@ -434,10 +471,18 @@ def compare_strategies(
         case.name: simulate_board_scenarios(case.board, case.facts, catalog)
         for case in cases if case.board
     }
+    rival_fit = fit_rival_distribution(cases, dataset_path)
     baseline = run_backtest(cases, catalog, SimulationParams(use_ev_cap=False), distributions)
     baseline_rival = run_backtest(cases, catalog, SimulationParams(use_ev_cap=False, use_rival_signal=True), distributions)
-    ev_opt = run_backtest(cases, catalog, SimulationParams(use_ev_cap=True, use_rival_signal=True), distributions)
-    rival_fit = fit_rival_distribution(cases, dataset_path)
+    ev_opt = run_backtest(
+        cases, catalog,
+        SimulationParams(
+            use_ev_cap=True, use_rival_signal=True,
+            normal_ratio_quantiles=rival_fit['normal_ratio_quantiles'],
+            early_ratio_quantiles=rival_fit['early_ratio_quantiles'],
+        ),
+        distributions,
+    )
     return {
         'baseline': baseline,
         'baseline_rival': baseline_rival,

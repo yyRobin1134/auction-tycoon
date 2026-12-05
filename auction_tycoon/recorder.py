@@ -27,6 +27,7 @@ class MatchRecorder:
         self.fact_anomalies: list[dict] = []
         self.fact_raw_tokens: dict[str, dict[str, list[str]]] = {}
         self.valuation_history: list[dict] = []
+        self.highest_bindings: list[dict] = []
         self.settlement: dict | None = None
         self._last_clue_signature: tuple | None = None
         self._last_final_signature: tuple | None = None
@@ -57,6 +58,22 @@ class MatchRecorder:
             'value': fact.value,
             'raw': raw_text,
             'detail': detail,
+        })
+
+    def record_highest_binding(
+        self, kind: str, row: int, col: int, width: int | None, height: int | None,
+        cells: int | None, qualities: str, ceiling: int | None,
+    ) -> None:
+        self.highest_bindings.append({
+            'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
+            'kind': kind,
+            'row': row,
+            'col': col,
+            'width': width,
+            'height': height,
+            'cells': cells,
+            'qualities': qualities,
+            'ceiling': ceiling,
         })
 
     def record_valuation_snapshot(
@@ -252,6 +269,7 @@ class MatchRecorder:
             'clue_events': self.clue_events,
             'clue_settlements': self.clue_settlements,
             'valuation_history': self.valuation_history,
+            'highest_bindings': self.highest_bindings,
             'fact_anomalies': self.fact_anomalies,
             'fact_raw_tokens': self.fact_raw_tokens,
             'final_snapshots': self.final_snapshots,

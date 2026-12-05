@@ -6,6 +6,7 @@ Scores are relative feature support, not calibrated probabilities.
 from collections.abc import Iterator
 from dataclasses import dataclass
 from functools import lru_cache
+import json
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,6 +25,19 @@ class RevealedMatch:
     confidence: float
 
 
+@dataclass(frozen=True)
+class IncrementalAtlas:
+    """由零残差结算验证裁图增量编译而成的局内 SIFT 特征库。"""
+    descriptors: np.ndarray
+    positions: np.ndarray
+    offsets: np.ndarray
+    grades: np.ndarray
+    categories: np.ndarray
+    dimensions: np.ndarray
+    prices: np.ndarray
+    manifest_sig: str
+
+
 @lru_cache(maxsize=1)
 def _atlas() -> tuple[np.ndarray, ...]:
     path = Path(__file__).with_name('revealed_atlas.npz')
@@ -34,11 +48,17 @@ def _atlas() -> tuple[np.ndarray, ...]:
         ))
 
 
-def _atlas_matches(crop: np.ndarray, grade: str, width: int, height: int,
-                   min_features: int, min_matches: int) -> Iterator[tuple[str, int, int, int]]:
-    try:
-        all_desc, all_pos, offsets, grades, categories, dims, prices = _atlas()
-    except (OSError, ValueError, KeyError):
+def _match_atlas_arrays(
+    crop: np.ndarray,
+    arrays: tuple[np.ndarray, ...],
+    grade: str,
+    width: int,
+    height: int,
+    min_features: int,
+    min_matches: int,
+) -> Iterator[tuple[str, int, int, int]]:
+    all_desc, all_pos, offsets, grades, categories, dims, prices = arrays
+    if len(grades) == 0:
         return
     sift = cv2.SIFT_create(nfeatures=300, contrastThreshold=.015, edgeThreshold=8)
     points, descriptors = sift.detectAndCompute(cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY), None)
@@ -46,6 +66,8 @@ def _atlas_matches(crop: np.ndarray, grade: str, width: int, height: int,
         return
     ids = np.flatnonzero((grades == grade) & (dims[:, 0] == width)
                          & (dims[:, 1] == height) & (dims[:, 2] == width * height))
+    if len(ids) == 0:
+        return
     matcher = cv2.BFMatcher()
     for idx in ids:
         start, end = int(offsets[idx]), int(offsets[idx + 1])
@@ -63,6 +85,138 @@ def _atlas_matches(crop: np.ndarray, grade: str, width: int, height: int,
             yield str(categories[idx]), int(prices[idx]), int(inliers.sum()), len(good)
 
 
+def _atlas_matches(crop: np.ndarray, grade: str, width: int, height: int,
+                   min_features: int, min_matches: int) -> Iterator[tuple[str, int, int, int]]:
+    try:
+        arrays = _atlas()
+    except (OSError, ValueError, KeyError):
+        return
+    yield from _match_atlas_arrays(crop, arrays, grade, width, height, min_features, min_matches)
+
+
+def collect_reconciled_crops(data_dir: Path | None) -> tuple[tuple[Path, str, str, int, int, int], ...]:
+    """仅筛选 dataset.jsonl 中已通过零残差对账且非歧义的结算裁图，防止误标记样本污染特征库。"""
+    if data_dir is None:
+        return ()
+    dataset_path = data_dir / 'settlements' / 'dataset.jsonl'
+    crops_root = data_dir / 'crops'
+    if not dataset_path.is_file() or not crops_root.is_dir():
+        return ()
+    entries: list[tuple[Path, str, str, int, int, int]] = []
+    seen_paths: set[Path] = set()
+    try:
+        lines = dataset_path.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        return ()
+    for line in lines:
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if not row.get('reconciled', False) or int(row.get('residual', 0) or 0) != 0:
+            continue
+        stamp = str(row.get('stamp') or '')
+        if not stamp:
+            continue
+        for item in row.get('items') or ():
+            grade = item.get('grade')
+            category = item.get('category')
+            price = item.get('price')
+            w = item.get('width')
+            h = item.get('height')
+            if grade not in ('Z', 'S', 'A', 'B', 'C') or not category or not price or not w or not h:
+                continue
+            if item.get('ambiguous') and grade != 'Z':
+                continue
+            tag = f'{grade}_{category}_{w}x{h}_{price}'
+            crop_path = crops_root / tag / f'{stamp}_r{item["row"]}c{item["col"]}.png'
+            if crop_path.is_file() and crop_path not in seen_paths:
+                seen_paths.add(crop_path)
+                entries.append((crop_path, grade, category, int(w), int(h), int(price)))
+    return tuple(entries)
+
+
+def load_incremental_atlas(data_dir: Path | None, *, rebuild: bool = False) -> IncrementalAtlas | None:
+    """加载或增量构建基于零残差结算裁图的局内 SIFT 特征库（缓存至 crops/incremental_atlas.npz）。"""
+    entries = collect_reconciled_crops(data_dir)
+    if not entries or data_dir is None:
+        return None
+    cache_path = data_dir / 'crops' / 'incremental_atlas.npz'
+    sig_items = []
+    for crop_path, grade, cat, w, h, price in entries:
+        st = crop_path.stat()
+        sig_items.append([f'{crop_path.parent.name}/{crop_path.name}', st.st_size, st.st_mtime_ns])
+    sig = json.dumps(sig_items, ensure_ascii=False, sort_keys=True)
+    if not rebuild and cache_path.is_file():
+        try:
+            with np.load(cache_path, allow_pickle=False) as data:
+                if str(data['manifest_sig'].item()) == sig:
+                    return IncrementalAtlas(
+                        data['descriptors'], data['positions'], data['offsets'],
+                        data['grades'], data['categories'], data['dimensions'],
+                        data['prices'], sig,
+                    )
+        except (OSError, ValueError, KeyError):
+            pass
+
+    sift = cv2.SIFT_create(nfeatures=300, contrastThreshold=.015, edgeThreshold=8)
+    descs: list[np.ndarray] = []
+    poss: list[np.ndarray] = []
+    offsets = [0]
+    grades: list[str] = []
+    categories: list[str] = []
+    dims: list[tuple[int, int, int]] = []
+    prices: list[int] = []
+    for crop_path, grade, cat, w, h, price in entries:
+        buf = np.frombuffer(crop_path.read_bytes(), np.uint8)
+        bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+        if bgr is None:
+            continue
+        rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        norm_w, norm_h = max(16, round(w * 67.7) - 5), max(16, round(h * 67.8) - 5)
+        resized = cv2.resize(rgb, (norm_w, norm_h), interpolation=cv2.INTER_CUBIC)
+        pts, desc = sift.detectAndCompute(cv2.cvtColor(resized, cv2.COLOR_RGB2GRAY), None)
+        if desc is None or len(pts) < 4:
+            continue
+        descs.append(desc.astype(np.float32))
+        poss.append(np.array([p.pt for p in pts], dtype=np.float32))
+        offsets.append(offsets[-1] + len(pts))
+        grades.append(grade)
+        categories.append(cat)
+        dims.append((w, h, w * h))
+        prices.append(price)
+
+    if not grades:
+        return None
+    all_desc = np.vstack(descs)
+    all_pos = np.vstack(poss)
+    arr_offsets = np.array(offsets, dtype=np.int32)
+    arr_grades = np.array(grades, dtype=object).astype('U2')
+    arr_cats = np.array(categories, dtype='U16')
+    arr_dims = np.array(dims, dtype=np.int32)
+    arr_prices = np.array(prices, dtype=np.int64)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        cache_path,
+        descriptors=all_desc, positions=all_pos, offsets=arr_offsets,
+        grades=arr_grades, categories=arr_cats, dimensions=arr_dims,
+        prices=arr_prices, manifest_sig=np.array(sig),
+    )
+    return IncrementalAtlas(all_desc, all_pos, arr_offsets, arr_grades, arr_cats, arr_dims, arr_prices, sig)
+
+
+def _extra_atlas_matches(
+    crop: np.ndarray, grade: str, width: int, height: int,
+    min_features: int, min_matches: int, extra_atlas: IncrementalAtlas | None,
+) -> Iterator[tuple[str, int, int, int]]:
+    if extra_atlas is None:
+        return
+    arrays = (
+        extra_atlas.descriptors, extra_atlas.positions, extra_atlas.offsets,
+        extra_atlas.grades, extra_atlas.categories, extra_atlas.dimensions, extra_atlas.prices,
+    )
+    yield from _match_atlas_arrays(crop, arrays, grade, width, height, min_features, min_matches)
+
+
 def has_z_artwork(crop: np.ndarray, width: int, height: int) -> bool:
     """用图鉴特征确认实物图案。相似图案仍可能属于不同价档。"""
     if (not isinstance(crop, np.ndarray) or crop.dtype != np.uint8 or not crop.size
@@ -72,7 +226,9 @@ def has_z_artwork(crop: np.ndarray, width: int, height: int) -> bool:
                for _, _, support, total in _atlas_matches(crop, 'Z', width, height, min_features=20, min_matches=20))
 
 
-def recognize_revealed(image: np.ndarray, item: 'BoardItem') -> RevealedMatch | None:
+def recognize_revealed(
+    image: np.ndarray, item: 'BoardItem', *, extra_atlas: IncrementalAtlas | None = None,
+) -> RevealedMatch | None:
     """Recognize a complete board item from a normalized RGB client image.
 
     Return None for unrecognized, ambiguous, malformed, or incomplete input.
@@ -108,7 +264,11 @@ def recognize_revealed(image: np.ndarray, item: 'BoardItem') -> RevealedMatch | 
     if min(float(np.mean(edge > sample[2] + 30)) for edge in edges) > .20:
         return None
     scores: dict[tuple[str, int], tuple[int, int]] = {}
-    matches = _atlas_matches(crop, item.grade, item.width, item.height, min_features=10, min_matches=3)
+    matches = list(_atlas_matches(crop, item.grade, item.width, item.height, min_features=10, min_matches=3))
+    if extra_atlas is not None:
+        matches.extend(_extra_atlas_matches(
+            crop, item.grade, item.width, item.height, min_features=10, min_matches=3, extra_atlas=extra_atlas,
+        ))
     for category, price, support, total in matches:
         key = (category, price)
         candidate = (support, total)

@@ -164,6 +164,38 @@ def highest_outline_candidates(item: 'BoardItem', grades: tuple[str, ...],
     return exact or tuple(row for row in rows if (row.width, row.height) == shape[::-1])
 
 
+def highest_value_candidates(
+    item: 'BoardItem', board: tuple['BoardItem', ...], facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
+) -> tuple[Collectible, ...]:
+    """结合最高品质、禁止品质、单件上限与已定价保底，筛出最高价值藏品的候选列表。"""
+    occupied = {cell for row in board for cell in row.visible_cells}
+    max_cells = max_cells_limit(board, facts)
+    max_price = max_price_limit(board, facts)
+    absent = frozenset(
+        fact.group for fact in facts if fact.scope == 'grade' and fact.value == 0
+        and fact.metric in ('count', 'cells', 'total')
+        and not any(row.grade == fact.group for row in board)
+    )
+    hg = highest_grade_limit(board, facts)
+    if hg is not None:
+        higher = {g for g in GRADE_ORDER[GRADE_ORDER.index(hg) + 1:] if not any(row.grade == g for row in board)}
+        absent = absent | frozenset(higher)
+    rows = outline_candidates(item, catalog, occupied, max_cells=max_cells)
+    if not rows:
+        return ()
+    if item.grade is None:
+        filtered = tuple(row for row in rows if row.grade not in absent)
+        rows = filtered or rows
+    exact_floor = max((row.exact_price for row in board if row.exact_price is not None), default=0)
+    if exact_floor > 0:
+        floored = tuple(row for row in rows if row.price >= exact_floor)
+        rows = floored or rows
+    if max_price is not None:
+        capped = tuple(row for row in rows if row.price <= max_price)
+        rows = capped or rows
+    return rows
+
+
 def weighted_absolute_error(rows: list[tuple[int, float]]) -> float:
     points = sorted(rows)
     midpoint = sum(weight for _, weight in points) / 2
@@ -322,6 +354,7 @@ def price_scenarios(
     max_cells: int = BOARD_CAPACITY, max_price: int | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, tuple['BoardItem', ...], int | None]:
     occupied = {cell for item in board for cell in item.visible_cells}
+    exact_floor = max((item.exact_price for item in board if item.exact_price is not None), default=0)
     priced = 0
     inferred = 0
     columns = []
@@ -329,7 +362,7 @@ def price_scenarios(
     linked = []
     highest_val = []
     sampled = []
-    raw_rows: list[tuple['BoardItem', bool, bool, tuple[Collectible, ...]]] = []
+    raw_rows: list[tuple['BoardItem', bool, bool, tuple[Collectible, ...], dict[int, float]]] = []
     hv_ceiling: int | None = None
     for item in board:
         exact = item.exact_price is not None and item.cells is not None and item.grade is not None
@@ -339,22 +372,29 @@ def price_scenarios(
         if not rows:
             continue
         if item.grade is None:
-            compatible = tuple(row for row in rows if row.grade not in absent_grades
-                               and (item.category is not None or row.category not in complete_categories))
+            compatible = tuple(row for row in rows if row.grade not in absent_grades)
             # 图鉴或识别有缺项时保留原候选，不能漏算这个轮廓。
             rows = compatible or rows
+        cat_weights: dict[int, float] = {}
+        if not exact and item.category is None and item.outline_confirmed and complete_categories:
+            if any(row.category not in complete_categories for row in rows):
+                # 已完成品类已展现全部图标；确认无品类图标的轮廓以 0.05 软权重兜底偶发漏检。
+                cat_weights = {id(row): (0.05 if row.category in complete_categories else 1.0) for row in rows}
         if not exact:
             constrained = tuple(
                 row for row in rows
                 if row.cells <= max_cells and (max_price is None or row.price <= max_price)
             )
             rows = constrained or rows
+        if item.highest_value and exact_floor > 0 and not exact:
+            floored = tuple(row for row in rows if row.price >= exact_floor)
+            rows = floored or rows
         if item.highest_value:
             item_max = max(row.price for row in rows)
             hv_ceiling = item_max if hv_ceiling is None else min(hv_ceiling, item_max)
-        raw_rows.append((item, exact, bool(highest), rows))
+        raw_rows.append((item, exact, bool(highest), rows, cat_weights))
 
-    for item, exact, is_linked, rows in raw_rows:
+    for item, exact, is_linked, rows, cat_weights in raw_rows:
         if not exact and not item.highest_value and hv_ceiling is not None:
             capped = tuple(row for row in rows if row.price <= hv_ceiling)
             rows = capped or rows
@@ -365,7 +405,13 @@ def price_scenarios(
         highest_val.append(item.highest_value)
         sampled.append(item)
         grade_weights = UNKNOWN_GRADE_WEIGHTS if item.grade is None and not is_linked else GRADE_WEIGHTS
-        variants, chances = zip(*weighted_rows(rows, grade_weights))
+        weighted = weighted_rows(rows, grade_weights)
+        if cat_weights:
+            adjusted = tuple((row, weight * cat_weights.get(id(row), 1.0)) for row, weight in weighted)
+            total_w = sum(weight for _, weight in adjusted)
+            if total_w > 0:
+                weighted = tuple((row, weight / total_w) for row, weight in adjusted)
+        variants, chances = zip(*weighted)
         # 分层采样保持每个候选的概率，例如两个等概率价档各取一半。
         rng = np.random.default_rng(8001 + item.row * BOARD_COLUMNS + item.col)
         selected = np.searchsorted(np.cumsum(chances), rng.permutation(SCENARIO_QUANTILES))
@@ -461,6 +507,57 @@ def count_placements(free: np.ndarray, width: int, height: int) -> int:
 def placement_score(free: np.ndarray, width: int, height: int) -> float:
     """计算支持旋转时的平均可放位置权重。"""
     return (count_placements(free, width, height) + count_placements(free, height, width)) / 2
+
+
+@lru_cache(maxsize=128)
+def _cavity_geometry(free_bytes: bytes, shapes: tuple[tuple[int, int], ...], min_cell: int) -> tuple[int, float]:
+    free = np.frombuffer(free_bytes, dtype=bool).reshape(BOARD_ROWS, BOARD_COLUMNS)
+    total_free = int(free.sum())
+    if total_free == 0 or not shapes:
+        return 0, 0.0
+    visited = np.zeros_like(free, dtype=bool)
+    packable = 0
+    compact_weighted = 0.0
+    for r in range(BOARD_ROWS):
+        for c in range(BOARD_COLUMNS):
+            if not free[r, c] or visited[r, c]:
+                continue
+            stack = [(r, c)]
+            visited[r, c] = True
+            comp: list[tuple[int, int]] = []
+            while stack:
+                cr, cc = stack.pop()
+                comp.append((cr, cc))
+                for nr, nc in ((cr - 1, cc), (cr + 1, cc), (cr, cc - 1), (cr, cc + 1)):
+                    if 0 <= nr < BOARD_ROWS and 0 <= nc < BOARD_COLUMNS and free[nr, nc] and not visited[nr, nc]:
+                        visited[nr, nc] = True
+                        stack.append((nr, nc))
+            area = len(comp)
+            if area < min_cell:
+                continue
+            comp_mask = np.zeros_like(free, dtype=bool)
+            for cr, cc in comp:
+                comp_mask[cr, cc] = True
+            if not any(w <= BOARD_COLUMNS and h <= BOARD_ROWS and count_placements(comp_mask, w, h) > 0
+                       for w, h in shapes):
+                continue
+            packable += area
+            rs = [p[0] for p in comp]
+            cs = [p[1] for p in comp]
+            bbox = (max(rs) - min(rs) + 1) * (max(cs) - min(cs) + 1)
+            fill = area / max(1, bbox)
+            compact_weighted += area * min(1.0, 0.45 + 0.55 * fill)
+    return packable, (compact_weighted / packable if packable else 0.0)
+
+
+def empty_cavity_stats(free: np.ndarray, remaining_catalog: tuple[Collectible, ...]) -> tuple[int, float]:
+    """计算未揭示空闲格连通块的可摆放剩余面积上界与几何紧致度。"""
+    if not remaining_catalog:
+        return 0, 0.0
+    shapes = tuple(sorted({(r.width, r.height) for r in remaining_catalog}
+                          | {(r.height, r.width) for r in remaining_catalog}))
+    min_cell = min(r.cells for r in remaining_catalog)
+    return _cavity_geometry(np.ascontiguousarray(free, dtype=bool).tobytes(), shapes, min_cell)
 
 
 @lru_cache(maxsize=128)
@@ -720,10 +817,15 @@ def completed_category_means(
     if not means:
         return ()
     unknown = tuple(item for item in board if item.category is None)
-    # 标签没读到时，以品质和面积的图鉴候选判断是否仍可能属于该品类。
-    possible = tuple({row.category for row in catalog if row.cells == item.cells
-                      and (item.grade is None or item.grade == row.grade)
-                      and (item.grade is not None or row.category not in complete_categories)} for item in unknown)
+    # 标签没读到时，以品质和面积的图鉴候选判断是否仍可能属于该品类；确认无图标轮廓优先排除已完成品类。
+    possible_list: list[set[str]] = []
+    for item in unknown:
+        matched = {row.category for row in catalog if row.cells == item.cells
+                   and (item.grade is None or item.grade == row.grade)}
+        if item.outline_confirmed and complete_categories:
+            matched = (matched - complete_categories) or matched
+        possible_list.append(matched)
+    possible = tuple(possible_list)
     unresolved = {category for types in possible for category in types}
     results = []
     for category, average in sorted(means.items()):
@@ -1091,12 +1193,25 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 non_z_density = float(unseen_non_z_price.sum() / non_z_missing.sum())
             projected = modeled + np.maximum(unseen_non_z_price + unseen_z_price - existing, 0) * coverage_weight
         else:
-            # 已知整盒总占格时，未见格直接精确收窄到整盒格数上限；否则使用 88–120 格先验。
-            occupancy_target = np.full(SCENARIOS, float(capacity_limit)) if whole_cells is not None else OCCUPANCY_PRIOR
-            non_z_missing = np.maximum(
-                occupancy_target - base_used - accounted_cells - unseen_z_cells,
-                0,
-            )
+            free_geom = empty_board_mask(visible_footprint)
+            rem_for_geom = remaining_catalog or tuple(row for row in catalog if row.cells <= max_cells)
+            packable, compactness = empty_cavity_stats(free_geom, rem_for_geom)
+            phys_max = min(float(capacity_limit), float(visible_cells + packable))
+            min_committed = np.minimum(phys_max, base_used + accounted_cells + unseen_z_cells)
+            if whole_cells is not None:
+                # 已知整盒总占格时，未见格直接精确收窄到整盒格数上限。
+                occupancy_target = np.full(SCENARIOS, float(capacity_limit))
+                non_z_missing = np.maximum(
+                    occupancy_target - base_used - accounted_cells - unseen_z_cells,
+                    0,
+                )
+            else:
+                # 结合盘面空闲格连通块紧致度与已归账最小占格条件化后验总占格，避免单品质占格把其余空间截成 0。
+                cov_boost = max(0.0, (visible_cells - 65) / 35.0) * max(0.0, compactness - 0.65) / 0.35
+                prior_lo = min(phys_max, float(OCCUPANCY_PRIOR[0]) + 14.0 * cov_boost)
+                lo = np.minimum(phys_max, np.maximum(prior_lo, min_committed))
+                occupancy_target = lo + (phys_max - lo) * (SCENARIO_QUANTILES ** 1.15)
+                non_z_missing = np.maximum(occupancy_target - min_committed, 0.0)
             projected = modeled + np.maximum(non_z_missing * non_z_density + unseen_z_price - existing, 0) * coverage_weight
 
     plausible = weights >= weights.max() * .01

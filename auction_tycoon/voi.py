@@ -20,7 +20,7 @@ RIVAL_SPEND_QUANTILES: tuple[float, ...] = (
 )
 RIVAL_RATIO_QUANTILES: tuple[float, ...] = (0.60, 0.69, 0.72, 0.84, 0.89, 1.15, 1.27)
 VOI_LOSS_WEIGHT = 2.0
-VOI_BID_GRID = np.concatenate(([0.0], np.arange(STARTING_BID, 10_600_000 + BID_STEP, BID_STEP, dtype=float)))
+VOI_BID_GRID = np.concatenate(([0.0], np.arange(STARTING_BID, 12_600_000 + BID_STEP, BID_STEP, dtype=float)))
 _NON_Z_GRADES = ('C', 'B', 'A', 'S')
 
 
@@ -77,7 +77,7 @@ def _pnl_matrix(
     """按整盒能否稳定跨过对手竞争上沿（5M–5.8M）评估期望收益矩阵，同时识别 Z 与高 S 右尾。"""
     ratios = np.asarray(rival_ratios, dtype=float)
     base_spends = np.asarray(rival_spends, dtype=float)
-    r_cond = np.clip(values[:, None] * ratios[None, :], STARTING_BID, 10_000_000.0)
+    r_cond = np.clip(values[:, None] * ratios[None, :], STARTING_BID, 12_500_000.0)
     # 高价值右尾（>5.5M，无论来自 Z 还是多 S/高 S）都会吸引对手跟进到更高竞价走廊。
     right_tail_pressure = 1.0 + 0.06 * np.tanh((values - 5_500_000.0) / 1_200_000.0)
     if z_present is not None:
