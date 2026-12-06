@@ -305,7 +305,7 @@ class LocalAiBundle:
                     sess, 'CPUExecutionProvider',
                     np.asarray(rmeta['mean'], dtype=np.float32),
                     np.asarray(rmeta['std'], dtype=np.float32),
-                    (0.55, 1.05),
+                    (0.65, 1.35),
                 )
             except Exception:
                 rival_pred = None

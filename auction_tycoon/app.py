@@ -1252,49 +1252,60 @@ class AuctionApp(ZApplication):
         self.report_final_wait(reason, view, sent.amount)
         return False
 
+    def _final_bid_cap(self, evidence: Evidence, spend: int | None, balance: int | None) -> int | None:
+        """统一终拍限价计算，供当前帧与上一帧两帧校验共同调用（保留手工 bid_limit 优先）。"""
+        cap = self.limits.cap(evidence, spend, balance)
+        if (cap is None or self.limits.bid_limit > 0 or getattr(self, 'reconciled_live_count', 0) < 15
+                or getattr(self, 'rival_model', None) is None or spend is None
+                or balance is None or getattr(self, 'scenario_dist', None) is None):
+            return cap
+        rm = self.rival_model
+        recorder_rh = self.recorder.rival_max_bid() if hasattr(self, 'recorder') else None
+        rh = max(getattr(self, 'rival_highest', None) or 0, recorder_rh or 0) or None
+        rh_rb = [b['amount'] for b in getattr(self.recorder, 'rival_bids', ())]
+        if rh is not None and rh > (rh_rb[-1] if rh_rb else 0):
+            rh_rb.append(rh)
+        lj = any((b - a) >= 2 * BID_STEP for a, b in zip(rh_rb, rh_rb[1:]))
+        eff_round = self.final_round_no or self.last_round_no
+        early = bool(getattr(self.recorder, 'early_final', False)) or (eff_round is not None and eff_round < 4)
+        estimate = evidence.estimate()
+        r3_center = None
+        r3_shift = 0.0
+        r3_model = getattr(getattr(self, 'local_ai', None), 'rival_predictor', None)
+        r3_meta = (getattr(getattr(self, 'local_ai', None), 'meta', None) or {}).get('r3_rival') or {}
+        if r3_model is not None and r3_meta.get('live_switch_ready'):
+            dist = self.scenario_dist
+            probs = dist.weights / (float(dist.weights.sum()) or 1.0)
+            p50_v = float(estimate[1]) if estimate else float(np.sum(dist.projected * probs))
+            exp_z = float((dist.qualities == 'Z').sum(axis=1).dot(probs) + dist.unseen_z_count.dot(probs))
+            s_share = float((dist.qualities == 'S').sum(axis=1).dot(probs)) / max(1.0, float(dist.items))
+            occ = min(1.0, float(dist.cells + dist.non_z_missing.dot(probs)) / 120.0)
+            r3_feat = np.array([float(np.log1p(p50_v / 1_000_000.0)), exp_z, s_share, occ, 1.0 if early else 0.0], dtype=np.float32)
+            r3_center = r3_model.predict(r3_feat)
+            r3_shift = 0.50
+        ev_cap = ev_optimal_bid_cap(
+            self.scenario_dist, spend, balance,
+            profit_floor=self.limits.profit,
+            rival_spends=rm['spend_quantiles'],
+            rival_ratios=rm['ratio_quantiles'],
+            rival_highest=rh,
+            estimate_ceiling=estimate[1] if estimate else None,
+            early_final=early,
+            has_large_jump=lj,
+            normal_ratio_quantiles=rm.get('normal_ratio_quantiles'),
+            early_ratio_quantiles=rm.get('early_ratio_quantiles'),
+            rival_ratio_center=r3_center,
+            rival_ratio_shift=r3_shift,
+        )
+        return ev_cap if ev_cap is not None else cap
+
     def handle_final(self, view: View, previous: View | None, captured_at: float) -> None:
+        if view.highest and view.leader_is_self is False:
+            self.rival_highest = max(getattr(self, 'rival_highest', None) or 0, view.highest)
         # Clue auctions are settled by the final phase. Use actual spending, not the outstanding reservations.
         spend = ENTRY_FEE + view.spend if view.spend is not None else None
         estimate = view.evidence.estimate()
-        cap = self.limits.cap(view.evidence, spend, view.balance)
-        if (cap is not None and self.limits.bid_limit == 0 and getattr(self, 'reconciled_live_count', 0) >= 15
-                and getattr(self, 'rival_model', None) is not None and spend is not None
-                and view.balance is not None and getattr(self, 'scenario_dist', None) is not None):
-            rm = self.rival_model
-            rh = getattr(self, 'recorder', None).rival_max_bid() if hasattr(self, 'recorder') else None
-            rh_rb = getattr(self.recorder, 'rival_bids', ()) if hasattr(self, 'recorder') else ()
-            lj = any((b['amount'] - a['amount']) >= 2 * BID_STEP for a, b in zip(rh_rb, rh_rb[1:]))
-            early = bool(getattr(self.recorder, 'early_final', False))
-            r3_center = None
-            r3_shift = 0.0
-            r3_model = getattr(getattr(self, 'local_ai', None), 'rival_predictor', None)
-            r3_meta = (getattr(getattr(self, 'local_ai', None), 'meta', None) or {}).get('r3_rival') or {}
-            if r3_model is not None and r3_meta.get('live_switch_ready'):
-                dist = self.scenario_dist
-                probs = dist.weights / (float(dist.weights.sum()) or 1.0)
-                p50_v = float(estimate[1]) if estimate else float(np.sum(dist.projected * probs))
-                exp_z = float((dist.qualities == 'Z').sum(axis=1).dot(probs) + dist.unseen_z_count.dot(probs))
-                s_share = float((dist.qualities == 'S').sum(axis=1).dot(probs)) / max(1.0, float(dist.items))
-                occ = min(1.0, float(dist.cells + dist.non_z_missing.dot(probs)) / 120.0)
-                r3_feat = np.array([float(np.log1p(p50_v / 1_000_000.0)), exp_z, s_share, occ, 1.0 if early else 0.0], dtype=np.float32)
-                r3_center = r3_model.predict(r3_feat)
-                r3_shift = 0.50
-            ev_cap = ev_optimal_bid_cap(
-                self.scenario_dist, spend, view.balance,
-                profit_floor=self.limits.profit,
-                rival_spends=rm['spend_quantiles'],
-                rival_ratios=rm['ratio_quantiles'],
-                rival_highest=rh,
-                estimate_ceiling=estimate[1] if estimate else None,
-                early_final=early,
-                has_large_jump=lj,
-                normal_ratio_quantiles=rm.get('normal_ratio_quantiles'),
-                early_ratio_quantiles=rm.get('early_ratio_quantiles'),
-                rival_ratio_center=r3_center,
-                rival_ratio_shift=r3_shift,
-            )
-            if ev_cap is not None:
-                cap = ev_cap
+        cap = self._final_bid_cap(view.evidence, spend, view.balance)
         basis = view.evidence.bid_value()
         breakdown = (cap, basis, spend)
         if cap is not None and breakdown != self.last_bid_breakdown:
@@ -1386,7 +1397,7 @@ class AuctionApp(ZApplication):
             self.report_final_wait('等待最高价、领先者和剩余次数稳定', view, target)
             return
         previous_spend = ENTRY_FEE + previous.spend if previous.spend is not None else None
-        previous_cap = self.limits.cap(previous.evidence, previous_spend, previous.balance)
+        previous_cap = self._final_bid_cap(previous.evidence, previous_spend, previous.balance)
         previous_target = next_bid(previous.highest, previous.starting, previous_cap, remaining, own)
         if previous_cap is None or aim > previous_cap or (target is not None and previous_target != target):
             self.report_final_wait('上一帧限价或目标价格未确认', view, aim)

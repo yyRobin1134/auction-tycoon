@@ -97,16 +97,21 @@
   "r3_rival": {
     "status": "trained",
     "train_scope": "pure_live",
-    "cv_passed": true,
+    "feature_mode": "bid_time",
+    "output_clip": [
+      0.65,
+      1.35
+    ],
+    "cv_passed": false,
     "live_switch_ready": false,
     "samples": 22,
-    "oof_mae_ratio": 0.1373,
-    "baseline_mean_mae": 0.1532,
-    "mae_delta": -0.0159,
+    "oof_mae_ratio": 0.2198,
+    "baseline_mean_mae": 0.2098,
+    "mae_delta": 0.01,
     "sim_gate": {
       "evaluated": true,
-      "bidtime_base_mae": 0.2139,
-      "bidtime_oof_mae": 0.223,
+      "bidtime_base_mae": 0.2098,
+      "bidtime_oof_mae": 0.2198,
       "base_profit": 7336583,
       "oof_profit": 7336583,
       "oof_unsafe": 0,

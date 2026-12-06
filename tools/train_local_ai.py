@@ -916,7 +916,7 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
             cells / 120.0,
             early,
         ])
-        rows_ratio.append(max(0.55, min(1.05, spend / val)))
+        rows_ratio.append(max(0.65, min(1.35, spend / val)))
 
     x = np.asarray(rows_feat, dtype=np.float32)
     y = np.asarray(rows_ratio, dtype=np.float32)
@@ -928,14 +928,17 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
         mu_k = x[tr_idx].mean(axis=0)
         sd_k = np.maximum(1e-3, x[tr_idx].std(axis=0))
         reg_k = RidgeCV(alphas=alphas).fit((x[tr_idx] - mu_k) / sd_k, y[tr_idx])
-        oof_r[val_idx] = np.clip(reg_k.predict((x[val_idx] - mu_k) / sd_k), 0.55, 1.05)
+        oof_r[val_idx] = np.clip(reg_k.predict((x[val_idx] - mu_k) / sd_k), 0.65, 1.35)
     oof_mae = float(np.mean(np.abs(oof_r - y)))
     baseline_mae = float(np.mean(np.abs(float(np.mean(y)) - y)))
-    cv_passed = bool(oof_mae < baseline_mae - 0.005)
 
     # 在真实开拍前（bid-time）特征上检验 simulator.py 5 折留出收益门控（必须同时满足净收益提升+unsafe=0+最大单亏不扩大）
     live_switch_ready = False
     sim_gate: dict[str, object] = {'evaluated': False}
+    bx_fit: np.ndarray | None = None
+    by_fit: np.ndarray | None = None
+    bid_oof_mae: float | None = None
+    bid_base_mae: float | None = None
     try:
         from auction_tycoon.simulator import (
             SimulationParams, fit_rival_distribution, load_recorded_matches, run_backtest, simulate_case,
@@ -956,7 +959,7 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
                 ss = float((d.qualities == 'S').sum(axis=1).dot(pr)) / max(1.0, float(d.items))
                 oc = min(1.0, float(d.cells + d.non_z_missing.dot(pr)) / 120.0)
                 riv = float(c.rival_max_bid or c.winner_spend or 0)
-                rat = max(0.55, min(1.35, riv / max(1.0, float(c.actual)))) if riv > 0 else 0.90
+                rat = max(0.65, min(1.35, riv / max(1.0, float(c.actual)))) if riv > 0 else 0.90
                 bx_rows.append([float(np.log1p(p50_v / 1_000_000.0)), ez, ss, oc, 1.0 if c.early_final else 0.0])
                 by_rows.append(rat)
             bx = np.asarray(bx_rows, dtype=np.float32)
@@ -995,6 +998,8 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
                 bid_mae < bid_bmae and oof_prof > rep_base.total_profit
                 and oof_uns == 0 and oof_maxl <= rep_base.max_loss
             )
+            bx_fit, by_fit = bx, by
+            bid_oof_mae, bid_base_mae = bid_mae, bid_bmae
             sim_gate = {
                 'evaluated': True,
                 'bidtime_base_mae': round(bid_bmae, 4),
@@ -1008,41 +1013,53 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     except Exception:
         pass
 
-    mu = x.mean(axis=0)
-    sd = np.maximum(1e-3, x.std(axis=0))
-    reg_full = RidgeCV(alphas=alphas).fit((x - mu) / sd, y)
-    net = nn.Linear(x.shape[1], 1)
+    using_bidtime = bx_fit is not None and by_fit is not None and bool(sim_gate.get('evaluated'))
+    export_x = bx_fit if using_bidtime else x
+    export_y = by_fit if using_bidtime else y
+    exp_oof_mae = bid_oof_mae if (using_bidtime and bid_oof_mae is not None) else oof_mae
+    exp_base_mae = bid_base_mae if (using_bidtime and bid_base_mae is not None) else baseline_mae
+    cv_passed = bool(exp_oof_mae < exp_base_mae - 0.005)
+
+    mu = export_x.mean(axis=0)
+    sd = np.maximum(1e-3, export_x.std(axis=0))
+    reg_full = RidgeCV(alphas=alphas).fit((export_x - mu) / sd, export_y)
+    net = nn.Linear(export_x.shape[1], 1)
     with torch.no_grad():
         net.weight.copy_(torch.from_numpy(reg_full.coef_.astype(np.float32)[None, :]))
         net.bias.fill_(float(reg_full.intercept_))
     net.eval()
     onnx_path = out_dir / 'rival_predictor.onnx'
     torch.onnx.export(
-        net, torch.randn(1, x.shape[1], dtype=torch.float32), str(onnx_path),
+        net, torch.randn(1, export_x.shape[1], dtype=torch.float32), str(onnx_path),
         input_names=['rival_features'], output_names=['ratio'],
         dynamic_axes={'rival_features': {0: 'batch'}, 'ratio': {0: 'batch'}},
         opset_version=14,
     )
+    feature_mode = 'bid_time' if using_bidtime else 'settlement_truth'
     (out_dir / 'rival_predictor_meta.json').write_text(json.dumps({
         'train_scope': 'pure_live' if use_pure_live else 'combined',
+        'feature_mode': feature_mode,
+        'output_clip': [0.65, 1.35],
         'cv_passed': cv_passed,
         'live_switch_ready': live_switch_ready,
         'mean': mu.tolist(),
         'std': sd.tolist(),
-        'samples': len(y),
-        'oof_mae_ratio': round(oof_mae, 4),
-        'baseline_mean_mae': round(baseline_mae, 4),
+        'samples': len(export_y),
+        'oof_mae_ratio': round(exp_oof_mae, 4),
+        'baseline_mean_mae': round(exp_base_mae, 4),
         'sim_gate': sim_gate,
     }, ensure_ascii=False, indent=2), encoding='utf-8')
     return {
         'status': 'trained',
         'train_scope': 'pure_live' if use_pure_live else 'combined',
+        'feature_mode': feature_mode,
+        'output_clip': [0.65, 1.35],
         'cv_passed': cv_passed,
         'live_switch_ready': live_switch_ready,
-        'samples': int(len(y)),
-        'oof_mae_ratio': round(oof_mae, 4),
-        'baseline_mean_mae': round(baseline_mae, 4),
-        'mae_delta': round(oof_mae - baseline_mae, 4),
+        'samples': int(len(export_y)),
+        'oof_mae_ratio': round(exp_oof_mae, 4),
+        'baseline_mean_mae': round(exp_base_mae, 4),
+        'mae_delta': round(exp_oof_mae - exp_base_mae, 4),
         'sim_gate': sim_gate,
         'model_kb': round(onnx_path.stat().st_size / 1024, 1),
     }
