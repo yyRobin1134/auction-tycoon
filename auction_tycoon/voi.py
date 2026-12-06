@@ -323,11 +323,34 @@ def _partition_keys_for_clue(
             if metric is None and '轮廓' in line:
                 dims_done = bool(complete_scope_dimensions(board, axis, group, scope_metrics))
                 all_outline_ok = all(item.outline_confirmed for item in board if item.grade == group)
-                z_unseen_clear = (group != 'Z' or float(dist.unseen_z_count.sum()) == 0.0)
+                if group == 'Z':
+                    seen_z_items = sum(1 for item in board if item.grade == 'Z')
+                    seen_z_cells = sum(item.cells or len(item.visible_cells) for item in board if item.grade == 'Z')
+                    if 'count' in scope_metrics:
+                        hidden_z_by_fact = max(0, scope_metrics['count'] - seen_z_items)
+                    elif 'cells' in scope_metrics:
+                        hidden_z_by_fact = 1 if scope_metrics['cells'] > seen_z_cells else 0
+                    else:
+                        hidden_z_by_fact = 0
+                else:
+                    hidden_z_by_fact = 0
+                z_unseen_clear = (group != 'Z' or (float(dist.unseen_z_count.sum()) == 0.0 and hidden_z_by_fact == 0))
                 if group in dist.accounted_grades and dims_done and all_outline_ok and z_unseen_clear:
                     return None, f'grade_{group}_outline_known', True
                 mask = dist.qualities == group
                 if group == 'Z':
+                    if hidden_z_by_fact > 0 and float(dist.unseen_z_price.sum()) == 0.0:
+                        std_v = float(np.std(context.values))
+                        if std_v > 0:
+                            z_sigma = float(np.sqrt(max(1, hidden_z_by_fact)) * 950_000.0)
+                            resolved = max(0.32, min(0.72, (z_sigma ** 2) / max(std_v ** 2, 1.0)))
+                            scale = std_v * float(np.sqrt((1.0 - resolved) / resolved))
+                            draws: list[list[object]] = []
+                            for noise in context.reveal_noises:
+                                obs = context.values + noise * scale
+                                edges = np.quantile(obs, np.linspace(0, 1, 6))
+                                draws.append([int(np.searchsorted(edges[1:-1], x)) for x in obs])
+                            return draws, 'grade_Z_outline', True
                     z_vals = np.array([
                         float((dist.corrected[s] * mask[s]).sum() + dist.unseen_z_price[s])
                         for s in range(SCENARIOS)
@@ -340,7 +363,8 @@ def _partition_keys_for_clue(
                         round(float(((dist.item_cells[s] * mask[s]).sum() if mask.shape[1] else 0) + dist.unseen_z_cells[s]) / 2.0)
                         for s in range(SCENARIOS)
                     ]
-                    if np.ptp(z_vals) <= 0 and len(set(z_cnts)) <= 1 and len(set(z_cell_tiers)) <= 1 and z_unseen_clear and all_outline_ok:
+                    if (np.ptp(z_vals) <= 0 and len(set(z_cnts)) <= 1 and len(set(z_cell_tiers)) <= 1
+                            and dims_done and z_unseen_clear and all_outline_ok):
                         return None, f'grade_{group}_outline_known', True
                     edges = np.quantile(z_vals, np.linspace(0, 1, 5))
                     ks = [(z_cnts[s], z_cell_tiers[s], int(np.searchsorted(edges[1:-1], z_vals[s]))) for s in range(SCENARIOS)]
@@ -576,13 +600,14 @@ def _partition_keys_for_clue(
                     keys.append(round((board_v + zv + unseen_v) / 450_000))
                 return keys, f'size_{target_size}_{metric}', True
             if metric in ('per_item', 'per_cell'):
-                step = 350_000 if metric == 'per_item' else 110_000
+                item_step = 550_000.0
+                step = item_step if metric == 'per_item' else (item_step / max(1, target_size))
                 has_unseen_sz = float(dist.non_z_missing.mean()) > 2.0 and 0.01 < s_cfrac < 0.99
                 rng_sz = np.random.default_rng(9600 + target_size)
-                alpha_sc = max(0.5, s_cfrac * 8.0)
-                alpha_rc = max(0.5, (1.0 - s_cfrac) * 8.0)
-                alpha_sv = max(0.5, s_vfrac * 8.0)
-                alpha_rv = max(0.5, (1.0 - s_vfrac) * 8.0)
+                alpha_sc = max(0.5, s_cfrac * 6.0)
+                alpha_rc = max(0.5, (1.0 - s_cfrac) * 6.0)
+                alpha_sv = max(0.5, s_vfrac * 6.0)
+                alpha_rv = max(0.5, (1.0 - s_vfrac) * 6.0)
                 draws = []
                 n_draws = len(context.reveal_noises) if has_unseen_sz else 1
                 for _ in range(n_draws):

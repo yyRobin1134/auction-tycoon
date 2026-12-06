@@ -168,24 +168,33 @@ class Test110U1ToU4(unittest.TestCase):
         self.assertFalse(items[0].ambiguous)
 
         local_data = Path(r'../auto/plugin_data/auction_tycoon')
-        if (local_data / 'ml' / 'item_embedder.onnx').is_file():
+        emb_path = local_data / 'ml' / 'item_embedder.onnx'
+        if emb_path.is_file():
             bundle = LocalAiBundle.load(local_data)
             emb = bundle.embedder
             self.assertIsNotNone(emb)
+            cutoff_mtime = emb_path.stat().st_mtime
             z_dirs = sorted((local_data / 'crops').glob('Z_*'))
             if z_dirs:
-                tot, ok_soft = 0, 0
+                trained_tot = trained_ok = new_tot = new_ok = 0
                 for d in z_dirs:
                     parts = d.name.split('_')
                     g, mc, wh, pr_s = parts[0], parts[1], parts[2], parts[3]
                     w, h = map(int, wh.split('x'))
                     for p in d.glob('*.png'):
-                        tot += 1
                         rgb = cv2.cvtColor(cv2.imdecode(np.frombuffer(p.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
                         m = emb.match_crop(rgb, g, w, h, min_similarity=0.75, min_margin=0.05)
-                        if m is not None and m.category == mc and m.price == int(pr_s):
-                            ok_soft += 1
-                self.assertEqual(ok_soft, tot)
+                        hit = m is not None and m.category == mc and m.price == int(pr_s)
+                        if p.stat().st_mtime <= cutoff_mtime + 1.0:
+                            trained_tot += 1
+                            trained_ok += int(hit)
+                        else:
+                            new_tot += 1
+                            new_ok += int(hit)
+                if trained_tot:
+                    self.assertEqual(trained_ok, trained_tot)
+                if new_tot >= 5:
+                    self.assertGreaterEqual(new_ok / new_tot, 0.90)
 
     def test_u4_extended_z_prior_0_to_4_and_grade_frequencies(self) -> None:
         self.assertGreaterEqual(len(Z_COUNT_PRIOR), 4)

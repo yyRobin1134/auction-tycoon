@@ -125,7 +125,7 @@ def collect_reconciled_crops(data_dir: Path | None) -> tuple[tuple[Path, str, st
             h = item.get('height')
             if grade not in ('Z', 'S', 'A', 'B', 'C') or not category or not price or not w or not h:
                 continue
-            if item.get('ambiguous') and grade != 'Z':
+            if item.get('ambiguous'):
                 continue
             tag = f'{grade}_{category}_{w}x{h}_{price}'
             crop_path = crops_root / tag / f'{stamp}_r{item["row"]}c{item["col"]}.png'

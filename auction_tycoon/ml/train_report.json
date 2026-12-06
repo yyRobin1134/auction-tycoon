@@ -1,22 +1,22 @@
 {
   "r1_embedder": {
     "status": "trained",
-    "classes": 382,
+    "classes": 383,
     "catalog_coverage": "329/329",
     "z_catalog_coverage": "44/44",
-    "fused_real_crops": 1090,
-    "train_seconds": 375.92,
+    "fused_real_crops": 1504,
+    "train_seconds": 389.14,
     "z_hard_top1_acc": 1.0,
     "z_hard_pairs": 192,
-    "z_min_margin": 0.1875,
-    "z_mean_margin": 0.6335,
-    "holdout_real_crop_acc": 0.986,
-    "holdout_real_crops": 215,
+    "z_min_margin": 0.2811,
+    "z_mean_margin": 0.6367,
+    "holdout_real_crop_acc": 0.996,
+    "holdout_real_crops": 250,
     "z_holdout_real_crop_acc": 1.0,
-    "z_holdout_sim080_acc": 1.0,
-    "z_holdout_real_crops": 10,
-    "z_holdout_min_sim": 0.8097,
-    "z_holdout_mean_margin": 0.6835,
+    "z_holdout_sim080_acc": 0.8571,
+    "z_holdout_real_crops": 14,
+    "z_holdout_min_sim": 0.7726,
+    "z_holdout_mean_margin": 0.6521,
     "board_probes": {
       "board_A_2x1_480000": {
         "pred": [
@@ -27,8 +27,8 @@
           480000
         ],
         "match": true,
-        "sim": 0.8917,
-        "margin": 0.397
+        "sim": 0.9276,
+        "margin": 0.4885
       },
       "board_S_1x2_980000": {
         "pred": [
@@ -39,8 +39,8 @@
           980000
         ],
         "match": true,
-        "sim": 0.9149,
-        "margin": 0.4934
+        "sim": 0.9246,
+        "margin": 0.6204
       },
       "M01_S_4x3": {
         "pred": [
@@ -51,8 +51,8 @@
           480000
         ],
         "match": true,
-        "sim": 0.9604,
-        "margin": 0.7756
+        "sim": 0.9786,
+        "margin": 0.6461
       },
       "M03_B_3x2": {
         "pred": [
@@ -63,36 +63,36 @@
           55000
         ],
         "match": true,
-        "sim": 0.9252,
-        "margin": 0.9721
+        "sim": 0.9413,
+        "margin": 0.954
       }
     },
     "model_kb": 449.7,
-    "proto_kb": 135.0
+    "proto_kb": 135.4
   },
   "r2_calibrator": {
     "status": "trained",
-    "model_kind": "ridge",
-    "train_scope": "combined_offline",
-    "cv_passed": false,
-    "live_switch_ready": false,
-    "snapshots": 265,
-    "unique_matches": 53,
-    "oof_base_mape": 0.2547,
-    "oof_ridge_mape": 0.264,
-    "oof_mlp_mape": 0.2828,
-    "oof_cal_mape": 0.264,
-    "mape_delta": 0.0093,
-    "combined_oof_base_mape": 0.2547,
-    "combined_oof_cal_mape": 0.264,
-    "pure_live_snapshots": 139,
-    "pure_live_matches": 35,
-    "pure_live_base_mape": 0.1916,
-    "pure_live_ridge_mape": 0.2523,
-    "pure_live_mlp_mape": 0.2293,
-    "pure_live_cv_passed": false,
-    "train_seconds": 0.66,
-    "model_kb": 0.3
+    "model_kind": "tiny_mlp",
+    "train_scope": "pure_live",
+    "cv_passed": true,
+    "live_switch_ready": true,
+    "snapshots": 171,
+    "unique_matches": 43,
+    "oof_base_mape": 0.2359,
+    "oof_ridge_mape": 0.2505,
+    "oof_mlp_mape": 0.23,
+    "oof_cal_mape": 0.23,
+    "mape_delta": -0.0059,
+    "combined_oof_base_mape": 0.2734,
+    "combined_oof_cal_mape": 0.2657,
+    "pure_live_snapshots": 171,
+    "pure_live_matches": 43,
+    "pure_live_base_mape": 0.2359,
+    "pure_live_ridge_mape": 0.2505,
+    "pure_live_mlp_mape": 0.23,
+    "pure_live_cv_passed": true,
+    "train_seconds": 0.68,
+    "model_kb": 2.8
   },
   "r3_rival": {
     "status": "trained",
@@ -104,30 +104,30 @@
     ],
     "cv_passed": false,
     "live_switch_ready": false,
-    "samples": 37,
-    "oof_mae_ratio": 0.2387,
-    "baseline_mean_mae": 0.2214,
-    "mae_delta": 0.0173,
+    "samples": 47,
+    "oof_mae_ratio": 0.2171,
+    "baseline_mean_mae": 0.2158,
+    "mae_delta": 0.0013,
     "sim_gate": {
       "evaluated": true,
-      "bidtime_base_mae": 0.2214,
-      "bidtime_oof_mae": 0.2387,
-      "base_profit": 15639831,
-      "oof_profit": 15639831,
+      "bidtime_base_mae": 0.2158,
+      "bidtime_oof_mae": 0.2171,
+      "base_profit": 18305905,
+      "oof_profit": 18305905,
       "oof_unsafe": 0,
       "oof_max_loss": 176000,
       "base_max_loss": 176000
     },
     "model_kb": 0.3
   },
-  "reconciled_live_count": 36,
+  "reconciled_live_count": 44,
   "auto_gate": {
     "passed": true,
     "reasons": [],
     "live_backtest": {
-      "cases": 37,
-      "base_profit": 6543631,
-      "ev_profit": 15639831,
+      "cases": 47,
+      "base_profit": 9209705,
+      "ev_profit": 18305905,
       "ev_unsafe": 0
     },
     "arch_backtest": {

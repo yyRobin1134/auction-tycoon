@@ -214,6 +214,8 @@ def _augment_domain_crop(
     img: np.ndarray, rng: np.random.Generator, *, grade: str, from_catalog: bool, size: int = 64,
 ) -> np.ndarray:
     """域自适应增强：缩放到小格分辨率、轻微透视/平移、亮度反差、半透明叠色、模糊与 Z 级亮边。"""
+    if grade == 'Z' and not from_catalog and min(img.shape[:2]) > 36 and rng.random() < 0.30:
+        img = img[6:-6, 6:-6]
     h, w = img.shape[:2]
     # 1) 居中裁到主图方盒（模拟 preprocess_crop_tensor 的主体对齐）并随机略微偏移 ±3px
     short = min(h, w)

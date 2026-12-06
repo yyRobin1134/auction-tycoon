@@ -214,6 +214,8 @@ def segment_settlement_items(
                 if embedder is not None and (price is None or ambiguous):
                     raw_crop = image[y1:y2, x1:x2]
                     emb = embedder.match_crop(raw_crop, grade, w, h, min_similarity=0.80, min_margin=0.08)
+                    if emb is None:
+                        emb = embedder.match_crop(raw_crop, grade, w, h, min_similarity=0.74, min_margin=0.20)
                     if emb is not None and (price is None or emb.margin >= 0.12 or emb.similarity >= 0.85):
                         category = emb.category
                         price = emb.price
@@ -361,7 +363,7 @@ def reconcile_settlement(
             same_cat: list[tuple[str, str, int, int]] = []
             cross_cat: list[tuple[str, str, int, int]] = []
             cross_grade: list[tuple[str, str, int, int]] = []
-            for row in catalog:
+            for row in sorted(catalog, key=lambda r: (r.width, r.height) != (item.width, item.height)):
                 if (row.width, row.height) not in dims:
                     continue
                 if not allow_cross_grade and row.grade != item.grade:
@@ -372,14 +374,15 @@ def reconcile_settlement(
                 if triple in seen_triples or (row.grade == item.grade and row.category == item.category and row.price == item.price):
                     continue
                 seen_triples.add(triple)
+                rot_pen = 0 if (row.width, row.height) == (item.width, item.height) else 1
                 if row.grade != item.grade:
-                    pen = 2 if (item.ambiguous or item.confidence < confidence_cutoff) else 3
-                    cross_grade.append((row.grade, row.category, row.price, pen))
+                    base_pen = 2 if (item.ambiguous or item.confidence < confidence_cutoff) else 3
+                    cross_grade.append((row.grade, row.category, row.price, base_pen * 10 + rot_pen))
                 elif row.category == item.category:
-                    same_cat.append((row.grade, row.category, row.price, 0))
+                    same_cat.append((row.grade, row.category, row.price, rot_pen))
                 else:
-                    cross_cat.append((row.grade, row.category, row.price, 1))
-            opts = same_cat + cross_cat + cross_grade
+                    cross_cat.append((row.grade, row.category, row.price, 10 + rot_pen))
+            opts = sorted(same_cat + cross_cat + cross_grade, key=lambda opt: opt[3])
             if opts:
                 found.append((idx, opts))
         return found
@@ -456,7 +459,19 @@ def reconcile_settlement(
                         break
             if solutions:
                 solutions.sort(key=lambda pair: pair[0])
-                return solutions[0][1]
+                best_pen = solutions[0][0]
+                tied = [sol for pen, sol in solutions if pen == best_pen]
+                if len(tied) > 1:
+                    winner_items = list(tied[0].items)
+                    for item_idx in range(len(winner_items)):
+                        variants = {
+                            (sol.items[item_idx].grade, sol.items[item_idx].category, sol.items[item_idx].price)
+                            for sol in tied
+                        }
+                        if len(variants) > 1:
+                            winner_items[item_idx] = replace(winner_items[item_idx], ambiguous=True)
+                    return replace(tied[0], items=tuple(winner_items))
+                return tied[0]
         return None
 
     for allow_cross, tol in ((False, 0.0), (False, 0.02), (True, 0.0), (True, 0.02)):
@@ -475,7 +490,7 @@ def _write_reconciled_crops(data_dir: Path, stamp: str, image: np.ndarray, items
     for item in items:
         if item.grade not in ('Z', 'S', 'A', 'B', 'C'):
             continue
-        if item.ambiguous and item.grade != 'Z':
+        if item.ambiguous:
             continue
         x1, y1 = round(GRID_X0 + item.col * GRID_DX), round(GRID_Y0 + item.row * GRID_DY)
         x2 = round(GRID_X0 + (item.col + item.width) * GRID_DX) - 4
@@ -603,7 +618,7 @@ def reconcile_dataset_file(
             if stamp:
                 tags = valid_crops.setdefault(stamp, set())
                 for item in rec.items:
-                    if item.grade in ('Z', 'S', 'A', 'B', 'C') and (not item.ambiguous or item.grade == 'Z'):
+                    if item.grade in ('Z', 'S', 'A', 'B', 'C') and not item.ambiguous:
                         tags.add(f'{item.grade}_{item.category or "unknown"}_{item.width}x{item.height}_{item.price or 0}/'
                                  f'{stamp}_r{item.row}c{item.col}.png')
         updated_rows.append(row)
