@@ -112,7 +112,9 @@ def _classify_settlement_grade(rim: np.ndarray, full: np.ndarray) -> str:
     return '?'
 
 
-def segment_settlement_items(image: np.ndarray, *, match_items: bool = True) -> tuple[int, tuple[SettlementItem, ...]]:
+def segment_settlement_items(
+    image: np.ndarray, *, match_items: bool = True, embedder=None,
+) -> tuple[int, tuple[SettlementItem, ...]]:
     """从 1920×1080 结算界面右侧的 12×10 网格切分每件已揭晓藏品并可选做 SIFT 匹配。"""
     if not isinstance(image, np.ndarray) or image.shape != (1080, 1920, 3) or image.dtype != np.uint8:
         return 0, ()
@@ -209,13 +211,21 @@ def segment_settlement_items(image: np.ndarray, *, match_items: bool = True) -> 
                     rival = ordered[1][1][0] if len(ordered) > 1 else 0
                     confidence = support / total if total else 0.0
                     ambiguous = not (support >= 8 and confidence >= 0.60 and support >= 1.8 * rival and support - rival >= 4)
+                if embedder is not None and (price is None or ambiguous):
+                    raw_crop = image[y1:y2, x1:x2]
+                    emb = embedder.match_crop(raw_crop, grade, w, h, min_similarity=0.80, min_margin=0.08)
+                    if emb is not None and (price is None or emb.margin >= 0.12 or emb.similarity >= 0.85):
+                        category = emb.category
+                        price = emb.price
+                        confidence = max(confidence, emb.similarity)
+                        ambiguous = emb.margin < 0.14
             items.append(SettlementItem(r0, c0, w, h, grade, category, price, round(confidence, 4), ambiguous))
     total_cells = sum(sum(row) for row in occ)
     return total_cells, tuple(sorted(items, key=lambda item: (item.row, item.col)))
 
 
 def parse_settlement_summary(
-    raw_words: list[Text], image: np.ndarray | None, *, match_items: bool = True,
+    raw_words: list[Text], image: np.ndarray | None, *, match_items: bool = True, embedder=None,
 ) -> SettlementSummary:
     words = [Text(clean(word.value), word.x, word.y) for word in raw_words]
     title_words = inside(words, 750, 135, 1180, 272)
@@ -240,7 +250,10 @@ def parse_settlement_summary(
         elif pnl is not None:
             rival_pnls.append(pnl)
 
-    total_cells, items = segment_settlement_items(image, match_items=match_items) if image is not None else (0, ())
+    total_cells, items = (
+        segment_settlement_items(image, match_items=match_items, embedder=embedder)
+        if image is not None else (0, ())
+    )
     grade_counts = tuple(sorted(Counter(item.grade for item in items if item.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
     ready = (
         outcome is not None
@@ -514,7 +527,7 @@ def save_settlement_sample(
 
 
 def reconcile_dataset_file(
-    data_dir: Path, catalog: tuple['Collectible', ...], *, resegment_from_image: bool = False,
+    data_dir: Path, catalog: tuple['Collectible', ...], *, resegment_from_image: bool = False, embedder=None,
 ) -> dict[str, int]:
     """重新对账并清洗已有 dataset.jsonl 与误标记 crops 目录。"""
     from .board import BoardItem
@@ -554,7 +567,7 @@ def reconcile_dataset_file(
             bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
             if bgr is not None:
                 png_img = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                total_cells_new, items = segment_settlement_items(png_img, match_items=True)
+                total_cells_new, items = segment_settlement_items(png_img, match_items=True, embedder=embedder)
                 if total_cells_new:
                     row['total_cells'] = total_cells_new
 

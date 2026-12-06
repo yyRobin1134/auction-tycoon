@@ -198,6 +198,8 @@ class AuctionApp(ZApplication):
         self.continued_phases: set[tuple[str, int]] = set()
         self.recorder = MatchRecorder(self.limits)
         self.settlement_started: float | None = None
+        self.settlement_activity_at: float | None = None
+        self.settlement_progress_sig: tuple[int | None, int] | None = None
         self.settlement_last: tuple[SettlementSummary, list[Text], object] | None = None
         self.settlement_stable_sig: tuple | None = None
         self.final_anchors: FinalRoiAnchors | None = None
@@ -292,7 +294,9 @@ class AuctionApp(ZApplication):
 
     def _finalize_settlement(self, words: list[Text], screenshot, fast_summary: SettlementSummary) -> None:
         self._clear_runtime_state()
-        final_summary = parse_settlement_summary(words, screenshot, match_items=True) if fast_summary.ready else fast_summary
+        embedder = getattr(getattr(self, 'local_ai', None), 'embedder', None)
+        final_summary = (parse_settlement_summary(words, screenshot, match_items=True, embedder=embedder)
+                         if fast_summary.ready else fast_summary)
         if final_summary.ready:
             final_summary = reconcile_settlement(final_summary, self.catalog, self.known_facts)
         self.recorder.record_settlement(final_summary)
@@ -385,16 +389,25 @@ class AuctionApp(ZApplication):
         previous, self.previous = self.previous, view
         if view.phase == 'settlement':
             self.final_anchors = None
-            self.last_seen = monotonic()
-            if self.settlement_started is None:
-                self.settlement_started = self.last_seen
+            now = monotonic()
+            self.last_seen = now
             summary = parse_settlement_summary(words, screenshot, match_items=False)
             self.settlement_last = (summary, words, screenshot)
+            progress = (summary.blind_box_value, summary.total_cells)
+            if self.settlement_started is None:
+                self.settlement_started = now
+                self.settlement_activity_at = now
+                self.settlement_progress_sig = progress
+            elif progress != getattr(self, 'settlement_progress_sig', None):
+                self.settlement_progress_sig = progress
+                self.settlement_activity_at = now
             sig = (summary.outcome, summary.blind_box_value, summary.winner_spend,
                    summary.total_cells, summary.grade_counts)
             stable = summary.ready and sig == self.settlement_stable_sig
             self.settlement_stable_sig = sig if summary.ready else None
-            if stable or monotonic() - self.settlement_started > 18.0:
+            elapsed = now - self.settlement_started
+            idle = now - (getattr(self, 'settlement_activity_at', None) or self.settlement_started)
+            if stable or elapsed > 35.0 or idle > 18.0:
                 self._finalize_settlement(words, screenshot, summary)
                 return self.round_success('拍卖结束，请查看结算')
             return self.round_wait('等待结算画面完全揭晓', wait=0.4)
@@ -1254,7 +1267,7 @@ class AuctionApp(ZApplication):
                 early_ratio_quantiles=rm.get('early_ratio_quantiles'),
             )
             if ev_cap is not None:
-                cap = min(cap, ev_cap)
+                cap = ev_cap
         basis = view.evidence.bid_value()
         breakdown = (cap, basis, spend)
         if cap is not None and breakdown != self.last_bid_breakdown:

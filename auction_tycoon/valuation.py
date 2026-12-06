@@ -2,7 +2,7 @@ import json
 from collections import defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
-from math import log
+from math import comb, log
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -17,13 +17,13 @@ if TYPE_CHECKING:
 
 GRADE_WEIGHTS: dict[str, float] = {'C': 6, 'B': 5, 'A': 4, 'S': 2, 'Z': 1}
 GRADE_ORDER = tuple(GRADE_WEIGHTS)
-# 18 局去重结算样本的品质频次。保留三分之一先验权重避免小样本排除可能品质。
-ARCHIVED_GRADE_COUNTS = {'C': 109, 'B': 73, 'A': 208, 'S': 169, 'Z': 18}
-# 18 局去重结算样本中每局 Z 级件数均为 0/1/2 各 6 局。
-Z_COUNT_PRIOR: tuple[float, float, float] = (1 / 3, 1 / 3, 1 / 3)
+# 18 局去重 + 21 局实盘全量对账共 39 局结算样本（1,294 件）的品质频次。
+ARCHIVED_GRADE_COUNTS = {'C': 217, 'B': 192, 'A': 463, 'S': 379, 'Z': 43}
+# 39 局对账样本中每局 Z 级件数为 0:15, 1:8, 2:13, 3:3（另含未全额对账 4 Z 局），扩展支持 0–4 件 Z 先验。
+Z_COUNT_PRIOR: tuple[float, ...] = (0.375, 0.205, 0.325, 0.075, 0.020)
 UNSEEN_PRIOR_STRENGTH = 48.0
 UNKNOWN_GRADE_WEIGHTS = {
-    grade: GRADE_WEIGHTS[grade] / 3 + count * sum(GRADE_WEIGHTS.values()) * 2 / (3 * sum(ARCHIVED_GRADE_COUNTS.values()))
+    grade: GRADE_WEIGHTS[grade] * 0.55 + count * sum(GRADE_WEIGHTS.values()) * 0.45 / sum(ARCHIVED_GRADE_COUNTS.values())
     for grade, count in ARCHIVED_GRADE_COUNTS.items()
 }
 # 未见非 Z 藏品使用历史真实品质频次；Z 级改由离散情景单独抽取，避免把大奖稀缺性抹平进每格均价。
@@ -735,11 +735,12 @@ def sample_unseen_z(
     *, target_items: int | None = None, seen_items: int = 0, target_cells: int | None = None,
     accounted_non_z_items: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """按 0/1/2 件二项后验与剩余空间/件数约束，为各情景单独抽取未见 Z 藏品。"""
+    """按 0–4 件 Z 二项后验与剩余空间/件数约束，为各情景单独抽取未见 Z 藏品。"""
+    max_slots = max(2, len(Z_COUNT_PRIOR) - 1)
     z_price = np.zeros(SCENARIOS)
     z_cells = np.zeros(SCENARIOS)
     z_count = np.zeros(SCENARIOS, dtype=int)
-    z_cats = np.full((SCENARIOS, 2), '', dtype=object)
+    z_cats = np.full((SCENARIOS, max_slots), '', dtype=object)
     weighted = [(row, placement_score(free, row.width, row.height)) for row in z_catalog]
     feasible = [(row, score) for row, score in weighted if score > 0]
     if not feasible:
@@ -772,29 +773,27 @@ def sample_unseen_z(
         if target_items is not None else None
     )
     rng = np.random.default_rng(9101)
-    draw_a = rng.choice(len(rows), size=SCENARIOS, p=probs)
-    draw_b = rng.choice(len(rows), size=SCENARIOS, p=probs)
+    draws = rng.choice(len(rows), size=(SCENARIOS, max_slots), p=probs)
     k_values = np.arange(len(Z_COUNT_PRIOR))
 
-    def draw_fitting(room: float, count: int, first_idx: int, second_idx: int) -> list[int]:
-        if count <= 0:
-            return []
-        if count == 1:
-            if cat_cells[first_idx] <= room:
-                return [first_idx]
-            fit = np.flatnonzero(cat_cells <= room)
+    def draw_fitting(room: float, count: int, cand_indices: np.ndarray) -> list[int]:
+        picked: list[int] = []
+        rem_room = room
+        for slot in range(min(max(0, count), max_slots)):
+            idx = int(cand_indices[slot])
+            if cat_cells[idx] <= rem_room:
+                picked.append(idx)
+                rem_room -= cat_cells[idx]
+                continue
+            fit = np.flatnonzero(cat_cells <= rem_room)
             if not fit.size:
-                return []
+                break
             fit_probs = probs[fit]
             fit_probs = fit_probs / fit_probs.sum()
-            return [int(rng.choice(fit, p=fit_probs))]
-        if cat_cells[first_idx] + cat_cells[second_idx] <= room:
-            return [first_idx, second_idx]
-        first = draw_fitting(room, 1, first_idx, second_idx)
-        if not first:
-            return []
-        second = draw_fitting(room - cat_cells[first[0]], 1, second_idx, first_idx)
-        return first + second if second else []
+            chosen = int(rng.choice(fit, p=fit_probs))
+            picked.append(chosen)
+            rem_room -= cat_cells[chosen]
+        return picked
 
     for scenario in range(SCENARIOS):
         sz = int(seen_z[scenario])
@@ -811,17 +810,17 @@ def sample_unseen_z(
             min_needed = extra_z * min_cells + (max(0, rem_items - extra_z) if rem_items is not None else 0)
             if min_needed > room:
                 continue
-            comb = 1.0 if (sz == 0 or sz == total_z) else float(total_z)
+            c_factor = float(comb(total_z, sz))
             likelihood = (q_obs ** sz if sz else 1.0) * ((1.0 - q_obs) ** extra_z if extra_z else 1.0)
-            posterior[total_z] = prior * comb * likelihood
+            posterior[total_z] = prior * c_factor * likelihood
         total_post = float(posterior.sum())
         if total_post <= 0:
             continue
         posterior /= total_post
         chosen_total = int(rng.choice(k_values, p=posterior))
-        picked = draw_fitting(room, chosen_total - sz, int(draw_a[scenario]), int(draw_b[scenario]))
+        picked = draw_fitting(room, chosen_total - sz, draws[scenario])
         z_count[scenario] = len(picked)
-        for slot, idx in enumerate(picked[:2]):
+        for slot, idx in enumerate(picked[:max_slots]):
             z_price[scenario] += cat_prices[idx]
             z_cells[scenario] += cat_cells[idx]
             z_cats[scenario, slot] = cat_names[idx]
@@ -1177,7 +1176,7 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
     unseen_z_price = np.zeros(SCENARIOS)
     unseen_z_cells = np.zeros(SCENARIOS)
     unseen_z_count = np.zeros(SCENARIOS, dtype=int)
-    unseen_z_cats = np.full((SCENARIOS, 2), '', dtype=object)
+    unseen_z_cats = np.full((SCENARIOS, max(2, len(Z_COUNT_PRIOR) - 1)), '', dtype=object)
     non_z_missing = np.zeros(SCENARIOS)
     non_z_density = 0.0
     non_z_catalog: tuple[Collectible, ...] = ()

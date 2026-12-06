@@ -251,8 +251,12 @@ def _augment_domain_crop(
         fwork = fwork * (1.0 - mix) + tint[None, None, :] * mix
     work = np.clip(fwork, 0, 255).astype(np.uint8)
 
-    # 5) 对局内高亮边框合成（重点覆盖带亮边的 Z 级实物图块与外框干扰）
-    if (grade == 'Z' and rng.random() < 0.38) or (from_catalog and rng.random() < 0.14):
+    # 5) 对局内高亮边框与底色合成（重点覆盖带红框/红晕的 Z 级实物图块）
+    if grade == 'Z' and from_catalog and rng.random() < 0.30:
+        z_tint = np.array([215.0, 62.0, 62.0], dtype=np.float32)
+        mix = float(rng.uniform(0.08, 0.18))
+        work = np.clip(work.astype(np.float32) * (1.0 - mix) + z_tint[None, None, :] * mix, 0, 255).astype(np.uint8)
+    if (grade == 'Z' and rng.random() < 0.48) or (from_catalog and rng.random() < 0.14):
         rim = np.array([255, 72, 72], dtype=np.uint8) if grade == 'Z' else work[6, 6]
         t = int(rng.integers(2, 5))
         work[:t, :] = rim
@@ -471,6 +475,8 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
         opt.zero_grad()
         loss.backward()
         opt.step()
+        if (step + 1) % 150 == 0 or step == steps - 1:
+            print(f'[R1] step {step + 1}/{steps} loss={float(loss.item()):.4f} elapsed={perf_counter() - t0:.1f}s', flush=True)
         sched.step()
 
     train_s = round(perf_counter() - t0, 2)
@@ -530,9 +536,14 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
                     z_ok += 1
                     z_margins.append(mrg)
 
-        # 2) 全品质留出真实结算 crops 验证
+        # 2) 全品质留出真实结算 crops 验证（单独统计 Z 级真实留出裁图精度与相似度）
         hold_ok = 0
         hold_tot = 0
+        z_hold_ok = 0
+        z_hold_tot = 0
+        z_hold_sims: list[float] = []
+        z_hold_margins: list[float] = []
+        z_hold_sim080_ok = 0
         for c in classes:
             g, mc, cw, ch, pr = c['key']
             if len(bucket_to_cls[(g, cw, ch)]) <= 1:
@@ -542,6 +553,16 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
                 hold_tot += 1
                 if pred == c['key']:
                     hold_ok += 1
+                if g == 'Z':
+                    z_hold_tot += 1
+                    if sim is not None:
+                        z_hold_sims.append(sim)
+                    if pred == c['key']:
+                        z_hold_ok += 1
+                        if mrg is not None:
+                            z_hold_margins.append(mrg)
+                        if sim is not None and sim >= 0.80 and mrg is not None and mrg >= 0.08:
+                            z_hold_sim080_ok += 1
 
         # 3) 真实盘面跨城回放核验（board_A_2x1, board_S_1x2 [未见于crops], M01_S_4x3, M03_B_3x2）
         board_probes: dict[str, dict] = {}
@@ -603,13 +624,18 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
         'z_mean_margin': round(float(np.mean(z_margins)), 4) if z_margins else None,
         'holdout_real_crop_acc': round(hold_ok / max(1, hold_tot), 4),
         'holdout_real_crops': hold_tot,
+        'z_holdout_real_crop_acc': round(z_hold_ok / max(1, z_hold_tot), 4),
+        'z_holdout_sim080_acc': round(z_hold_sim080_ok / max(1, z_hold_tot), 4),
+        'z_holdout_real_crops': z_hold_tot,
+        'z_holdout_min_sim': round(min(z_hold_sims), 4) if z_hold_sims else None,
+        'z_holdout_mean_margin': round(float(np.mean(z_hold_margins)), 4) if z_hold_margins else None,
         'board_probes': board_probes,
         'model_kb': round(emb_onnx.stat().st_size / 1024, 1),
         'proto_kb': round(emb_npz.stat().st_size / 1024, 1),
     }
 
 
-def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, list[dict]]:
+def _build_tabular_datasets(data_dir: Path) -> tuple[dict, list[dict]]:
     from auction_tycoon.board import BoardItem
     from auction_tycoon.facts import Fact
     from auction_tycoon.simulator import _parse_board, _parse_facts
@@ -618,13 +644,10 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.
     matches_corpus = json.loads((ROOT / 'tests' / 'fixtures' / 'matches_corpus.json').read_text('utf-8'))
 
     rng = random.Random(202612)
-    x_cal: list[np.ndarray] = []
-    y_cal: list[float] = []
-    p50_cal: list[float] = []
-    act_cal: list[float] = []
-    groups_cal: list[str] = []
+    x_corp, y_corp, p50_corp, act_corp, grp_corp = [], [], [], [], []
+    x_live, y_live, p50_live, act_live, grp_live = [], [], [], [], []
 
-    def _add_state(match_id: str, board: tuple[BoardItem, ...], facts: tuple[Fact, ...],
+    def _add_state(target: str, match_id: str, board: tuple[BoardItem, ...], facts: tuple[Fact, ...],
                    actual: int, disp: tuple[int, int] | None) -> None:
         if actual <= 0 or not board:
             return
@@ -636,11 +659,12 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.
             return
         feat = extract_board_features(dist, bv, disp, len(facts))
         rel = max(-0.35, min(0.35, (actual - bv.prediction) / max(100_000.0, float(bv.prediction))))
-        x_cal.append(feat)
-        y_cal.append(rel)
-        p50_cal.append(float(bv.prediction))
-        act_cal.append(float(actual))
-        groups_cal.append(match_id)
+        if target == 'live':
+            x_live.append(feat); y_live.append(rel); p50_live.append(float(bv.prediction))
+            act_live.append(float(actual)); grp_live.append(match_id)
+        else:
+            x_corp.append(feat); y_corp.append(rel); p50_corp.append(float(bv.prediction))
+            act_corp.append(float(actual)); grp_corp.append(match_id)
 
     for row in matches_corpus:
         mid = row['name']
@@ -667,7 +691,7 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.
                         facts_list.append(Fact('category', comp_cat, 'complete', 1))
             if frac >= 0.55 and not any(i.grade == 'Z' for i in full_board) and rng.random() < 0.55:
                 facts_list.append(Fact('grade', 'S', 'highest_grade', 1))
-            _add_state(mid, tuple(partial), tuple(facts_list), actual, None)
+            _add_state('corpus', mid, tuple(partial), tuple(facts_list), actual, None)
 
     for mf in sorted((data_dir / 'matches').glob('*.json')):
         data = json.loads(mf.read_text('utf-8'))
@@ -676,23 +700,33 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[np.ndarray, np.ndarray, np.
             continue
         actual = int(sett['blind_box_value'])
         snaps = data.get('final_snapshots') or []
-        for snap in snaps[::max(1, len(snaps) // 3)]:
+        if not snaps:
+            continue
+        # 均匀抽取每局至多 4 个典型终拍快照，避免单局多帧重复主导回归权重
+        stride = max(1, len(snaps) // 3)
+        chosen_snaps = list(snaps[::stride])
+        if snaps[-1] is not chosen_snaps[-1]:
+            chosen_snaps.append(snaps[-1])
+        for snap in chosen_snaps[:4]:
             b = _parse_board(snap.get('board', []))
             f = _parse_facts(snap.get('facts', []))
             disp = tuple(snap['display_range']) if snap.get('display_range') else None
-            _add_state(f'live_{mf.stem}', b, f, actual, disp)
+            _add_state('live', f'live_{mf.stem}', b, f, actual, disp)
 
-    return (
-        np.stack(x_cal), np.asarray(y_cal, dtype=np.float32),
-        np.asarray(p50_cal, dtype=np.float64), np.asarray(act_cal, dtype=np.float64),
-        np.asarray(groups_cal, dtype=object),
-        matches_corpus,
-    )
+    def _pack(xs, ys, p50s, acts, grps):
+        return (
+            np.stack(xs), np.asarray(ys, dtype=np.float32),
+            np.asarray(p50s, dtype=np.float64), np.asarray(acts, dtype=np.float64),
+            np.asarray(grps, dtype=object),
+        )
+
+    return {
+        'live': _pack(x_live, y_live, p50_live, act_live, grp_live) if x_live else None,
+        'combined': _pack(x_corp + x_live, y_corp + y_live, p50_corp + p50_live, act_corp + act_live, grp_corp + grp_live),
+    }, matches_corpus
 
 
-def train_r2_calibrator(
-    x: np.ndarray, y: np.ndarray, p50: np.ndarray, actual: np.ndarray, groups: np.ndarray, out_dir: Path,
-) -> dict:
+def train_r2_calibrator(datasets: dict, out_dir: Path) -> dict:
     from sklearn.linear_model import RidgeCV
     from sklearn.model_selection import GroupKFold
     torch, nn, F = _torch_imports()
@@ -707,45 +741,74 @@ def train_r2_calibrator(
         def forward(self, inp: torch.Tensor) -> torch.Tensor:
             return self.out(F.silu(self.fc2(F.silu(self.fc1(inp)))))
 
-    gkf = GroupKFold(n_splits=5)
-    in_dim = x.shape[1]
     t0 = perf_counter()
+    alphas = np.logspace(1.0, 4.5, 22)
 
-    oof_ridge = np.zeros_like(y)
-    alphas = np.logspace(0.5, 4.0, 20)
-    for tr_idx, val_idx in gkf.split(x, y, groups):
-        mu = x[tr_idx].mean(axis=0)
-        sd = np.maximum(1e-3, x[tr_idx].std(axis=0))
-        reg = RidgeCV(alphas=alphas).fit((x[tr_idx] - mu) / sd, y[tr_idx])
-        oof_ridge[val_idx] = np.clip(reg.predict((x[val_idx] - mu) / sd), -0.22, 0.22)
+    def _cv_eval(packed):
+        x, y, p50, actual, groups = packed
+        gkf = GroupKFold(n_splits=min(5, len(set(groups))))
+        in_dim = x.shape[1]
+        oof_ridge = np.zeros_like(y)
+        for tr_idx, val_idx in gkf.split(x, y, groups):
+            mu = x[tr_idx].mean(axis=0)
+            sd = np.maximum(1e-3, x[tr_idx].std(axis=0))
+            reg = RidgeCV(alphas=alphas).fit((x[tr_idx] - mu) / sd, y[tr_idx])
+            oof_ridge[val_idx] = np.clip(reg.predict((x[val_idx] - mu) / sd), -0.22, 0.22)
 
-    def _fit_mlp(x_tr: np.ndarray, y_tr: np.ndarray) -> tuple[TinyTabularMLP, np.ndarray, np.ndarray]:
-        mu = x_tr.mean(axis=0)
-        sd = np.maximum(1e-3, x_tr.std(axis=0))
-        xn = torch.from_numpy(((x_tr - mu) / sd).astype(np.float32))
-        yt = torch.from_numpy(y_tr[:, None].astype(np.float32))
-        torch.manual_seed(7)
-        net = TinyTabularMLP(in_dim, hidden=12)
-        opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=0.15)
-        for _ in range(120):
-            pred = net(xn)
-            loss = F.smooth_l1_loss(pred, yt, beta=0.08)
-            opt.zero_grad()
-            loss.backward()
-            opt.step()
-        net.eval()
-        return net, mu, sd
+        def _fit_mlp(x_tr: np.ndarray, y_tr: np.ndarray):
+            mu = x_tr.mean(axis=0)
+            sd = np.maximum(1e-3, x_tr.std(axis=0))
+            xn = torch.from_numpy(((x_tr - mu) / sd).astype(np.float32))
+            yt = torch.from_numpy(y_tr[:, None].astype(np.float32))
+            torch.manual_seed(7)
+            net = TinyTabularMLP(in_dim, hidden=12)
+            opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=0.15)
+            for _ in range(120):
+                pred = net(xn)
+                loss = F.smooth_l1_loss(pred, yt, beta=0.08)
+                opt.zero_grad()
+                loss.backward()
+                opt.step()
+            net.eval()
+            return net, mu, sd
 
-    oof_mlp = np.zeros_like(y)
-    for tr_idx, val_idx in gkf.split(x, y, groups):
-        net, mu, sd = _fit_mlp(x[tr_idx], y[tr_idx])
-        with torch.no_grad():
-            xv = torch.from_numpy(((x[val_idx] - mu) / sd).astype(np.float32))
-            oof_mlp[val_idx] = np.clip(net(xv).numpy().reshape(-1), -0.22, 0.22)
+        oof_mlp = np.zeros_like(y)
+        for tr_idx, val_idx in gkf.split(x, y, groups):
+            net, mu, sd = _fit_mlp(x[tr_idx], y[tr_idx])
+            with torch.no_grad():
+                xv = torch.from_numpy(((x[val_idx] - mu) / sd).astype(np.float32))
+                oof_mlp[val_idx] = np.clip(net(xv).numpy().reshape(-1), -0.22, 0.22)
 
-    base_mape = float(np.mean(np.abs(p50 - actual) / actual))
-    ridge_mape = float(np.mean(np.abs(p50 * (1.0 + oof_ridge) - actual) / actual))
-    mlp_mape = float(np.mean(np.abs(p50 * (1.0 + oof_mlp) - actual) / actual))
+        base_m = float(np.mean(np.abs(p50 - actual) / actual))
+        ridge_m = float(np.mean(np.abs(p50 * (1.0 + oof_ridge) - actual) / actual))
+        mlp_m = float(np.mean(np.abs(p50 * (1.0 + oof_mlp) - actual) / actual))
+        return base_m, ridge_m, mlp_m, _fit_mlp
+
+    live_pack = datasets.get('live')
+    comb_pack = datasets['combined']
+    c_base, c_ridge, c_mlp, _fit_mlp = _cv_eval(comb_pack)
+    live_metrics = {}
+    pure_live_passed = False
+    if live_pack is not None and len(set(live_pack[4])) >= 10:
+        l_base, l_ridge, l_mlp, _ = _cv_eval(live_pack)
+        l_best = min(l_ridge, l_mlp)
+        pure_live_passed = l_best < l_base - 0.002
+        live_metrics = {
+            'pure_live_snapshots': int(len(live_pack[1])),
+            'pure_live_matches': int(len(set(live_pack[4]))),
+            'pure_live_base_mape': round(l_base, 4),
+            'pure_live_ridge_mape': round(l_ridge, 4),
+            'pure_live_mlp_mape': round(l_mlp, 4),
+            'pure_live_cv_passed': pure_live_passed,
+        }
+
+    # 仅在纯实盘 5 折 GroupKFold 显著优于基线时才允许实盘切换；否则保持离线对照权重。
+    train_pack = live_pack if (live_pack is not None and pure_live_passed) else comb_pack
+    x, y, p50, actual, groups = train_pack
+    in_dim = x.shape[1]
+    base_mape = live_metrics.get('pure_live_base_mape', c_base) if train_pack is live_pack else c_base
+    ridge_mape = live_metrics.get('pure_live_ridge_mape', c_ridge) if train_pack is live_pack else c_ridge
+    mlp_mape = live_metrics.get('pure_live_mlp_mape', c_mlp) if train_pack is live_pack else c_mlp
 
     full_mu = x.mean(axis=0)
     full_sd = np.maximum(1e-3, x.std(axis=0))
@@ -763,7 +826,7 @@ def train_r2_calibrator(
         best_mape = mlp_mape
         export_net, full_mu, full_sd = _fit_mlp(x, y)
 
-    cv_passed = best_mape < base_mape
+    cv_passed = bool(pure_live_passed and best_mape < base_mape - 0.002)
     onnx_path = out_dir / 'residual_calibrator.onnx'
     torch.onnx.export(
         export_net, torch.randn(1, in_dim, dtype=torch.float32), str(onnx_path),
@@ -774,16 +837,21 @@ def train_r2_calibrator(
     (out_dir / 'residual_calibrator_meta.json').write_text(json.dumps({
         'features': list(FEATURE_NAMES),
         'model_kind': best_kind,
+        'train_scope': 'pure_live' if train_pack is live_pack else 'combined_offline',
         'cv_passed': cv_passed,
+        'live_switch_ready': cv_passed,
         'mean': full_mu.tolist(),
         'std': full_sd.tolist(),
         'oof_base_mape': round(base_mape, 4),
         'oof_cal_mape': round(best_mape, 4),
+        **live_metrics,
     }, ensure_ascii=False, indent=2), encoding='utf-8')
     return {
         'status': 'trained',
         'model_kind': best_kind,
+        'train_scope': 'pure_live' if train_pack is live_pack else 'combined_offline',
         'cv_passed': cv_passed,
+        'live_switch_ready': cv_passed,
         'snapshots': int(len(y)),
         'unique_matches': int(len(set(groups))),
         'oof_base_mape': round(base_mape, 4),
@@ -791,6 +859,9 @@ def train_r2_calibrator(
         'oof_mlp_mape': round(mlp_mape, 4),
         'oof_cal_mape': round(best_mape, 4),
         'mape_delta': round(best_mape - base_mape, 4),
+        'combined_oof_base_mape': round(c_base, 4),
+        'combined_oof_cal_mape': round(min(c_ridge, c_mlp), 4),
+        **live_metrics,
         'train_seconds': round(perf_counter() - t0, 2),
         'model_kb': round(onnx_path.stat().st_size / 1024, 1),
     }
@@ -801,26 +872,14 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     from sklearn.model_selection import GroupKFold
     torch, nn, _ = _torch_imports()
 
-    rows_feat: list[list[float]] = []
-    rows_ratio: list[float] = []
-    all_records = []
-    for r in matches_corpus:
-        all_records.append((
-            float(r['blind_box_value']),
-            float(r['winner_spend']),
-            float(r.get('z_count', 0)),
-            float(r.get('total_cells', 100)),
-            float(len(r.get('items', []))),
-            float(r.get('grade_counts', {}).get('S', 0)),
-            0.0,
-        ))
+    live_records: list[tuple[float, ...]] = []
     for mf in sorted((data_dir / 'matches').glob('*.json')):
         d = json.loads(mf.read_text('utf-8'))
         sett = d.get('settlement') or {}
-        if sett.get('blind_box_value') and sett.get('winner_spend'):
+        if sett.get('reconciled') and sett.get('blind_box_value') and sett.get('winner_spend'):
             gc = sett.get('grade_counts') or {}
             riv = d.get('rival_summary') or {}
-            all_records.append((
+            live_records.append((
                 float(sett['blind_box_value']),
                 float(d.get('rival_max_bid') or sett['winner_spend']),
                 float(gc.get('Z', 0)),
@@ -830,7 +889,24 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
                 1.0 if riv.get('early_final') else 0.0,
             ))
 
-    for val, spend, zc, cells, items, sc, early in all_records:
+    # 纯实盘优先（>= 15 局对账完整局直接用纯实盘拟合与交叉验证，避免混入旧存档干扰实盘对手分布）
+    use_pure_live = len(live_records) >= 15
+    records = list(live_records) if use_pure_live else [
+        (
+            float(r['blind_box_value']),
+            float(r['winner_spend']),
+            float(r.get('z_count', 0)),
+            float(r.get('total_cells', 100)),
+            float(len(r.get('items', []))),
+            float(r.get('grade_counts', {}).get('S', 0)),
+            0.0,
+        )
+        for r in matches_corpus
+    ] + live_records
+
+    rows_feat: list[list[float]] = []
+    rows_ratio: list[float] = []
+    for val, spend, zc, cells, items, sc, early in records:
         if val <= 0 or spend <= 0:
             continue
         rows_feat.append([
@@ -844,7 +920,7 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
 
     x = np.asarray(rows_feat, dtype=np.float32)
     y = np.asarray(rows_ratio, dtype=np.float32)
-    gkf = GroupKFold(n_splits=5)
+    gkf = GroupKFold(n_splits=min(5, len(y)))
     dummy_groups = np.arange(len(y))
     oof_r = np.zeros_like(y)
     alphas = np.logspace(0.0, 3.5, 16)
@@ -855,6 +931,7 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
         oof_r[val_idx] = np.clip(reg_k.predict((x[val_idx] - mu_k) / sd_k), 0.55, 1.05)
     oof_mae = float(np.mean(np.abs(oof_r - y)))
     baseline_mae = float(np.mean(np.abs(float(np.mean(y)) - y)))
+    cv_passed = bool(oof_mae < baseline_mae - 0.005)
 
     mu = x.mean(axis=0)
     sd = np.maximum(1e-3, x.std(axis=0))
@@ -872,6 +949,8 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
         opset_version=14,
     )
     (out_dir / 'rival_predictor_meta.json').write_text(json.dumps({
+        'train_scope': 'pure_live' if use_pure_live else 'combined',
+        'cv_passed': cv_passed,
         'mean': mu.tolist(),
         'std': sd.tolist(),
         'samples': len(y),
@@ -880,9 +959,12 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     }, ensure_ascii=False, indent=2), encoding='utf-8')
     return {
         'status': 'trained',
+        'train_scope': 'pure_live' if use_pure_live else 'combined',
+        'cv_passed': cv_passed,
         'samples': int(len(y)),
         'oof_mae_ratio': round(oof_mae, 4),
         'baseline_mean_mae': round(baseline_mae, 4),
+        'mae_delta': round(oof_mae - baseline_mae, 4),
         'model_kb': round(onnx_path.stat().st_size / 1024, 1),
     }
 
@@ -912,8 +994,8 @@ def main() -> int:
         report = json.loads(report_path.read_text(encoding='utf-8'))
         report['r1_embedder'] = r1
     else:
-        x_cal, y_cal, p50_cal, act_cal, grp_cal, corpus = _build_tabular_datasets(data_dir)
-        r2 = train_r2_calibrator(x_cal, y_cal, p50_cal, act_cal, grp_cal, out_dir)
+        datasets, corpus = _build_tabular_datasets(data_dir)
+        r2 = train_r2_calibrator(datasets, out_dir)
         r3 = train_r3_rival_model(data_dir, corpus, out_dir)
         report = {'r1_embedder': r1, 'r2_calibrator': r2, 'r3_rival': r3}
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

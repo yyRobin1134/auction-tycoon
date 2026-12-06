@@ -176,7 +176,7 @@ class MatchRecorder:
         effective_round = view.round_no if view.round_no is not None else round_no
         if effective_round is not None and effective_round < 4:
             self.early_final = True
-        if view.highest and view.leader_is_self is False and view.highest != self._last_rival_highest:
+        if view.highest and view.leader_is_self is False and view.highest > (self._last_rival_highest or 0):
             self._last_rival_highest = view.highest
             self.rival_bids.append({
                 'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
@@ -386,9 +386,9 @@ def render_match_review(payload: dict) -> str:
     snaps = payload.get('final_snapshots') or []
     if snaps:
         last = snaps[-1]
-        cap = last.get('cap')
-        basis = last.get('basis')
-        spend = last.get('spend') or 100_000
+        cap = next((s.get('cap') for s in reversed(snaps) if s.get('cap') is not None), None)
+        basis = next((s.get('basis') for s in reversed(snaps) if s.get('basis') is not None), None)
+        spend = next((s.get('spend') for s in reversed(snaps) if s.get('spend') is not None), None) or 100_000
         hindsight_cap = (actual - spend) if (actual is not None and spend is not None) else None
         rivals = payload.get('rival_bids') or []
         rival_str = ' → '.join(f'{r["seconds"]}s:{r["amount"]:,}' for r in rivals) or '无'

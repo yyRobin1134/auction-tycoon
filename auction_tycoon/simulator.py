@@ -147,6 +147,13 @@ def load_recorded_matches(matches_dir: Path) -> tuple[BacktestCase, ...]:
         clue_spend = max(0, total_spend - ENTRY_FEE)
         disp = tuple(final['display_range']) if final.get('display_range') else None
         rival_sum = data.get('rival_summary') or {}
+        raw_rivals = [int(r['amount']) for r in (data.get('rival_bids') or []) if r.get('amount')]
+        mono_rivals: list[int] = []
+        for amt in raw_rivals:
+            if not mono_rivals or amt > mono_rivals[-1]:
+                mono_rivals.append(amt)
+        large_jump = (any((b - a) >= 1_000_000 for a, b in zip(mono_rivals, mono_rivals[1:]))
+                      if len(mono_rivals) >= 2 else bool(rival_sum.get('has_large_jump')))
         cases.append(BacktestCase(
             name=path.stem,
             board=_parse_board(final.get('board', [])),
@@ -160,7 +167,7 @@ def load_recorded_matches(matches_dir: Path) -> tuple[BacktestCase, ...]:
             rival_max_bid=data.get('rival_max_bid'),
             own_pnl=settlement.get('own_pnl'),
             early_final=bool(rival_sum.get('early_final') or final.get('early_final')),
-            has_large_jump=bool(rival_sum.get('has_large_jump')),
+            has_large_jump=large_jump,
         ))
     return tuple(cases)
 
@@ -277,13 +284,26 @@ def ev_optimal_bid_cap(
     supported = np.maximum(float(dist.floor), dist.supported)
     p10_sup = weighted_percentile(supported, weights, 0.10)
     p_sup = weighted_percentile(supported, weights, sup_pct)
+    p10_val = weighted_percentile(values, weights, 0.10)
     p50_val = weighted_percentile(values, weights, 0.50)
+
+    eff_p10_sup = p10_sup
+    eff_p_sup = p_sup
+    if dist.cells < 60 and dist.priced:
+        # 低覆盖暗箱按可见格数平滑解除 p10_sup 死锁，避免直接把大块未见区当 0 估值，同时保留 p10_win_pnl 硬下限。
+        cov_t = float(np.clip((dist.cells - 25) / 22.0, 0.0, 1.0))
+        low_cov_factor = 0.65 + (0.88 - 0.65) * cov_t
+        total_w = float(weights.sum()) or 1.0
+        unseen_z_exp = float((dist.unseen_z_price * weights).sum() / total_w)
+        eff_p10_sup = max(eff_p10_sup, round(max(0.0, p10_val - 0.5 * unseen_z_exp) * low_cov_factor))
+        eff_p_sup = max(eff_p_sup, round(max(0.0, p10_val - 0.35 * unseen_z_exp) * low_cov_factor))
+
     hard_tail_limit = max(
         0,
         min(
             balance,
-            p10_sup - cost - profit_floor // 2 + max_tail_loss,
-            p_sup - cost - profit_floor + max(0, max_tail_loss),
+            eff_p10_sup - cost - profit_floor // 2 + max_tail_loss,
+            eff_p_sup - cost - profit_floor + max(0, max_tail_loss),
             p50_val - cost - profit_floor,
         ),
     )
@@ -302,15 +322,21 @@ def ev_optimal_bid_cap(
         rivals = np.maximum(rivals, float(rival_highest))
     pass_comp = np.maximum(0.0, (rivals - values[:, None]) // 4.0)
 
+    candidates = [int(cand) for cand in VOI_BID_GRID if 0 < int(cand) <= hard_tail_limit]
+    if hard_tail_limit >= STARTING_BID:
+        ht_int = int(hard_tail_limit)
+        if ht_int not in candidates:
+            candidates.append(ht_int)
+        tail_floor = _grid_floor(ht_int)
+        for step in range(tail_floor + 100_000, ht_int + 1, 100_000):
+            if step not in candidates:
+                candidates.append(step)
+        candidates.sort()
+
     best_cap = 0
     best_ev = float(np.sum(probs[:, None] * (pass_comp - cost)) / rivals.shape[1])
-    for cand in VOI_BID_GRID:
-        c = int(cand)
-        if c == 0:
-            continue
-        if c > hard_tail_limit:
-            break
-        # 赢牌实付按当前挡位估计（至多不超过 c），评估边际加价期望收益。
+    for c in candidates:
+        # 赢牌实付按当前挡位估计（至多不超过 c），评估边际加价期望收益；仅当严格提升 EV 时才加档。
         pay = np.minimum(float(c), np.maximum(float(STARTING_BID), rivals))
         win_pnl = values[:, None] - pay - cost
         lose_pnl = pass_comp - cost
@@ -320,7 +346,7 @@ def ev_optimal_bid_cap(
         p10_win_pnl = weighted_percentile(values - c - cost, weights, 0.10)
         if p10_win_pnl < -max_tail_loss:
             continue
-        if ev >= best_ev:
+        if ev > best_ev + 1e-6:
             best_ev = ev
             best_cap = c
     return best_cap
