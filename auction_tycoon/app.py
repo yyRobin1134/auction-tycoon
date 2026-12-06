@@ -459,6 +459,8 @@ class AuctionApp(ZApplication):
             return self.round_wait(wait_round_time=0.24)
         ready_to_continue = view.phase == 'public'
         if view.phase == 'buy':
+            if self.maybe_open_pre_buy_clues(view, previous, captured_at):
+                return self.round_wait(wait_round_time=0.24)
             ready_to_continue = self.handle_clue(view, previous, captured_at)
         if self.maybe_open_clues(view, previous, captured_at):
             return self.round_wait(wait_round_time=0.24)
@@ -839,6 +841,27 @@ class AuctionApp(ZApplication):
             return False
         self.scanned_clues.add(key)
         self.clue_scan = monotonic(), 0
+        return True
+
+    def maybe_open_pre_buy_clues(self, view: View, previous: View | None, captured_at: float) -> bool:
+        """每轮 buy 选卡决策前先扫一次「已有线索」，确保开局角色技能/系统赠送线索已并入 known_facts。"""
+        if (view.phase != 'buy' or not self.limits.auto_actions or not view.open_clues
+                or view.seconds is None or view.seconds < 10
+                or self.bought or self.pending_purchase is not None or view.purchases
+                or self.pending_adjustment is not None or self.pending_bid is not None):
+            return False
+        key = ('pre_buy', view.round_no or self.last_round_no or 0)
+        if key in self.scanned_clues:
+            return False
+        if (previous is None or previous.phase != 'buy'
+                or (view.round_no is not None and previous.round_no != view.round_no)):
+            return True
+        if not self.click(view.open_clues, captured_at):
+            return False
+        self.scanned_clues.add(key)
+        self.clue_scan = monotonic(), 0
+        log.info('第%s回合买卡前先扫描「已有线索」（倒计时 %s 秒）',
+                 view.round_no or self.last_round_no or '未识别', view.seconds)
         return True
 
     def maybe_continue(self, view: View, previous: View | None, captured_at: float) -> None:

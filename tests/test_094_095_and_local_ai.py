@@ -503,6 +503,172 @@ class Test094095AndLocalAi(unittest.TestCase):
                                tuple((r, c) for r in range(4, 7) for c in range(5, 7)), True, True)
             self.assertIsNone(recognize_revealed(fake_frame, z_clue, embedder=emb))
 
+    def test_t5_pre_buy_clue_panel_scan_order_and_timing(self) -> None:
+        from dataclasses import replace as dc_replace
+        from unittest.mock import patch
+        from auction_tycoon.screen import View
+
+        img = np.zeros((1080, 1920, 3), dtype=np.uint8)
+        clicks: list[tuple[int, int]] = []
+        handle_calls: list[tuple[Fact, ...]] = []
+
+        class DummyWin:
+            is_win_active = True
+
+        class DummyCtrl:
+            is_game_window_ready = True
+            background_mode = False
+            game_win = DummyWin()
+
+            @staticmethod
+            def click(point, press_time=0.03):
+                clicks.append((point.x, point.y))
+                return True
+
+        class DummyRunCtx:
+            is_context_pause = False
+            is_context_stop = False
+
+        class DummyOcr:
+            @staticmethod
+            def run_ocr(*args, **kwargs):
+                return {}
+
+            @staticmethod
+            def run_ocr_single_line(crop, threshold=0.8):
+                return ''
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data_dir = Path(tmp)
+
+            class DummyCtx:
+                controller = DummyCtrl()
+                run_context = DummyRunCtx()
+                ocr = DummyOcr()
+
+                @staticmethod
+                def get_plugin_data_dir(app_id: str) -> Path:
+                    return data_dir
+
+            app = AuctionApp(DummyCtx(), AuctionConfig(0, 'auction_tycoon'))
+            app.handle_init()
+            app.limits = dc_replace(app.limits, auto_actions=True)
+            app.screenshot = lambda: img
+
+            buy_v1 = View('buy', Evidence(), round_no=1, seconds=29, spend=0, balance=10_000_000,
+                          open_clues=(1210, 1005))
+            buy_v2 = dc_replace(buy_v1, seconds=28)
+            panel_v = View('unknown', Evidence(), detail_close=(1773, 64), clue_panel=True)
+            buy_v3 = dc_replace(buy_v1, seconds=26)
+            views = iter((buy_v1, buy_v2, panel_v, panel_v, buy_v3))
+            tac_fact = Fact('category', '战术装备', 'complete', 1)
+
+            def fake_facts(words, *, clue_panel=False):
+                return (tac_fact,) if clue_panel else ()
+
+            def fake_handle(view, previous, captured_at):
+                handle_calls.append(app.known_facts)
+                return False
+
+            with patch('auction_tycoon.app.read_view', side_effect=lambda *a, **kw: next(views)), \
+                 patch('auction_tycoon.app.read_board', return_value=()), \
+                 patch('auction_tycoon.app.read_fact_details', side_effect=fake_facts), \
+                 patch.object(app, 'handle_clue', side_effect=fake_handle):
+                # 1) 进入第 1 回合 buy 首帧先等待稳态，不抢跑 handle_clue。
+                app.read_auction()
+                self.assertEqual(clicks, [])
+                self.assertEqual(handle_calls, [])
+                # 2) 第 2 帧倒计时 28s>=10s 时先点开「已有线索」，依然不进 handle_clue。
+                app.read_auction()
+                self.assertEqual(clicks, [(1210, 1005)])
+                self.assertEqual(handle_calls, [])
+                # 3-4) 扫描面板读入开局「战术装备 complete」线索并关闭面板。
+                app.read_auction()
+                app.read_auction()
+                self.assertIn(tac_fact, app.known_facts)
+                self.assertEqual(clicks, [(1210, 1005), (1773, 64)])
+                # 5) 第 5 帧真正进入 handle_clue 时已带着战术 complete 线索参与决策。
+                app.read_auction()
+                self.assertEqual(len(handle_calls), 1)
+                self.assertIn(tac_fact, handle_calls[0])
+
+            # 倒计时不足 10 秒时不再强开预扫描以免耽误买卡时机。
+            tight_buy = View('buy', Evidence(), round_no=2, seconds=8, spend=0, balance=10_000_000,
+                             open_clues=(1210, 1005))
+            self.assertFalse(app.maybe_open_pre_buy_clues(tight_buy, tight_buy, monotonic()))
+
+    def test_t5_1127_complete_tactical_skipped_and_high_spread_complete_bought(self) -> None:
+        from auction_tycoon.voi import evaluate_clue_voi
+
+        # 复现 11:27 第 1 回合盘面：全部 5 件战术装备（S 2x2, S 1x1 x2, B 2x1, C 2x1）且已知 complete。
+        board_1127 = (
+            _solid(0, 0, 2, 2, 'S', '战术装备'),
+            _solid(0, 2, 1, 1, 'S', '战术装备'),
+            _solid(0, 3, 1, 1, 'S', '战术装备'),
+            _solid(1, 2, 2, 1, 'B', '战术装备'),
+            _solid(2, 0, 2, 1, 'C', '战术装备'),
+        )
+        facts_1127 = (Fact('category', '战术装备', 'complete', 1),)
+        dist_1127 = simulate_board_scenarios(board_1127, facts_1127, self.catalog)
+        bv_1127 = summarize_distribution(dist_1127)
+        clues_1127 = (
+            Clue(0, '战术装备类藏品的总价值为', 6_000, (100, 100)),
+            Clue(1, '随机显示2件藏品的品类', 6_000, (101, 100)),
+            Clue(2, '随机显示1件藏品的轮廓', 6_000, (102, 100)),
+        )
+        plan_1127 = select_clue_plan(
+            clues_1127, clues_1127, bv_1127.cells, board_1127, facts_1127, bv_1127, dist_1127, self.catalog,
+            remaining=100_000, clue_budget=100_000,
+        )
+        self.assertTrue(plan_1127.used_voi)
+        self.assertEqual(plan_1127.voi_evals[0].voi, 0)
+        self.assertLess(plan_1127.voi_evals[0].net_value, 0)
+        self.assertNotEqual(plan_1127.chosen.slot if plan_1127.chosen else -1, 0)
+        solo_plan = select_clue_plan(
+            (clues_1127[0],), (clues_1127[0],), bv_1127.cells, board_1127, facts_1127, bv_1127, dist_1127, self.catalog,
+            remaining=100_000, clue_budget=100_000,
+        )
+        self.assertIsNone(solo_plan.chosen)
+
+        # 对照：当 complete 品类内部仍含未定价 Z 级 + 高价差多件 S 时，总价卡仍应获高 VOI 买入。
+        board_high = (
+            _solid(0, 0, 2, 3, 'Z', '音像文件'),
+            _solid(0, 2, 2, 3, 'S', '音像文件'),
+            _solid(0, 4, 1, 2, 'S', '音像文件'),
+            _solid(2, 4, 2, 2, 'A', '工业物资'),
+        )
+        facts_high = (Fact('category', '音像文件', 'complete', 1),)
+        dist_high = simulate_board_scenarios(board_high, facts_high, self.catalog)
+        ev_audio = evaluate_clue_voi('音像文件类藏品的总价值为', 6_000, dist_high, board_high, facts_high, self.catalog)
+        self.assertGreater(ev_audio.net_value, 10_000)
+
+    def test_t5_unfinished_high_value_category_total_voi(self) -> None:
+        from auction_tycoon.voi import evaluate_clue_voi
+
+        board_1127 = (
+            _solid(0, 0, 2, 2, 'S', '战术装备'),
+            _solid(0, 2, 1, 1, 'S', '战术装备'),
+            _solid(0, 3, 1, 1, 'S', '战术装备'),
+            _solid(1, 2, 2, 1, 'B', '战术装备'),
+            _solid(2, 0, 2, 1, 'C', '战术装备'),
+        )
+        facts = (Fact('category', '战术装备', 'complete', 1),)
+        dist = simulate_board_scenarios(board_1127, facts, self.catalog)
+        bv = summarize_distribution(dist)
+        ev_open = evaluate_clue_voi('收藏纪念类藏品的总价值为', 6_000, dist, board_1127, facts, self.catalog)
+        self.assertGreater(ev_open.voi, 10_000)
+        self.assertGreater(ev_open.net_value, 4_000)
+        clues = (
+            Clue(0, '收藏纪念类藏品的总价值为', 6_000, (100, 100)),
+            Clue(1, '随机显示1件藏品的轮廓', 6_000, (101, 100)),
+        )
+        plan = select_clue_plan(
+            clues, clues, bv.cells, board_1127, facts, bv, dist, self.catalog,
+            remaining=100_000, clue_budget=100_000,
+        )
+        self.assertIsNotNone(plan.chosen)
+        self.assertEqual(plan.chosen.slot, 0)
+
 
 if __name__ == '__main__':
     unittest.main()

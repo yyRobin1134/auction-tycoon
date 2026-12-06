@@ -341,20 +341,46 @@ def _partition_keys_for_clue(
             if group in dist.closed_categories:
                 return None, f'category_{group}_closed', True
             if metric is None and '轮廓' in line:
+                if group in dist.complete_categories:
+                    return None, f'category_{group}_outline_complete', True
                 return _reveal_key_groups(3, True, False, False, False, dist, context), f'category_{group}_outline', True
             mask = dist.categories == group
-            c_frac = context.cat_cell_shares.get(group, 0.0) / max(context.total_cell_weight, 1.0)
-            v_frac = context.cat_val_shares.get(group, 0.0) / max(context.total_val_weight, 1.0)
+            is_complete = group in dist.complete_categories
+            if is_complete:
+                if metric in ('count', 'cells'):
+                    return None, f'category_{group}_{metric}_complete', True
+                if metric in ('total', 'per_item', 'per_cell'):
+                    if all(item.exact_price is not None for item in board if item.category == group):
+                        return None, f'category_{group}_{metric}_known', True
+                    keys = [round(float((dist.corrected[s] * mask[s]).sum()) / 200_000) for s in range(SCENARIOS)]
+                    return keys, f'category_{group}_{metric}', True
+
+            open_cw = sum(context.cat_cell_shares.get(c, 0.0) for c in CATEGORIES if c not in dist.complete_categories)
+            open_vw = sum(context.cat_val_shares.get(c, 0.0) for c in CATEGORIES if c not in dist.complete_categories)
+            c_frac = context.cat_cell_shares.get(group, 0.0) / max(open_cw or context.total_cell_weight, 1.0)
+            v_frac = context.cat_val_shares.get(group, 0.0) / max(open_vw or context.total_val_weight, 1.0)
             if metric in ('total', 'per_item', 'per_cell'):
-                keys = []
-                for s in range(SCENARIOS):
-                    zv = sum(
+                board_g = np.array([float((dist.corrected[s] * mask[s]).sum()) for s in range(SCENARIOS)], dtype=float)
+                z_g = np.array([
+                    sum(
                         dist.unseen_z_price[s] / max(1, dist.unseen_z_count[s])
                         for slot in range(int(dist.unseen_z_count[s]))
                         if dist.unseen_z_cats[s, slot] == group
                     )
-                    keys.append(round(float(((dist.corrected[s] * mask[s]).sum() + zv + dist.non_z_missing[s] * dist.non_z_density * v_frac) / 450_000)))
-                return keys, f'category_{group}_{metric}', True
+                    for s in range(SCENARIOS)
+                ], dtype=float)
+                base_nz = 0.75 * (dist.non_z_missing * dist.non_z_density) + 0.25 * context.nz_grade_values.sum(axis=1)
+                open_count = sum(1 for c in CATEGORIES if c not in dist.complete_categories and c not in dist.closed_categories)
+                if open_count <= 1 or v_frac >= 0.99:
+                    return [round(float(board_g[s] + z_g[s] + base_nz[s]) / 450_000) for s in range(SCENARIOS)], f'category_{group}_{metric}', True
+                rng = np.random.default_rng(9400 + (CATEGORIES.index(group) if group in CATEGORIES else 0))
+                alpha_g = max(0.5, v_frac * 10.0)
+                alpha_rest = max(0.5, (1.0 - v_frac) * 10.0)
+                draws = []
+                for _ in range(4):
+                    share = rng.dirichlet((alpha_g, alpha_rest), size=SCENARIOS)[:, 0]
+                    draws.append([round(float(board_g[s] + z_g[s] + base_nz[s] * share[s]) / 450_000) for s in range(SCENARIOS)])
+                return draws, f'category_{group}_{metric}', True
             if metric in ('count', 'cells'):
                 return [round(float((dist.item_cells[s] * mask[s]).sum() + dist.non_z_missing[s] * c_frac)) // 5
                         for s in range(SCENARIOS)], f'category_{group}_{metric}', True
