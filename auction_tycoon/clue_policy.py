@@ -250,6 +250,19 @@ class ClueSelectionPlan:
     used_voi: bool
 
 
+def _is_opening_map_clue(title: str, priority: int, ev: VoiEvaluation | None) -> bool:
+    """判断是否为第 1 回合极低覆盖下可购的非冗余开图卡（全品类/全品质轮廓或 >=3 件多件揭示卡）。"""
+    if priority < 2:
+        return False
+    if ev is not None and any(ev.kind.endswith(s) for s in ('_known', '_absent', '_complete', '_closed', '_impossible')):
+        return False
+    line = clue_title_key(title)
+    if '随机显示' in line:
+        return clue_reveal_count(line) >= 3
+    scope = clue_scope(line)
+    return scope is not None and question_metric(line) is None and '轮廓' in line and '最高' not in line
+
+
 def select_clue_plan(
     clues: tuple[Clue, ...], eligible: tuple[Clue, ...], visible: int,
     board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...], board_value: BoardValue | None,
@@ -351,9 +364,12 @@ def select_clue_plan(
     enriched = dict(assessments)
     fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
     all_modeled_negative = used_voi and not any(ev.supported and ev.net_value > 0 for ev in voi_evals.values())
+    opening_blind_floor = bool(round_no == 1 and visible < 20 and all_modeled_negative and not low_value_late_stop)
+    opening_floor_cap = min(6_000, clue_budget)
     for row in clues:
         l_prio, l_reason, l_limit = assessments[row.text]
         ev = voi_evals[row.slot]
+        opening_eligible = opening_blind_floor and row.price <= opening_floor_cap and _is_opening_map_clue(row.text, l_prio, ev)
         if l_prio == 0:
             priorities[row.text] = 0
             sort_keys[row.slot] = (0, 0, -row.price, -row.slot)
@@ -361,22 +377,35 @@ def select_clue_plan(
             priorities[row.text] = min(5, max(l_prio, 1 + ev.voi // 20_000)) if ev.net_value > 0 else max(1, l_prio)
             lim = min(clue_budget, ev.voi)
             reason_txt = f'{ev.reason}｜{l_reason}'
+            if opening_eligible:
+                floor_lim = min(l_limit, opening_floor_cap) if l_limit is not None else opening_floor_cap
+                if floor_lim > lim:
+                    lim = floor_lim
+                    priorities[row.text] = max(priorities[row.text], l_prio)
+                    reason_txt = f'{reason_txt}｜第1回合极低覆盖开图保底（限价 {lim:,}）'
             if low_value_late_stop and ev.net_value < 20_000:
                 lim = min(lim, late_stop_cap)
                 reason_txt = f'{reason_txt}｜确认无Z低值盒第{round_no}轮早停限价 {lim:,}'
             price_limits[row.text] = lim
-            sort_keys[row.slot] = (2, ev.net_value, ev.voi, -row.price, -row.slot)
+            sort_keys[row.slot] = (
+                2, ev.net_value, ev.voi, 1 if '随机' not in row.text else 0,
+                clue_reveal_count(row.text), l_prio, -row.price, -row.slot,
+            )
             enriched[row.text] = (priorities[row.text], reason_txt, lim)
         else:
             # 消除兜底逆向淘汰：若同轮已建模卡片净值全为负，低优先级未建模冷门卡不再放行高额兜底。
-            if low_value_late_stop or (all_modeled_negative and l_prio <= 2):
+            if opening_eligible:
+                capped = min(l_limit, opening_floor_cap) if l_limit is not None else opening_floor_cap
+            elif low_value_late_stop or (all_modeled_negative and l_prio <= 2):
                 cap_base = late_stop_cap
                 capped = min(l_limit, cap_base) if l_limit is not None else cap_base
             else:
                 capped = min(l_limit, fallback_limit) if l_limit is not None else fallback_limit
             priorities[row.text] = l_prio
             price_limits[row.text] = capped
-            if low_value_late_stop:
+            if opening_eligible:
+                enriched[row.text] = (l_prio, f'{l_reason}（第1回合极低覆盖开图保底，限价 {capped:,}）', capped)
+            elif low_value_late_stop:
                 enriched[row.text] = (l_prio, f'{l_reason}（确认无Z低值盒第{round_no}轮早停省预算，限价 {capped:,}）', capped)
             elif 'VOI 不可建模' not in l_reason:
                 enriched[row.text] = (l_prio, f'{l_reason}（VOI 不可建模，按兜底限价 {capped:,}）', capped)

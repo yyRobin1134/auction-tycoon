@@ -370,19 +370,26 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
             continue
 
         for img in crop_imgs:
-            if len(c_indices) == 1:
-                best_idx = c_indices[0]
-            else:
-                # 多外观同价类按中心像素相关性将真实裁图挂到最相似的图鉴外观类
-                center = preprocess_crop_tensor([img], size=64)[0]
-                best_idx = min(
-                    c_indices,
-                    key=lambda idx: float(np.mean(np.abs(
-                        preprocess_crop_tensor([classes[idx]['catalog_icon']], size=64)[0] - center
-                    ))),
-                )
+            _, _, cw, ch, _ = key
+            rots = [img, cv2.rotate(img, cv2.ROTATE_180)]
+            if cw == ch:
+                rots.extend([cv2.rotate(img, cv2.ROTATE_90_CLOCKWISE), cv2.rotate(img, cv2.ROTATE_90_COUNTERCLOCKWISE)])
+            rot_tensors = [(r_img, preprocess_crop_tensor([r_img], size=64)[0]) for r_img in rots]
+            best_idx, aligned_img, _ = min(
+                (
+                    (
+                        idx, r_img,
+                        float(np.mean(np.abs(
+                            preprocess_crop_tensor([classes[idx]['catalog_icon']], size=64)[0] - r_tensor
+                        ))),
+                    )
+                    for idx in c_indices
+                    for r_img, r_tensor in rot_tensors
+                ),
+                key=lambda item: item[2],
+            )
             target_cls = classes[best_idx]
-            target_cls['crops'].append(img)
+            target_cls['crops'].append(aligned_img)
             fused_crop_count += 1
 
     # 多图实拍类各抽 1 张作严格留出集

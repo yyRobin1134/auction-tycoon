@@ -49,6 +49,7 @@ class VoiContext:
     total_cell_weight: float
     cat_val_shares: Mapping[str, float]
     total_val_weight: float
+    cat_grade_vals: Mapping[str, tuple[float, ...]]
     reveal_noises: tuple[np.ndarray, ...]
 
 
@@ -95,12 +96,15 @@ def _pnl_matrix(
 
 def _non_z_composition(
     dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
-) -> tuple[np.ndarray, np.ndarray, dict[str, float], dict[str, float], float, dict[str, float], float, np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, dict[str, float], dict[str, float], float, dict[str, float], float, dict[str, tuple[float, ...]], np.ndarray, np.ndarray]:
     """为未见非 Z 占格抽样品质构成与单品质量方差，识别无 Z 高 S 右尾行情。"""
     nz_cat = dist.non_z_catalog or tuple(row for row in catalog if row.grade != 'Z')
     by_grade: dict[str, list[Collectible]] = defaultdict(list)
+    cat_g_val: dict[str, list[float]] = {cat: [0.0] * len(_NON_Z_GRADES) for cat in CATEGORIES}
     for row in nz_cat:
         by_grade[row.grade].append(row)
+        if row.grade in _NON_Z_GRADES and row.category in cat_g_val:
+            cat_g_val[row.category][_NON_Z_GRADES.index(row.grade)] += row.price
     full_densities: dict[str, float] = {}
     for grade in _NON_Z_GRADES:
         rows = [row for row in catalog if row.grade == grade]
@@ -141,13 +145,14 @@ def _non_z_composition(
     base_dens = float((base_mix * dens_arr).sum())
     delta_v = nz_grade_values.sum(axis=1) - dist.non_z_missing * base_dens
     avg_cells_arr = np.array([g_avg_cells.get(grade, 3.0) for grade in _NON_Z_GRADES], dtype=float)
-    return nz_cells, avg_cells_arr, full_densities, cat_cells, tot_cw, cat_vals, tot_vw, delta_v, nz_grade_values
+    cat_grade_shares = {cat: tuple(vals) for cat, vals in cat_g_val.items()}
+    return nz_cells, avg_cells_arr, full_densities, cat_cells, tot_cw, cat_vals, tot_vw, cat_grade_shares, delta_v, nz_grade_values
 
 
 def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
                       cost: int = ENTRY_FEE + 12_000) -> VoiContext:
     """构建本轮复用的 VOI 上下文，将多张线索的并行评估压缩到毫秒级。"""
-    nz_cells, avg_cells, densities, cat_cells, tot_cw, cat_vals, tot_vw, delta_v, nz_grade_values = _non_z_composition(dist, catalog)
+    nz_cells, avg_cells, densities, cat_cells, tot_cw, cat_vals, tot_vw, cat_grade_vals, delta_v, nz_grade_values = _non_z_composition(dist, catalog)
     base_values = _unclipped_values(dist)
     values = np.maximum(float(dist.floor), base_values + delta_v)
     seen_z = (dist.qualities == 'Z').any(axis=1) if dist.qualities.shape[1] else np.zeros(len(values), dtype=bool)
@@ -166,6 +171,7 @@ def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ..
         total_cell_weight=tot_cw,
         cat_val_shares=cat_vals,
         total_val_weight=tot_vw,
+        cat_grade_vals=cat_grade_vals,
         reveal_noises=reveal_noises,
     )
 
@@ -307,7 +313,37 @@ def _partition_keys_for_clue(
             if metric is None and '轮廓' in line:
                 if group in dist.accounted_grades and all(item.outline_confirmed for item in board if item.grade == group):
                     return None, f'grade_{group}_outline_known', True
-                return _reveal_key_groups(clue_reveal_count(line) or 3, True, False, False, False, dist, context), f'grade_{group}_outline', True
+                mask = dist.qualities == group
+                if group == 'Z':
+                    z_vals = np.array([
+                        float((dist.corrected[s] * mask[s]).sum() + dist.unseen_z_price[s])
+                        for s in range(SCENARIOS)
+                    ], dtype=float)
+                    z_cnts = [
+                        min(2, int((mask[s].sum() if mask.shape[1] else 0) + dist.unseen_z_count[s]))
+                        for s in range(SCENARIOS)
+                    ]
+                    if np.ptp(z_vals) <= 0 and len(set(z_cnts)) <= 1:
+                        return None, f'grade_{group}_outline_known', True
+                    edges = np.quantile(z_vals, np.linspace(0, 1, 5))
+                    ks = [(z_cnts[s], int(np.searchsorted(edges[1:-1], z_vals[s]))) for s in range(SCENARIOS)]
+                    return ks, 'grade_Z_outline', True
+                gi = _NON_Z_GRADES.index(group)
+                dens = context.nz_densities.get(group, 0.0)
+                board_cells = (dist.item_cells * mask).sum(axis=1) if mask.shape[1] else np.zeros(SCENARIOS, dtype=float)
+                board_val = (dist.corrected * mask).sum(axis=1) if mask.shape[1] else np.zeros(SCENARIOS, dtype=float)
+                g_shape = (board_cells + context.nz_cells_grade[:, gi]) * dens
+                g_val = board_val + context.nz_grade_values[:, gi]
+                base_g = 0.35 * g_val + 0.65 * g_shape
+                if float(np.std(base_g)) <= 0:
+                    return None, f'grade_{group}_outline_known', True
+                g_std = max(float(np.std(0.65 * (g_val - g_shape))), 150_000.0)
+                draws = []
+                for noise in context.reveal_noises:
+                    obs = base_g + noise * g_std
+                    edges = np.quantile(obs, np.linspace(0, 1, 5))
+                    draws.append([int(np.searchsorted(edges[1:-1], x)) for x in obs])
+                return draws, f'grade_{group}_outline', True
             if group == 'Z':
                 mask = dist.qualities == 'Z'
                 if metric == 'count':
@@ -343,7 +379,44 @@ def _partition_keys_for_clue(
             if metric is None and '轮廓' in line:
                 if group in dist.complete_categories:
                     return None, f'category_{group}_outline_complete', True
-                return _reveal_key_groups(3, True, False, False, False, dist, context), f'category_{group}_outline', True
+                mask = dist.categories == group
+                dens_arr = np.array([context.nz_densities.get(g, 0.0) for g in _NON_Z_GRADES], dtype=float)
+                open_cats = [c for c in CATEGORIES if c not in dist.complete_categories]
+                tot_gv = np.array([
+                    sum((context.cat_grade_vals.get(c) or (0.0,) * 4)[gi] for c in open_cats) or 1.0
+                    for gi in range(len(_NON_Z_GRADES))
+                ], dtype=float)
+                cat_gv = np.asarray(context.cat_grade_vals.get(group) or (0.0,) * 4, dtype=float)
+                gf = cat_gv / tot_gv
+                board_g = (dist.corrected * mask).sum(axis=1) if mask.shape[1] else np.zeros(SCENARIOS, dtype=float)
+                z_hits = np.array([
+                    (int((dist.qualities[s][mask[s]] == 'Z').sum()) if mask.shape[1] else 0)
+                    + sum(1 for sl in range(int(dist.unseen_z_count[s])) if dist.unseen_z_cats[s, sl] == group)
+                    for s in range(SCENARIOS)
+                ], dtype=int)
+                z_g = np.array([
+                    sum(
+                        dist.unseen_z_price[s] / max(1, dist.unseen_z_count[s])
+                        for sl in range(int(dist.unseen_z_count[s]))
+                        if dist.unseen_z_cats[s, sl] == group
+                    )
+                    for s in range(SCENARIOS)
+                ], dtype=float)
+                nz_shape = (context.nz_cells_grade * dens_arr[None, :] * gf[None, :]).sum(axis=1)
+                nz_full = (context.nz_grade_values * gf[None, :]).sum(axis=1)
+                base_sig = board_g + z_g + 0.35 * nz_full + 0.65 * nz_shape
+                if float(np.std(base_sig)) <= 0 and int((z_hits > 0).sum()) == 0:
+                    return None, f'category_{group}_outline_known', True
+                sig_std = max(float(np.std(0.65 * (nz_full - nz_shape))), 150_000.0)
+                draws = []
+                for noise in context.reveal_noises:
+                    obs = base_sig + noise * sig_std
+                    edges = np.quantile(obs, np.linspace(0, 1, 5))
+                    draws.append([
+                        (min(1, int(z_hits[s])), int(np.searchsorted(edges[1:-1], obs[s])))
+                        for s in range(SCENARIOS)
+                    ])
+                return draws, f'category_{group}_outline', True
             mask = dist.categories == group
             is_complete = group in dist.complete_categories
             if is_complete:

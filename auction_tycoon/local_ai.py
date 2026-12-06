@@ -195,10 +195,12 @@ class OnnxItemEmbedder:
     ) -> EmbeddingMatch | None:
         if crop is None or not isinstance(crop, np.ndarray) or crop.ndim != 3 or crop.size == 0:
             return None
-        dim_specs: list[tuple[np.ndarray, int, int]] = [(crop, width, height)]
-        if width != height:
-            dim_specs.append((cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE), height, width))
-            dim_specs.append((cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE), height, width))
+        dim_specs: list[tuple[np.ndarray, int, int]] = [
+            (crop, width, height),
+            (cv2.rotate(crop, cv2.ROTATE_180), width, height),
+            (cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE), height, width),
+            (cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE), height, width),
+        ]
         active_specs: list[tuple[np.ndarray, np.ndarray]] = []
         for view_img, cw, ch in dim_specs:
             mask = (self.grades == grade) & (self.dimensions[:, 0] == cw) & (self.dimensions[:, 1] == ch)
