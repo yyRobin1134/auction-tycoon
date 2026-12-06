@@ -1,9 +1,11 @@
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
 import json
-from time import monotonic, time
+from time import monotonic, sleep, time
 
 from typing import Literal
+
+import numpy as np
 
 from one_dragon.base.geometry.point import Point
 from one_dragon.base.operation.operation_node import operation_node
@@ -11,7 +13,7 @@ from one_dragon.base.operation.operation_round_result import OperationRoundResul
 from one_dragon.utils.log_utils import log
 from zzz_od.application.zzz_application import ZApplication
 
-from .board import BoardItem, read_board, revealed_target_item
+from .board import BoardItem, close_enclosed_dashed_items, read_board, revealed_target_item
 from .clue_policy import assess_clue, qualifies_for_final_bid_buffer, select_clue_plan
 from .config import AuctionConfig
 from .const import APP_ID, APP_NAME
@@ -37,6 +39,8 @@ class PendingBid:
     sent_at: float
     rejected: bool = False
     own_before: int | None = None
+    unchanged_rem_hits: int = 0
+    unchanged_own_hits: int = 0
 
 
 @dataclass(frozen=True)
@@ -108,14 +112,14 @@ def final_prestep_target(
     highest: int, cap: int, draft: int, remaining: int, seconds: int | None,
     has_large_jump: bool, has_large_btn: bool,
 ) -> int | None:
-    """终拍领先时提前预调拟报价（大 headroom 或对手存在大跳价时优先走大步步长）。"""
+    """终拍领先时提前预调拟报价（仅最近大跳价且余次<=2时预调4档，默认保持2档防倒退）。"""
     if seconds is None or cap < STARTING_BID or not remaining:
         return None
     if not (3 <= seconds <= final_bid_window(remaining) + 6):
         return None
     cap_grid = STARTING_BID + (cap - STARTING_BID) // BID_STEP * BID_STEP
     steps_ahead = 4 if (has_large_btn and cap_grid - highest >= 4 * BID_STEP
-                        and (remaining <= 2 or has_large_jump)) else 2
+                        and remaining <= 2 and has_large_jump) else 2
     anticipated = min(cap_grid, highest + steps_ahead * BID_STEP)
     if highest <= draft < anticipated <= cap_grid:
         return anticipated
@@ -314,7 +318,14 @@ class AuctionApp(ZApplication):
                      'match_file': str(match_path) if match_path else None},
                 )
                 if final_summary.reconciled:
+                    self.reconciled_live_count = getattr(self, 'reconciled_live_count', 0) + 1
                     self.extra_atlas = load_incremental_atlas(data_dir)
+                    meta = getattr(getattr(self, 'local_ai', None), 'meta', None) or {}
+                    last_trained = int(meta.get('reconciled_live_count') or (meta.get('r3_rival') or {}).get('samples') or 0)
+                    delta = self.reconciled_live_count - last_trained
+                    if delta >= 10 and delta % 10 == 0:
+                        log.info('本地小 AI 已累计新增 %d 局零残差实盘（总计 %d 局，上次训练 %d 局），建议运行 tools/train_local_ai.py --auto-gate 自动门控重训',
+                                 delta, self.reconciled_live_count, last_trained)
             log.info('结算采集：结果 %s，实值 %s，格数 %d，Z 级 %d 件，对账 %s（差额 %+d），数据已写入 %s',
                      final_summary.outcome or '未知',
                      f'{final_summary.blind_box_value:,}' if final_summary.blind_box_value is not None else '未读到',
@@ -419,7 +430,7 @@ class AuctionApp(ZApplication):
         if view.bid_rejected:
             self.final_anchors = None
             self.handle_bid_rejection(view, previous, captured_at)
-            return self.round_wait(wait_round_time=0.24)
+            return self.round_wait(wait_round_time=0.08)
         if view.clue_panel:
             self.last_seen = monotonic()
             self.collect_evidence(view.evidence, read_fact_details(words, clue_panel=True), ())
@@ -450,7 +461,11 @@ class AuctionApp(ZApplication):
             self.report_purchase_fee(view, previous, captured_at)
         self.update_phase(view)
         self.settle_clue_reservation(view, previous)
-        visible = read_board(screenshot)
+        visible = read_board(
+            screenshot,
+            extra_atlas=getattr(self, 'extra_atlas', None),
+            embedder=getattr(getattr(self, 'local_ai', None), 'embedder', None),
+        )
         visible = self._try_restore_runtime_state(view, visible)
         self.stable_board = visible if visible == self.visible_board else ()
         self.visible_board = visible
@@ -732,7 +747,7 @@ class AuctionApp(ZApplication):
                                    revealed=item.revealed or old.revealed, exact_price=price)
             merged = [old for old in merged if old not in prior]
             merged.append(item)
-        return tuple(sorted(merged, key=lambda item: (item.row, item.col)))
+        return close_enclosed_dashed_items(merged)
 
     def price_revealed_items(self, screenshot, items: tuple[BoardItem, ...]) -> tuple[BoardItem, ...]:
         prior = {item.visible_cells: item for item in self.board}
@@ -987,8 +1002,7 @@ class AuctionApp(ZApplication):
             self.clue_reserved -= self.clue_offer - earlier_offer
             self.clue_offer = earlier_offer
             self.unconfirmed_clue_offer = None
-        if (not self.bid_dialog_closed and view.detail_close is not None and previous is not None
-                and previous.bid_rejected and self.click(view.detail_close, captured_at)):
+        if not self.bid_dialog_closed and view.detail_close is not None and self.click(view.detail_close, captured_at):
             self.bid_dialog_closed = True
             log.info('出价过低：已关闭提示，等待读取最新价格')
 
@@ -1087,6 +1101,7 @@ class AuctionApp(ZApplication):
             view.clues, eligible, visible, self.board, self.known_facts, self.board_value,
             getattr(self, 'scenario_dist', None), self.catalog, remaining,
             self.limits.clue_budget, self.clue_slot, self.clue_offer, decision_cost=decision_cost,
+            round_no=view.round_no or self.last_round_no,
         )
         assessments = plan.assessments
         price_limits = plan.price_limits
@@ -1223,13 +1238,45 @@ class AuctionApp(ZApplication):
                 log.info('终拍已确认扣次，拟提交 %s，屏显剩 %d 次，继续核对最新领先价', f'{sent.amount:,}', remaining)
             return True
 
-        rival_confirmed = (earlier is not None and elapsed >= 2.5 and stable_own and view.own_offer < sent.amount
-                           and (sent.own_before is None or view.own_offer == sent.own_before)
-                           and view.leader_is_self is False and earlier.leader_is_self is False
-                           and view.highest is not None and view.highest >= sent.amount
-                           and earlier.highest is not None and earlier.highest >= sent.amount)
+        # Y3：独立累计 remaining 未变与 own_offer 未变命中数，抗单字段交替丢帧导致长期不重连。
+        rem_unchanged = remaining is not None and remaining == sent.remaining
+        own_unchanged = (view.own_offer is not None and view.own_offer < sent.amount
+                         and (sent.own_before is None or view.own_offer == sent.own_before))
+        rem_hits = 0 if lost_count else (sent.unchanged_rem_hits + (1 if rem_unchanged else 0))
+        own_hits = 0 if view.own_offer == sent.amount else (sent.unchanged_own_hits + (1 if own_unchanged else 0))
+        if rem_hits != sent.unchanged_rem_hits or own_hits != sent.unchanged_own_hits:
+            sent = replace(sent, unchanged_rem_hits=rem_hits, unchanged_own_hits=own_hits)
+            self.pending_bid = sent
+
+        strict_overbid = (
+            earlier is not None
+            and view.highest is not None and earlier.highest is not None
+            and view.highest > sent.amount and earlier.highest > sent.amount
+        )
+        rival_timeout = 0.65 if strict_overbid else 0.80
+        two_frame_rival_over = (
+            earlier is not None and elapsed >= rival_timeout
+            and view.leader_is_self is False and earlier.leader_is_self is False
+            and view.highest is not None and earlier.highest is not None
+            and view.highest >= sent.amount and earlier.highest >= sent.amount
+        )
         own_price_updated = view.own_offer == sent.amount or (earlier is not None and earlier.own_offer == sent.amount)
-        if stable_count and remaining == sent.remaining and not own_price_updated and (sent.rejected or rival_confirmed):
+        two_frame_unchanged = (
+            stable_count and remaining == sent.remaining
+            and stable_own and view.own_offer < sent.amount
+            and (sent.own_before is None or view.own_offer == sent.own_before)
+        )
+        accum_unchanged = (
+            rem_hits >= 2 and own_hits >= 2
+            and (remaining is None or remaining == sent.remaining)
+            and (view.own_offer is None or own_unchanged)
+        )
+        rival_confirmed = two_frame_rival_over and (two_frame_unchanged or accum_unchanged)
+        rejected_confirmed = sent.rejected and (
+            (stable_count and remaining == sent.remaining)
+            or (rem_hits >= 2 and (remaining is None or remaining == sent.remaining))
+        )
+        if not own_price_updated and (rejected_confirmed or rival_confirmed):
             self.pending_bid = None
             self.final_remaining = min(sent.remaining, self.final_remaining + 1)
             self.rejected_final_price = max(self.rejected_final_price, sent.amount)
@@ -1238,42 +1285,78 @@ class AuctionApp(ZApplication):
                      '游戏提示出价过低' if sent.rejected else '榜单本人报价和屏显剩余次数均未变', self.final_remaining)
             return True
 
-        reason = '回执暂不明确，保留本次预扣并继续复核' if elapsed > 2.5 else '等待读回榜单报价和剩余次数'
+        reason = '回执暂不明确，保留本次预扣并继续复核' if elapsed > 0.85 else '等待读回榜单报价和剩余次数'
         self.report_final_wait(reason, view, sent.amount)
         return False
 
+    def _final_bid_cap(self, evidence: Evidence, spend: int | None, balance: int | None) -> int | None:
+        """统一终拍限价计算，供当前帧与上一帧两帧校验共同调用（保留手工 bid_limit 优先）。"""
+        cap = self.limits.cap(evidence, spend, balance)
+        if (cap is None or self.limits.bid_limit > 0 or getattr(self, 'reconciled_live_count', 0) < 15
+                or getattr(self, 'rival_model', None) is None or spend is None
+                or balance is None or getattr(self, 'scenario_dist', None) is None):
+            return cap
+        rm = self.rival_model
+        recorder_rh = self.recorder.rival_max_bid() if hasattr(self, 'recorder') else None
+        rh = max(getattr(self, 'rival_highest', None) or 0, recorder_rh or 0) or None
+        rh_rb = [b['amount'] for b in getattr(self.recorder, 'rival_bids', ())]
+        if rh is not None and rh > (rh_rb[-1] if rh_rb else 0):
+            rh_rb.append(rh)
+        lj = any((b - a) >= 2 * BID_STEP for a, b in zip(rh_rb, rh_rb[1:]))
+        eff_round = self.final_round_no or self.last_round_no
+        early = bool(getattr(self.recorder, 'early_final', False)) or (eff_round is not None and eff_round < 4)
+        estimate = evidence.estimate()
+        r3_center = None
+        r3_shift = 0.0
+        r3_model = getattr(getattr(self, 'local_ai', None), 'rival_predictor', None)
+        r3_meta = (getattr(getattr(self, 'local_ai', None), 'meta', None) or {}).get('r3_rival') or {}
+        if r3_model is not None and r3_meta.get('live_switch_ready'):
+            dist = self.scenario_dist
+            probs = dist.weights / (float(dist.weights.sum()) or 1.0)
+            p50_v = float(estimate[1]) if estimate else float(np.sum(dist.projected * probs))
+            exp_z = float((dist.qualities == 'Z').sum(axis=1).dot(probs) + dist.unseen_z_count.dot(probs))
+            s_share = float((dist.qualities == 'S').sum(axis=1).dot(probs)) / max(1.0, float(dist.items))
+            occ = min(1.0, float(dist.cells + dist.non_z_missing.dot(probs)) / 120.0)
+            r3_feat = np.array([float(np.log1p(p50_v / 1_000_000.0)), exp_z, s_share, occ, 1.0 if early else 0.0], dtype=np.float32)
+            r3_center = r3_model.predict(r3_feat)
+            r3_shift = 0.50
+        ev_cap = ev_optimal_bid_cap(
+            self.scenario_dist, spend, balance,
+            profit_floor=self.limits.profit,
+            rival_spends=rm['spend_quantiles'],
+            rival_ratios=rm['ratio_quantiles'],
+            rival_highest=rh,
+            estimate_ceiling=estimate[1] if estimate else None,
+            early_final=early,
+            has_large_jump=lj,
+            normal_ratio_quantiles=rm.get('normal_ratio_quantiles'),
+            early_ratio_quantiles=rm.get('early_ratio_quantiles'),
+            rival_ratio_center=r3_center,
+            rival_ratio_shift=r3_shift,
+        )
+        return ev_cap if ev_cap is not None else cap
+
     def handle_final(self, view: View, previous: View | None, captured_at: float) -> None:
+        if view.highest and view.leader_is_self is False:
+            self.rival_highest = max(getattr(self, 'rival_highest', None) or 0, view.highest)
         # Clue auctions are settled by the final phase. Use actual spending, not the outstanding reservations.
         spend = ENTRY_FEE + view.spend if view.spend is not None else None
         estimate = view.evidence.estimate()
-        cap = self.limits.cap(view.evidence, spend, view.balance)
-        if (cap is not None and self.limits.bid_limit == 0 and getattr(self, 'reconciled_live_count', 0) >= 15
-                and getattr(self, 'rival_model', None) is not None and spend is not None
-                and view.balance is not None and getattr(self, 'scenario_dist', None) is not None):
-            rm = self.rival_model
-            rh = getattr(self, 'recorder', None).rival_max_bid() if hasattr(self, 'recorder') else None
-            rh_rb = getattr(self.recorder, 'rival_bids', ()) if hasattr(self, 'recorder') else ()
-            lj = any((b['amount'] - a['amount']) >= 2 * BID_STEP for a, b in zip(rh_rb, rh_rb[1:]))
-            ev_cap = ev_optimal_bid_cap(
-                self.scenario_dist, spend, view.balance,
-                profit_floor=self.limits.profit,
-                rival_spends=rm['spend_quantiles'],
-                rival_ratios=rm['ratio_quantiles'],
-                rival_highest=rh,
-                estimate_ceiling=estimate[1] if estimate else None,
-                early_final=bool(getattr(self.recorder, 'early_final', False)),
-                has_large_jump=lj,
-                normal_ratio_quantiles=rm.get('normal_ratio_quantiles'),
-                early_ratio_quantiles=rm.get('early_ratio_quantiles'),
-            )
-            if ev_cap is not None:
-                cap = ev_cap
+        cap = self._final_bid_cap(view.evidence, spend, view.balance)
         basis = view.evidence.bid_value()
         breakdown = (cap, basis, spend)
         if cap is not None and breakdown != self.last_bid_breakdown:
             self.last_bid_breakdown = breakdown
-            log.info('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
-                     f'{cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
+            ref_cap = self.limits.cap(view.evidence, spend, view.balance)
+            if cap == 0 and ref_cap is not None and ref_cap > 0:
+                recorder_rh = self.recorder.rival_max_bid() if hasattr(self, 'recorder') else None
+                rh_val = max(getattr(self, 'rival_highest', None) or 0, recorder_rh or 0)
+                rh_text = f'{rh_val:,}' if rh_val else '先验区'
+                log.info('自动限价 0（对手 %s 已超风控封顶 %s / EV 转观望吃补偿），计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
+                         rh_text, f'{ref_cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
+            else:
+                log.info('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
+                         f'{cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
         self.recorder.record_final_state(view, cap, basis, spend, self.board_value, self.board, self.known_facts,
                                          scenario_dist=getattr(self, 'scenario_dist', None),
                                          round_no=self.final_round_no or self.last_round_no)
@@ -1307,7 +1390,10 @@ class AuctionApp(ZApplication):
             self.report(report_state, '终拍：当前领先，自动限价 %s', f'{cap:,}')
         preparation = None
         rival_history = getattr(self.recorder, 'rival_bids', ())
-        has_large_jump = any((b['amount'] - a['amount']) >= 2 * BID_STEP for a, b in zip(rival_history, rival_history[1:]))
+        has_large_jump = (
+            len(rival_history) >= 2
+            and (rival_history[-1]['amount'] - rival_history[-2]['amount']) >= 3 * BID_STEP
+        )
         if (target is None and view.leader_is_self is True and view.highest and remaining and cap is not None
                 and self.preparation_failed_at != view.highest and view.draft is not None):
             preparation = final_prestep_target(
@@ -1321,15 +1407,25 @@ class AuctionApp(ZApplication):
                              and view.highest == previous.highest
                              and view.draft == previous.draft)
             rebased = quote_changed and (view.draft != adjustment.before or adjustment.preparing)
+            elapsed_adj = monotonic() - adjustment.sent_at
+            partial_resync = (
+                valid_draft and previous is not None and previous.phase == 'final'
+                and view.draft == previous.draft and view.draft != adjustment.before
+                and elapsed_adj >= 0.75
+            )
             if valid_draft and (view.draft == adjustment.expected or rebased):
                 self.pending_adjustment = None
                 log.info('拟出价调整已读回：%s → %s，倒计时 %s', f'{adjustment.before:,}', f'{view.draft:,}', view.seconds)
-            elif adjustment.preparing and monotonic() - adjustment.sent_at > 1.5:
+            elif partial_resync:
+                self.pending_adjustment = None
+                log.info('拟出价多步调整部分生效：%s → %s（原目标 %s），按最新拟价继续对齐',
+                         f'{adjustment.before:,}', f'{view.draft:,}', f'{adjustment.expected:,}')
+            elif adjustment.preparing and elapsed_adj > 1.5:
                 self.pending_adjustment = None
                 self.preparation_failed_at = adjustment.highest
                 log.info('领先时的拟价准备未读回，继续等最新报价')
                 return
-            elif monotonic() - adjustment.sent_at > 2.5:
+            elif elapsed_adj > 2.5:
                 self.pending_adjustment = None
                 self.final_locked = True
                 log.warning('拟出价调整未能读回，本局停止自动出价')
@@ -1359,7 +1455,7 @@ class AuctionApp(ZApplication):
             self.report_final_wait('等待最高价、领先者和剩余次数稳定', view, target)
             return
         previous_spend = ENTRY_FEE + previous.spend if previous.spend is not None else None
-        previous_cap = self.limits.cap(previous.evidence, previous_spend, previous.balance)
+        previous_cap = self._final_bid_cap(previous.evidence, previous_spend, previous.balance)
         previous_target = next_bid(previous.highest, previous.starting, previous_cap, remaining, own)
         if previous_cap is None or aim > previous_cap or (target is not None and previous_target != target):
             self.report_final_wait('上一帧限价或目标价格未确认', view, aim)
@@ -1371,18 +1467,28 @@ class AuctionApp(ZApplication):
                 return
             if difference >= 4 * BID_STEP and view.add_large is not None:
                 button = view.add_large
-                expected = view.draft + 4 * BID_STEP
-            elif difference >= 3 * BID_STEP and view.add_large is not None and view.draft + 4 * BID_STEP <= previous_cap:
-                # 面对 +150 万压哨跳价，优先走一次大步加价再回退一档，压缩多轮 OCR 读回延迟。
-                button = view.add_large
-                expected = view.draft + 4 * BID_STEP
+                step_delta = 4 * BID_STEP
+                click_count = 1
             else:
                 button = view.add if difference > 0 else view.subtract
-                expected = view.draft + (BID_STEP if difference > 0 else -BID_STEP)
-            if button is not None and self.click(button, captured_at):
+                step_delta = BID_STEP if difference > 0 else -BID_STEP
+                click_count = min(3, max(1, abs(difference) // BID_STEP))
+                if difference > 0:
+                    click_count = min(click_count, max(0, (previous_cap - view.draft) // BID_STEP))
+            sent_clicks = 0
+            if button is not None and click_count >= 1:
+                for step_idx in range(click_count):
+                    if step_idx > 0:
+                        sleep(0.045)
+                    if self.click(button, captured_at):
+                        sent_clicks += 1
+                    else:
+                        break
+            if sent_clicks > 0:
+                expected = view.draft + sent_clicks * step_delta
                 self.pending_adjustment = PendingAdjustment(view.draft, expected, view.highest, monotonic(), target is None)
-                log.info('%s拟出价：%s → %s，倒计时 %s', '领先时准备' if target is None else '已调整',
-                         f'{view.draft:,}', f'{expected:,}', view.seconds)
+                log.info('%s拟出价：%s → %s（连击 %d），倒计时 %s', '领先时准备' if target is None else '已调整',
+                         f'{view.draft:,}', f'{expected:,}', sent_clicks, view.seconds)
             else:
                 self.report_final_wait('调整按钮不可用或点击被拦截', view, target)
         elif (target is not None and remaining and view.seconds <= final_bid_window(remaining) and view.confirm is not None

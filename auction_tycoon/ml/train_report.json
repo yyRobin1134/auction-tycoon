@@ -1,0 +1,140 @@
+{
+  "r1_embedder": {
+    "status": "trained",
+    "classes": 382,
+    "catalog_coverage": "329/329",
+    "z_catalog_coverage": "44/44",
+    "fused_real_crops": 980,
+    "train_seconds": 375.18,
+    "z_hard_top1_acc": 1.0,
+    "z_hard_pairs": 192,
+    "z_min_margin": 0.2948,
+    "z_mean_margin": 0.6378,
+    "holdout_real_crop_acc": 0.9853,
+    "holdout_real_crops": 204,
+    "z_holdout_real_crop_acc": 1.0,
+    "z_holdout_sim080_acc": 1.0,
+    "z_holdout_real_crops": 10,
+    "z_holdout_min_sim": 0.8754,
+    "z_holdout_mean_margin": 0.699,
+    "board_probes": {
+      "board_A_2x1_480000": {
+        "pred": [
+          "A",
+          "工业物资",
+          2,
+          1,
+          480000
+        ],
+        "match": true,
+        "sim": 0.8733,
+        "margin": 0.4311
+      },
+      "board_S_1x2_980000": {
+        "pred": [
+          "S",
+          "收藏纪念",
+          1,
+          2,
+          980000
+        ],
+        "match": true,
+        "sim": 0.9503,
+        "margin": 0.6602
+      },
+      "M01_S_4x3": {
+        "pred": [
+          "S",
+          "收藏纪念",
+          4,
+          3,
+          480000
+        ],
+        "match": true,
+        "sim": 0.9775,
+        "margin": 0.8895
+      },
+      "M03_B_3x2": {
+        "pred": [
+          "B",
+          "战术装备",
+          3,
+          2,
+          55000
+        ],
+        "match": true,
+        "sim": 0.9194,
+        "margin": 0.7936
+      }
+    },
+    "model_kb": 449.7,
+    "proto_kb": 135.0
+  },
+  "r2_calibrator": {
+    "status": "trained",
+    "model_kind": "ridge",
+    "train_scope": "combined_offline",
+    "cv_passed": false,
+    "live_switch_ready": false,
+    "snapshots": 253,
+    "unique_matches": 50,
+    "oof_base_mape": 0.2548,
+    "oof_ridge_mape": 0.2581,
+    "oof_mlp_mape": 0.2775,
+    "oof_cal_mape": 0.2581,
+    "mape_delta": 0.0034,
+    "combined_oof_base_mape": 0.2548,
+    "combined_oof_cal_mape": 0.2581,
+    "pure_live_snapshots": 127,
+    "pure_live_matches": 32,
+    "pure_live_base_mape": 0.1858,
+    "pure_live_ridge_mape": 0.2015,
+    "pure_live_mlp_mape": 0.1977,
+    "pure_live_cv_passed": false,
+    "train_seconds": 0.71,
+    "model_kb": 0.3
+  },
+  "r3_rival": {
+    "status": "trained",
+    "train_scope": "pure_live",
+    "feature_mode": "bid_time",
+    "output_clip": [
+      0.65,
+      1.35
+    ],
+    "cv_passed": false,
+    "live_switch_ready": false,
+    "samples": 34,
+    "oof_mae_ratio": 0.2316,
+    "baseline_mean_mae": 0.2263,
+    "mae_delta": 0.0052,
+    "sim_gate": {
+      "evaluated": true,
+      "bidtime_base_mae": 0.2263,
+      "bidtime_oof_mae": 0.2316,
+      "base_profit": 15826994,
+      "oof_profit": 15826994,
+      "oof_unsafe": 0,
+      "oof_max_loss": 144000,
+      "base_max_loss": 144000
+    },
+    "model_kb": 0.3
+  },
+  "reconciled_live_count": 33,
+  "auto_gate": {
+    "passed": true,
+    "reasons": [],
+    "live_backtest": {
+      "cases": 34,
+      "base_profit": 6730794,
+      "ev_profit": 15826994,
+      "ev_unsafe": 0
+    },
+    "arch_backtest": {
+      "cases": 15,
+      "ev_profit": 6139099,
+      "ev_unsafe": 0
+    },
+    "deployed": true
+  }
+}

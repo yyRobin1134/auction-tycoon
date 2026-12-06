@@ -386,7 +386,9 @@ def render_match_review(payload: dict) -> str:
     snaps = payload.get('final_snapshots') or []
     if snaps:
         last = snaps[-1]
-        cap = next((s.get('cap') for s in reversed(snaps) if s.get('cap') is not None), None)
+        last_cap = next((s.get('cap') for s in reversed(snaps) if s.get('cap') is not None), None)
+        last_nonzero_cap = next((s.get('cap') for s in reversed(snaps) if s.get('cap') not in (None, 0)), None)
+        cap = last_nonzero_cap if last_nonzero_cap is not None else last_cap
         basis = next((s.get('basis') for s in reversed(snaps) if s.get('basis') is not None), None)
         spend = next((s.get('spend') for s in reversed(snaps) if s.get('spend') is not None), None) or 100_000
         hindsight_cap = (actual - spend) if (actual is not None and spend is not None) else None
@@ -394,7 +396,10 @@ def render_match_review(payload: dict) -> str:
         rival_str = ' → '.join(f'{r["seconds"]}s:{r["amount"]:,}' for r in rivals) or '无'
         our_str = ' → '.join(f'{b["amount"]:,}({"成" if b.get("accepted") else "未"})' for b in (payload.get('our_bids') or [])) or '无出价'
         basis_str = f'{basis:,}' if basis else '?'
-        cap_str = f'{cap:,}' if cap is not None else '?'
+        if last_cap == 0 and last_nonzero_cap is not None:
+            cap_str = f'原封顶 {last_nonzero_cap:,}，对手超价后转观望'
+        else:
+            cap_str = f'{cap:,}' if cap is not None else '?'
         hind_str = f'{hindsight_cap:,}' if hindsight_cap is not None else '未知'
         lines.extend([
             f'- 己方终拍计价 `{basis_str}`，自动限价 `{cap_str}`，累计投入 `{spend:,}`',

@@ -1,0 +1,37 @@
+{
+  "train_scope": "pure_live",
+  "feature_mode": "bid_time",
+  "output_clip": [
+    0.65,
+    1.35
+  ],
+  "cv_passed": false,
+  "live_switch_ready": false,
+  "mean": [
+    2.0382866859436035,
+    1.0179146528244019,
+    0.3400428295135498,
+    0.7778310775756836,
+    0.6176470518112183
+  ],
+  "std": [
+    0.2619015574455261,
+    0.9270250201225281,
+    0.16137078404426575,
+    0.08642289787530899,
+    0.4859621822834015
+  ],
+  "samples": 34,
+  "oof_mae_ratio": 0.2316,
+  "baseline_mean_mae": 0.2263,
+  "sim_gate": {
+    "evaluated": true,
+    "bidtime_base_mae": 0.2263,
+    "bidtime_oof_mae": 0.2316,
+    "base_profit": 15826994,
+    "oof_profit": 15826994,
+    "oof_unsafe": 0,
+    "oof_max_loss": 144000,
+    "base_max_loss": 144000
+  }
+}

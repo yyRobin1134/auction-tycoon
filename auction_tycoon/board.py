@@ -3,7 +3,7 @@
 Coordinates are zero-based. Dark cells are unobserved, not necessarily empty.
 A dashed tile reveals a location, but does not establish the item's extent.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import base64
 import zlib
 
@@ -124,7 +124,7 @@ def _board_frame(rgb):
     return all(lo <= np.median(gray[y1:y2, x1:x2]) <= hi for x1, y1, x2, y2, lo, hi in checks)
 
 
-def read_board(image) -> tuple[BoardItem, ...]:
+def read_board(image, *, extra_atlas=None, embedder=None) -> tuple[BoardItem, ...]:
     """Return visible clues, or () when this is not a calibrated board frame.
 
     This is a passive reader: a blank cell is never asserted to be empty.
@@ -195,11 +195,14 @@ def read_board(image) -> tuple[BoardItem, ...]:
             occupied.update(visible)
             # Z artwork can retain the same bright edge as an ordinary clue.
             # Its detailed atlas features establish artwork only, not a price.
-            artwork = bool(solid and grade == 'Z' and
-                           has_z_artwork(image[y:y2, x:x2], width, height))
+            detected_cat = _category(hsv, x, y, x2, y2)
+            artwork = bool(solid and grade == 'Z' and has_z_artwork(
+                image[y:y2, x:x2], width, height, extra_atlas=extra_atlas,
+                embedder=(embedder if detected_cat is None else None),
+            ))
             found.append(BoardItem(row, col, width if solid else None, height if solid else None,
                                    width * height if solid else None, grade,
-                                   None if artwork else _category(hsv, x, y, x2, y2), visible, solid, artwork))
+                                   None if artwork else detected_cat, visible, solid, artwork))
     # Prefer established outline clues. Ambiguous overlaps between candidates
     # are discarded, never merged or allowed to invalidate those clues.
     for item in revealed:
@@ -210,4 +213,24 @@ def read_board(image) -> tuple[BoardItem, ...]:
             continue
         occupied.update(cells)
         found.append(item)
-    return tuple(sorted(found, key=lambda item: (item.row, item.col)))
+    return close_enclosed_dashed_items(found)
+
+
+def close_enclosed_dashed_items(
+    items: tuple[BoardItem, ...] | list[BoardItem], rows: int = 10, cols: int = 12,
+) -> tuple[BoardItem, ...]:
+    """四面均被已确认实线轮廓或棋盘边界围死的 1×1 虚线藏品，几何闭合为 1×1 实线（禁止以虚线作墙）。"""
+    solid_occupied = {cell for item in items if item.outline_confirmed for cell in item.visible_cells}
+    closed: list[BoardItem] = []
+    for item in items:
+        if not item.outline_confirmed and len(item.visible_cells) == 1:
+            r, c = item.visible_cells[0]
+            enclosed = all(
+                not (0 <= nr < rows and 0 <= nc < cols) or (nr, nc) in solid_occupied
+                for nr, nc in ((r - 1, c), (r + 1, c), (r, c - 1), (r, c + 1))
+            )
+            if enclosed:
+                closed.append(replace(item, width=1, height=1, cells=1, outline_confirmed=True))
+                continue
+        closed.append(item)
+    return tuple(sorted(closed, key=lambda item: (item.row, item.col)))
