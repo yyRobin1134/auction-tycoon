@@ -1,0 +1,32 @@
+{
+  "train_scope": "pure_live",
+  "cv_passed": true,
+  "live_switch_ready": false,
+  "mean": [
+    1.925939679145813,
+    1.2727272510528564,
+    0.2881838083267212,
+    0.8280303478240967,
+    0.5454545617103577
+  ],
+  "std": [
+    0.29933881759643555,
+    1.0946904420852661,
+    0.06880911439657211,
+    0.0779530480504036,
+    0.4979296028614044
+  ],
+  "samples": 22,
+  "oof_mae_ratio": 0.1373,
+  "baseline_mean_mae": 0.1532,
+  "sim_gate": {
+    "evaluated": true,
+    "bidtime_base_mae": 0.2139,
+    "bidtime_oof_mae": 0.223,
+    "base_profit": 7336583,
+    "oof_profit": 7336583,
+    "oof_unsafe": 0,
+    "oof_max_loss": 144000,
+    "base_max_loss": 144000
+  }
+}

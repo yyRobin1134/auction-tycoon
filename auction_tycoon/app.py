@@ -5,6 +5,8 @@ from time import monotonic, time
 
 from typing import Literal
 
+import numpy as np
+
 from one_dragon.base.geometry.point import Point
 from one_dragon.base.operation.operation_node import operation_node
 from one_dragon.base.operation.operation_round_result import OperationRoundResult
@@ -314,7 +316,14 @@ class AuctionApp(ZApplication):
                      'match_file': str(match_path) if match_path else None},
                 )
                 if final_summary.reconciled:
+                    self.reconciled_live_count = getattr(self, 'reconciled_live_count', 0) + 1
                     self.extra_atlas = load_incremental_atlas(data_dir)
+                    meta = getattr(getattr(self, 'local_ai', None), 'meta', None) or {}
+                    last_trained = int(meta.get('reconciled_live_count') or (meta.get('r3_rival') or {}).get('samples') or 0)
+                    delta = self.reconciled_live_count - last_trained
+                    if delta >= 10 and delta % 10 == 0:
+                        log.info('本地小 AI 已累计新增 %d 局零残差实盘（总计 %d 局，上次训练 %d 局），建议运行 tools/train_local_ai.py --auto-gate 自动门控重训',
+                                 delta, self.reconciled_live_count, last_trained)
             log.info('结算采集：结果 %s，实值 %s，格数 %d，Z 级 %d 件，对账 %s（差额 %+d），数据已写入 %s',
                      final_summary.outcome or '未知',
                      f'{final_summary.blind_box_value:,}' if final_summary.blind_box_value is not None else '未读到',
@@ -1087,6 +1096,7 @@ class AuctionApp(ZApplication):
             view.clues, eligible, visible, self.board, self.known_facts, self.board_value,
             getattr(self, 'scenario_dist', None), self.catalog, remaining,
             self.limits.clue_budget, self.clue_slot, self.clue_offer, decision_cost=decision_cost,
+            round_no=view.round_no or self.last_round_no,
         )
         assessments = plan.assessments
         price_limits = plan.price_limits
@@ -1254,6 +1264,21 @@ class AuctionApp(ZApplication):
             rh = getattr(self, 'recorder', None).rival_max_bid() if hasattr(self, 'recorder') else None
             rh_rb = getattr(self.recorder, 'rival_bids', ()) if hasattr(self, 'recorder') else ()
             lj = any((b['amount'] - a['amount']) >= 2 * BID_STEP for a, b in zip(rh_rb, rh_rb[1:]))
+            early = bool(getattr(self.recorder, 'early_final', False))
+            r3_center = None
+            r3_shift = 0.0
+            r3_model = getattr(getattr(self, 'local_ai', None), 'rival_predictor', None)
+            r3_meta = (getattr(getattr(self, 'local_ai', None), 'meta', None) or {}).get('r3_rival') or {}
+            if r3_model is not None and r3_meta.get('live_switch_ready'):
+                dist = self.scenario_dist
+                probs = dist.weights / (float(dist.weights.sum()) or 1.0)
+                p50_v = float(estimate[1]) if estimate else float(np.sum(dist.projected * probs))
+                exp_z = float((dist.qualities == 'Z').sum(axis=1).dot(probs) + dist.unseen_z_count.dot(probs))
+                s_share = float((dist.qualities == 'S').sum(axis=1).dot(probs)) / max(1.0, float(dist.items))
+                occ = min(1.0, float(dist.cells + dist.non_z_missing.dot(probs)) / 120.0)
+                r3_feat = np.array([float(np.log1p(p50_v / 1_000_000.0)), exp_z, s_share, occ, 1.0 if early else 0.0], dtype=np.float32)
+                r3_center = r3_model.predict(r3_feat)
+                r3_shift = 0.50
             ev_cap = ev_optimal_bid_cap(
                 self.scenario_dist, spend, view.balance,
                 profit_floor=self.limits.profit,
@@ -1261,10 +1286,12 @@ class AuctionApp(ZApplication):
                 rival_ratios=rm['ratio_quantiles'],
                 rival_highest=rh,
                 estimate_ceiling=estimate[1] if estimate else None,
-                early_final=bool(getattr(self.recorder, 'early_final', False)),
+                early_final=early,
                 has_large_jump=lj,
                 normal_ratio_quantiles=rm.get('normal_ratio_quantiles'),
                 early_ratio_quantiles=rm.get('early_ratio_quantiles'),
+                rival_ratio_center=r3_center,
+                rival_ratio_shift=r3_shift,
             )
             if ev_cap is not None:
                 cap = ev_cap

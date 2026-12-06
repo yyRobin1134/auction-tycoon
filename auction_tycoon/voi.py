@@ -8,7 +8,7 @@ from itertools import combinations
 import re
 
 from .board import BoardItem
-from .facts import (Fact, clue_scope, clue_title_key, is_highest_complete_clue, is_highest_grade_question,
+from .facts import (COMPLEMENT, Fact, clue_scope, clue_title_key, is_highest_complete_clue, is_highest_grade_question,
                     is_highest_shape_clue, is_highest_value_reveal_clue, match_max_cells_clue, question_metric)
 from .strategy import BID_STEP, Clue, ENTRY_FEE, STARTING_BID, clue_reveal_count
 from .screen import CATEGORIES
@@ -550,10 +550,47 @@ def _reveal_key_groups(
     return groups
 
 
+def _pairing_option_bonus(
+    title: str, base_voi: int, dist: ScenarioDistribution, known_facts: tuple[Fact, ...],
+    context: VoiContext, round_no: int | None,
+) -> int:
+    """首二回合抽到可两步凑整总价的计数/均价卡时，附加前瞻配对期权 VOI。"""
+    if round_no is None or round_no > 2:
+        return 0
+    line = clue_title_key(title)
+    if '随机' in line:
+        return 0
+    scope = clue_scope(line)
+    metric = question_metric(line)
+    if scope not in (('all', ''), ('grade', 'S'), ('grade', 'Z')) or metric not in ('count', 'cells', 'per_item', 'per_cell'):
+        return 0
+    already = {(fact.scope, fact.group, fact.metric) for fact in known_facts}
+    if COMPLEMENT.get(metric) in {m for sc, gr, m in already if (sc, gr) == scope}:
+        return 0
+    axis, group = scope
+    if axis == 'all':
+        total_keys = [round(float(v) / 450_000) for v in context.values]
+    elif group == 'Z':
+        mask = dist.qualities == 'Z'
+        total_keys = [
+            round(float(((dist.corrected[s] * mask[s]).sum() + dist.unseen_z_price[s]) / 450_000))
+            for s in range(SCENARIOS)
+        ]
+    else:
+        gi = _NON_Z_GRADES.index('S')
+        mask = dist.qualities == 'S'
+        total_keys = [
+            round(float(((dist.corrected[s] * mask[s]).sum() + context.nz_grade_values[s, gi]) / 450_000))
+            for s in range(SCENARIOS)
+        ]
+    total_voi = _eval_partition_cv(context, total_keys)
+    return min(18_000, round(0.18 * max(0, total_voi - base_voi)))
+
+
 def evaluate_clue_voi(
     title: str, price: int, dist: ScenarioDistribution, board: tuple[BoardItem, ...],
     known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
-    cost: int = ENTRY_FEE + 12_000, context: VoiContext | None = None,
+    cost: int = ENTRY_FEE + 12_000, context: VoiContext | None = None, *, round_no: int | None = None,
 ) -> VoiEvaluation:
     """估算单张候选线索对终拍决策的期望信息价值（金币）。"""
     if dist.whole_value is not None or not dist.priced:
@@ -568,14 +605,17 @@ def evaluate_clue_voi(
         voi = round(sum(_eval_partition_cv(ctx, draw) for draw in keys) / len(keys))
     else:
         voi = _eval_partition_cv(ctx, keys)
+    bonus = _pairing_option_bonus(title, voi, dist, known_facts, ctx, round_no)
+    voi += bonus
     net = voi - price
-    return VoiEvaluation(title, kind, voi, net, f'VOI {voi:,}，净值 {net:+,}', supported=True)
+    suffix = f'（含配对期权 +{bonus:,}）' if bonus > 0 else ''
+    return VoiEvaluation(title, kind, voi, net, f'VOI {voi:,}{suffix}，净值 {net:+,}', supported=True)
 
 
 def rank_clues_by_voi(
     clues: tuple[Clue, ...], dist: ScenarioDistribution, board: tuple[BoardItem, ...],
     known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
-    cost: int = ENTRY_FEE + 12_000,
+    cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None,
 ) -> dict[int, VoiEvaluation]:
     """批量评估一轮候选线索的 VOI 与净值，返回按 slot 索引的结果。"""
     if not clues or dist.whole_value is not None or not dist.priced:
@@ -585,6 +625,6 @@ def rank_clues_by_voi(
         }
     ctx = build_voi_context(dist, catalog, cost)
     return {
-        c.slot: evaluate_clue_voi(c.text, c.price, dist, board, known_facts, catalog, cost, ctx)
+        c.slot: evaluate_clue_voi(c.text, c.price, dist, board, known_facts, catalog, cost, ctx, round_no=round_no)
         for c in clues
     }

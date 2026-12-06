@@ -451,8 +451,10 @@ class Test094095AndLocalAi(unittest.TestCase):
         self.assertTrue(np.isfinite(feats).all())
 
         with tempfile.TemporaryDirectory() as tmp:
-            empty_bundle = LocalAiBundle.load(Path(tmp))
+            empty_bundle = LocalAiBundle.load(Path(tmp), allow_bundled=False)
             self.assertIsNone(empty_bundle.embedder)
+            bundled = LocalAiBundle.load(Path(tmp))
+            self.assertIsNotNone(bundled.embedder)
 
         local_data = Path(r'../auto/plugin_data/auction_tycoon')
         if (local_data / 'ml' / 'item_embedder.onnx').is_file():

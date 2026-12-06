@@ -256,6 +256,8 @@ def ev_optimal_bid_cap(
     has_large_jump: bool = False,
     normal_ratio_quantiles: tuple[float, ...] | None = None,
     early_ratio_quantiles: tuple[float, ...] | None = None,
+    rival_ratio_center: float | None = None,
+    rival_ratio_shift: float = 0.0,
 ) -> int | None:
     """结合 P(B_rival | V) 条件出价分布与 10% 尾部风险约束，计算最大化期望净收益的封顶价 c*。"""
     if dist is None:
@@ -289,14 +291,17 @@ def ev_optimal_bid_cap(
 
     eff_p10_sup = p10_sup
     eff_p_sup = p_sup
-    if dist.cells < 60 and dist.priced:
-        # 低覆盖暗箱按可见格数平滑解除 p10_sup 死锁，避免直接把大块未见区当 0 估值，同时保留 p10_win_pnl 硬下限。
+    if dist.cells < 75 and dist.priced:
+        # 48–75 格平滑衰减至纯支持集，消除 60 格台阶突降；<=48 格按覆盖率解绑 p10_sup 死锁。
         cov_t = float(np.clip((dist.cells - 25) / 22.0, 0.0, 1.0))
         low_cov_factor = 0.65 + (0.88 - 0.65) * cov_t
+        decay = 1.0 if dist.cells <= 48 else (75 - dist.cells) / 27.0
         total_w = float(weights.sum()) or 1.0
         unseen_z_exp = float((dist.unseen_z_price * weights).sum() / total_w)
-        eff_p10_sup = max(eff_p10_sup, round(max(0.0, p10_val - 0.5 * unseen_z_exp) * low_cov_factor))
-        eff_p_sup = max(eff_p_sup, round(max(0.0, p10_val - 0.35 * unseen_z_exp) * low_cov_factor))
+        proj_p10_target = round(max(0.0, p10_val - 0.5 * unseen_z_exp) * low_cov_factor)
+        proj_psup_target = round(max(0.0, p10_val - 0.35 * unseen_z_exp) * low_cov_factor)
+        eff_p10_sup = max(eff_p10_sup, p10_sup + round(decay * max(0, proj_p10_target - p10_sup)))
+        eff_p_sup = max(eff_p_sup, p_sup + round(decay * max(0, proj_psup_target - p_sup)))
 
     hard_tail_limit = max(
         0,
@@ -314,6 +319,12 @@ def ev_optimal_bid_cap(
         cond_ratios = normal_ratio_quantiles
     else:
         cond_ratios = rival_ratios
+
+    if rival_ratio_center is not None and rival_ratio_shift > 0:
+        med_q = float(np.median(cond_ratios))
+        center = float(np.clip(rival_ratio_center, 0.65, 1.35))
+        scale = (1.0 - rival_ratio_shift) + rival_ratio_shift * (center / max(0.35, med_q))
+        cond_ratios = tuple(float(np.clip(q * scale, 0.55, 1.48)) for q in cond_ratios)
 
     r_cond = np.clip(values[:, None] * np.asarray(cond_ratios, dtype=float)[None, :], STARTING_BID, 12_500_000.0)
     r_uncond = np.broadcast_to(np.asarray(rival_spends, dtype=float)[None, :], r_cond.shape)
@@ -349,6 +360,10 @@ def ev_optimal_bid_cap(
         if ev > best_ev + 1e-6:
             best_ev = ev
             best_cap = c
+    if best_cap == 0 and (rival_highest is None or rival_highest <= 0):
+        # 无人叫价的冷场局面保留起拍价试探捡漏，防止过早弃拍错失 60 万底价拍得。
+        if balance >= STARTING_BID and p10_val - cost - profit_floor >= STARTING_BID:
+            return STARTING_BID
     return best_cap
 
 
