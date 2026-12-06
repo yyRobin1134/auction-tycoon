@@ -1,8 +1,8 @@
 import json
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass
 from functools import lru_cache
-from math import comb, log
+from math import comb, factorial, log
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -449,13 +449,19 @@ def known_scope_amount(metrics: dict[str, int]) -> int | None:
     return None
 
 
-def complete_scope_dimensions(board: tuple['BoardItem', ...], scope: str, group: str,
-                              metrics: dict[str, int]) -> dict[str, int]:
+def complete_scope_dimensions(
+    board: tuple['BoardItem', ...], scope: str, group: str,
+    metrics: dict[str, int], top_grades: tuple[str, ...] = (),
+) -> dict[str, int]:
     """已确认的件数或格数和盘面吻合时，用完整轮廓核实另一项。"""
     if not metrics.keys() & {'count', 'cells'}:
         return {}
     if scope == 'grade':
-        items = tuple(item for item in board if item.grade == group)
+        unique_top = top_grades[0] if len(top_grades) == 1 else None
+        items = tuple(
+            item for item in board
+            if item.grade == group or (item.grade is None and item.highest_quality and unique_top == group)
+        )
     elif scope == 'category':
         items = tuple(item for item in board if item.category == group)
     elif scope == 'size':
@@ -830,6 +836,115 @@ def sample_unseen_z(
     return z_price, z_cells, z_count, z_cats
 
 
+def _sample_z_cells_value(
+    z_catalog: tuple[Collectible, ...],
+    free_geom: np.ndarray,
+    seen_count: np.ndarray,
+    dark_occupied: np.ndarray,
+    fallback_rate: float,
+    exact_count: int | None = None,
+) -> np.ndarray:
+    """按 Z 图鉴尺寸组合后验分布为暗处 Z 总占格抽样非线性情景价值，避免小件每格均价对大件虚高倍乘。"""
+    values = np.zeros(SCENARIOS, dtype=float)
+    if not float(dark_occupied.max()) > 0:
+        return values
+    by_sz_scores: dict[int, list[tuple[Collectible, float]]] = defaultdict(list)
+    for row in z_catalog:
+        score = placement_score(free_geom, row.width, row.height)
+        if score > 0:
+            by_sz_scores[row.cells].append((row, score))
+    if not by_sz_scores:
+        return dark_occupied * fallback_rate
+
+    sz_prices: dict[int, np.ndarray] = {}
+    sz_probs: dict[int, np.ndarray] = {}
+    sz_weights: dict[int, float] = {}
+    total_w = 0.0
+    for sz, pairs in by_sz_scores.items():
+        ws = np.array([s for _, s in pairs], dtype=float)
+        sw = float(ws.sum())
+        sz_weights[sz] = sw
+        sz_prices[sz] = np.array([r.price for r, _ in pairs], dtype=float)
+        sz_probs[sz] = ws / sw
+        total_w += sw
+    avail_sizes = tuple(sorted(sz_weights))
+    sz_rel = {sz: sz_weights[sz] / total_w for sz in avail_sizes}
+
+    def solve_combos(rem: int, seen_z: int, max_k: int) -> tuple[tuple[tuple[int, ...], ...], np.ndarray] | None:
+        raw_combos: list[tuple[int, ...]] = []
+        req_k = max(0, exact_count - seen_z) if exact_count is not None else None
+        limit_k = req_k if req_k is not None else max_k
+        if limit_k <= 0 or rem <= 0:
+            return None
+
+        def _dfs(left: int, min_idx: int, chosen: list[int]) -> None:
+            if left == 0:
+                if req_k is None or len(chosen) == req_k:
+                    raw_combos.append(tuple(chosen))
+                return
+            if len(chosen) >= limit_k:
+                return
+            for i in range(min_idx, len(avail_sizes)):
+                sz = avail_sizes[i]
+                if sz > left:
+                    break
+                chosen.append(sz)
+                _dfs(left - sz, i, chosen)
+                chosen.pop()
+
+        _dfs(rem, 0, [])
+        if not raw_combos:
+            return None
+        ws = np.zeros(len(raw_combos), dtype=float)
+        for idx, combo in enumerate(raw_combos):
+            k = len(combo)
+            tz = seen_z + k
+            prior = (
+                Z_COUNT_PRIOR[tz] if tz < len(Z_COUNT_PRIOR)
+                else Z_COUNT_PRIOR[-1] * (0.20 ** (tz - (len(Z_COUNT_PRIOR) - 1)))
+            )
+            counts = Counter(combo)
+            mult = factorial(k)
+            for m in counts.values():
+                mult //= factorial(m)
+            w = prior * mult
+            for sz in combo:
+                w *= sz_rel[sz]
+            ws[idx] = w
+        wsum = float(ws.sum())
+        if wsum <= 0:
+            return None
+        return tuple(raw_combos), ws / wsum
+
+    rng = np.random.default_rng(9107)
+    combo_cache: dict[tuple[int, int], tuple[tuple[tuple[int, ...], ...], np.ndarray] | None] = {}
+    for s in range(SCENARIOS):
+        rem = int(round(float(dark_occupied[s])))
+        if rem <= 0:
+            continue
+        seen_z = int(seen_count[s])
+        key = (seen_z, rem)
+        if key not in combo_cache:
+            base_k = max(1, (len(Z_COUNT_PRIOR) - 1) - seen_z)
+            solved = solve_combos(rem, seen_z, min(base_k, rem))
+            if solved is None and exact_count is None and base_k < min(6, rem):
+                solved = solve_combos(rem, seen_z, min(6, rem))
+            combo_cache[key] = solved
+        else:
+            solved = combo_cache[key]
+        if solved is None:
+            values[s] = dark_occupied[s] * fallback_rate
+            continue
+        combos, probs = solved
+        combo = combos[int(rng.choice(len(combos), p=probs))]
+        total_v = 0.0
+        for sz in combo:
+            ps = sz_prices[sz]
+            total_v += float(rng.choice(ps, p=sz_probs[sz]))
+        values[s] = total_v
+    return values
+
+
 def completed_category_means(
     board: tuple['BoardItem', ...], facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
     complete_categories: frozenset[str] = frozenset(),
@@ -928,9 +1043,11 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
             known_item = max(known_item, fact.value)
         elif fact.metric not in ('complete', 'attrs_revealed', 'highest_grade', 'max_cells'):
             by_group[fact.scope, fact.group][fact.metric] = fact.value
+    top_grades = possible_highest_grades(board, facts)
     for (scope, group), metrics in by_group.items():
-        if (('per_cell' in metrics and 'cells' not in metrics) or ('per_item' in metrics and 'count' not in metrics)):
-            metrics.update(complete_scope_dimensions(board, scope, group, metrics))
+        if (('per_cell' in metrics and 'cells' not in metrics) or ('per_item' in metrics and 'count' not in metrics)
+                or (('count' in metrics) != ('cells' in metrics))):
+            metrics.update(complete_scope_dimensions(board, scope, group, metrics, top_grades))
     complete_categories = frozenset(fact.group for fact in facts if fact.scope == 'category' and fact.metric == 'complete'
                                     and bool(board)
                                     and all(item.grade is not None and item.outline_confirmed
@@ -951,13 +1068,14 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
     visible_cells = len(visible_footprint)
     grade_cells: dict[str, int] = defaultdict(int)
     grade_counts: dict[str, int] = defaultdict(int)
+    unique_top = top_grades[0] if len(top_grades) == 1 else None
     for item in solid:
-        if item.grade:
-            grade_cells[item.grade] += item.cells
-            grade_counts[item.grade] += 1
+        grade = item.grade or (unique_top if item.highest_quality else None)
+        if grade:
+            grade_cells[grade] += item.cells
+            grade_counts[grade] += 1
     grades = tuple(sorted(grade_cells.items()))
     whole = dict(by_group.get(('all', ''), {}))
-    top_grades = possible_highest_grades(board, facts)
     hg_limit = highest_grade_limit(board, facts)
     higher_grades = set(GRADE_ORDER[GRADE_ORDER.index(hg_limit) + 1:]) if hg_limit is not None else set()
     absent_grades = frozenset(
@@ -1065,7 +1183,13 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
     priced_remainders: dict[str, np.ndarray] = defaultdict(lambda: np.zeros(SCENARIOS))
     free_cells = np.maximum(0, capacity_limit - np.maximum(used_cells, visible_cells))
     occ_set = set(visible_footprint)
+    free_geom = empty_board_mask(visible_footprint)
     open_excl_cats = complete_categories | closed_categories
+    z_open_cat = tuple(
+        row for row in catalog
+        if row.grade == 'Z' and row.category not in open_excl_cats
+        and row.cells <= max_cells and (item_ceiling is None or row.price <= item_ceiling)
+    ) or tuple(row for row in catalog if row.grade == 'Z' and row.cells <= max_cells)
     is_dashed = np.array([item.cells is None for item in sampled], dtype=bool)
     max_dashed_fit = np.zeros(len(sampled), dtype=int)
     for j, item in enumerate(sampled):
@@ -1129,8 +1253,16 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 typical_item, typical_cell = _open_scope_rates(
                     catalog, open_excl_cats, absent_grades, scope, group, max_cells, max_price,
                 )
-                extra = np.maximum(counted * metrics.get('per_item', typical_item),
-                                   dark_occupied * metrics.get('per_cell', typical_cell))
+                if (scope == 'grade' and group == 'Z' and 'cells' in metrics
+                        and 'per_cell' not in metrics and 'total' not in metrics):
+                    extra = _sample_z_cells_value(
+                        z_open_cat, free_geom, count, dark_occupied,
+                        metrics.get('per_cell', typical_cell),
+                        exact_count=metrics.get('count'),
+                    )
+                else:
+                    extra = np.maximum(counted * metrics.get('per_item', typical_item),
+                                       dark_occupied * metrics.get('per_cell', typical_cell))
                 uncovered = np.maximum(uncovered, extra)
         remainders[scope] += uncovered
         priced_remainders[scope] += backed
@@ -1215,10 +1347,9 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
         mean_shrink = min(0.85, 0.55 + 0.30 * min(1.0, visible_cells / BOARD_CAPACITY)) if observed_means else 0.0
         non_z_density = remaining_density(non_z_catalog, visible_footprint, non_z_counts, observed_means, mean_shrink)
         if 'Z' not in excluded_grades:
-            free_mask = empty_board_mask(visible_footprint)
             z_catalog = tuple(row for row in remaining_catalog if row.grade == 'Z')
             unseen_z_price, unseen_z_cells, unseen_z_count, unseen_z_cats = sample_unseen_z(
-                z_catalog, free_mask, qualities, used_cells, accounted_cells, visible_cells,
+                z_catalog, free_geom, qualities, used_cells, accounted_cells, visible_cells,
                 target_items=whole_count, seen_items=len(sampled), target_cells=whole_cells,
                 accounted_non_z_items=accounted_non_z_items,
                 min_total_z=1 if hg_limit == 'Z' else 0,
@@ -1248,7 +1379,6 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 non_z_density = float(unseen_non_z_price.sum() / non_z_missing.sum())
             projected = modeled + np.maximum(unseen_non_z_price + unseen_z_price - existing, 0) * coverage_weight
         else:
-            free_geom = empty_board_mask(visible_footprint)
             rem_for_geom = remaining_catalog or tuple(row for row in catalog if row.cells <= max_cells)
             packable, compactness = empty_cavity_stats(free_geom, rem_for_geom)
             phys_max = min(float(capacity_limit), float(visible_cells + packable))

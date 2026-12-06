@@ -59,7 +59,7 @@ def assess_highest_complete(
     unresolved = tuple(item for item in items if item.exact_price is None)
     if len(grades) == 1 and not unresolved:
         grade = grades[0]
-        if complete_scope_dimensions(board, 'grade', grade, dict(scoped_metrics.get(('grade', grade), {}))):
+        if complete_scope_dimensions(board, 'grade', grade, dict(scoped_metrics.get(('grade', grade), {})), grades):
             return 0, f'最高品质已读齐并完成定价（{grade}级）', None
     gap = 0
     for item in unresolved:
@@ -167,9 +167,10 @@ def assess_clue(
         for mean in board_value.category_means:
             if mean.category == scope[1] and mean.subtotal_confirmed:
                 derived.append(Fact(*scope, 'count', mean.visible_count))
+    top_grades = possible_highest_grades(board, known_facts)
     for axis, group in dict.fromkeys((whole, scope) if scope is not None else (whole,)):
         metrics = scoped_metrics.setdefault((axis, group), {})
-        for metric, value in complete_scope_dimensions(board, axis, group, metrics).items():
+        for metric, value in complete_scope_dimensions(board, axis, group, metrics, top_grades).items():
             if metric not in metrics:
                 derived.append(Fact(axis, group, metric, value))
                 metrics[metric] = value
@@ -205,7 +206,7 @@ def assess_clue(
     if scope is not None and '随机' not in line:
         axis, group = scope
         known = scoped_metrics[scope]
-        if is_all_grade_outlines(line) and complete_scope_dimensions(board, axis, group, known):
+        if is_all_grade_outlines(line) and complete_scope_dimensions(board, axis, group, known, top_grades):
             return 0, f'{group}级的完整轮廓已读齐', None
         complement = COMPLEMENT.get(metric)
         if complement in known:

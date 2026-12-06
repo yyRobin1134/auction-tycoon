@@ -439,7 +439,7 @@ def _partition_keys_for_clue(
         top_g = dist.top_grades[0] if len(dist.top_grades) == 1 else None
         hidden_top = _hidden_grade_count(board, known_facts, dist, top_g) if top_g else 1
         top_metrics = {f.metric: f.value for f in known_facts if top_g and (f.scope, f.group) == ('grade', top_g)}
-        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics))
+        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics, dist.top_grades))
         seen_top, _ = _seen_grade_stats(board, dist, top_g) if top_g else ((), 0)
         if top_g is not None and top_g in dist.accounted_grades and dims_done and hidden_top == 0 and seen_top:
             if complete and all(item.exact_price is not None for item in seen_top):
@@ -507,7 +507,7 @@ def _partition_keys_for_clue(
         top_g = dist.top_grades[0] if len(dist.top_grades) == 1 else None
         hidden_top = _hidden_grade_count(board, known_facts, dist, top_g) if top_g else 1
         top_metrics = {f.metric: f.value for f in known_facts if top_g and (f.scope, f.group) == ('grade', top_g)}
-        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics))
+        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics, dist.top_grades))
         seen_top, _ = _seen_grade_stats(board, dist, top_g) if top_g else ((), 0)
         if (top_g is not None and top_g in dist.accounted_grades and dims_done and hidden_top == 0
                 and seen_top and all(item.outline_confirmed and item.cells is not None for item in seen_top)):
@@ -540,7 +540,7 @@ def _partition_keys_for_clue(
         scope_metrics = {fact.metric: fact.value for fact in known_facts if (fact.scope, fact.group) == (axis, group)}
         is_paired = metric in ('per_item', 'per_cell') and (
             (axis, group, COMPLEMENT.get(metric)) in already
-            or (axis == 'grade' and bool(complete_scope_dimensions(board, axis, group, scope_metrics)))
+            or (axis == 'grade' and bool(complete_scope_dimensions(board, axis, group, scope_metrics, dist.top_grades)))
             or (axis == 'size' and (
                 ('size', group, 'count') in already
                 or ('size', group, 'cells') in already
@@ -564,8 +564,11 @@ def _partition_keys_for_clue(
             if group in dist.absent_grades:
                 return None, f'grade_{group}_absent', True
             if metric is None and '轮廓' in line:
-                dims_done = bool(complete_scope_dimensions(board, axis, group, scope_metrics))
-                all_outline_ok = all(item.outline_confirmed for item in board if item.grade == group)
+                dims_done = bool(complete_scope_dimensions(board, axis, group, scope_metrics, dist.top_grades))
+                all_outline_ok = all(
+                    item.outline_confirmed for item in board
+                    if item.grade == group or (item.grade is None and item.highest_quality and dist.top_grades == (group,))
+                )
                 hidden_z_by_fact = _hidden_grade_count(board, known_facts, dist, 'Z') if group == 'Z' else 0
                 seen_g, _ = _seen_grade_stats(board, dist, group)
                 z_unseen_clear = (group != 'Z' or (float(dist.unseen_z_count.sum()) == 0.0 and hidden_z_by_fact == 0))
@@ -618,7 +621,8 @@ def _partition_keys_for_clue(
                 mask = dist.qualities == 'Z'
                 hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
                 if metric == 'count':
-                    if ('grade', 'Z', 'count') in already:
+                    dims_done_z = bool(complete_scope_dimensions(board, 'grade', 'Z', scope_metrics, dist.top_grades))
+                    if ('grade', 'Z', 'count') in already or (dims_done_z and hidden_z == 0):
                         return None, 'grade_Z_count_known', True
                     return [int(mask[s].sum() + dist.unseen_z_count[s]) for s in range(SCENARIOS)], 'grade_Z_count', True
                 if metric == 'cells':
@@ -1003,10 +1007,18 @@ def _partition_keys_for_clue(
         top_g = dist.top_grades[0] if len(dist.top_grades) == 1 else None
         hidden_top = _hidden_grade_count(board, known_facts, dist, top_g) if top_g else 1
         top_metrics = {f.metric: f.value for f in known_facts if top_g and (f.scope, f.group) == ('grade', top_g)}
-        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics))
+        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics, dist.top_grades))
         seen_top, _ = _seen_grade_stats(board, dist, top_g) if top_g else ((), 0)
-        if (top_g is not None and top_g in dist.accounted_grades and dims_done and hidden_top == 0
-                and seen_top and all(item.exact_price is not None for item in seen_top)):
+        no_ungraded_top = bool(top_g) and not any(
+            item.grade is None and dist.qualities.shape[1] > idx and bool(np.any(dist.qualities[:, idx] == top_g))
+            for idx, item in enumerate(dist.sampled)
+        )
+        no_hidden_top = (
+            top_g is not None and hidden_top == 0 and no_ungraded_top
+            and (float(dist.unseen_z_count.sum()) == 0.0 if top_g == 'Z'
+                 else (dims_done or float(dist.non_z_missing.max()) <= 0.0))
+        )
+        if top_g is not None and seen_top and all(item.exact_price is not None for item in seen_top) and no_hidden_top:
             return None, 'highest_grade_value_known', True
         hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
         if (top_g == 'Z' or 'Z' in dist.top_grades) and hidden_z > 0 and float(dist.unseen_z_count.sum()) == 0.0:

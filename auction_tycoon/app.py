@@ -58,6 +58,7 @@ class PendingPurchase:
     price: int
     spend_before: int | None
     sent_at: float
+    round_no: int | None = None
 
 
 @dataclass(frozen=True)
@@ -545,13 +546,33 @@ class AuctionApp(ZApplication):
         receipts = tuple(card for card in view.clue_cards if card.status == 'purchased') if same_round else ()
         matches_receipt = any(card.slot == offer.slot and special_clue_kind(card.text) == offer.kind
                               for card in receipts)
-        paid = (view.spend == offer.spend_before + offer.price
-                and (matches_receipt if (same_round and offer.phase == 'buy')
-                     else (offer.price > 0 or offer.paid_at is not None)))
+        candidate_item = revealed_target_item(offer.board_before, board)
+        spend_paid = view.spend == offer.spend_before + offer.price
+        receipt_paid = (
+            offer.phase == 'buy' and (
+                (same_round and matches_receipt and (
+                    offer.paid_at is not None
+                    or (now - offer.sent_at >= 0.8 and candidate_item is not None)
+                ))
+                or (same_buy_public and offer.paid_at is not None)
+            )
+        )
+        paid = (
+            (spend_paid or receipt_paid)
+            and (matches_receipt if (same_round and offer.phase == 'buy')
+                 else (offer.phase == 'buy' and offer.paid_at is not None) or offer.price > 0 or offer.paid_at is not None)
+        )
+        bad_spend = (
+            view.spend is not None
+            and not (same_round and offer.phase == 'clue')
+            and not (same_round and offer.phase == 'buy' and matches_receipt)
+            and not (same_buy_public and offer.paid_at is not None and view.spend == offer.spend_before)
+            and not (offer.spend_before <= view.spend <= offer.spend_before + offer.price)
+        )
         if (not (same_round or same_buy_public or auction_just_ended) or now - offer.sent_at > 42
                 or (offer.paid_at is not None and now - offer.paid_at > 5)
                 or (receipts and not matches_receipt)
-                or (view.spend is not None and view.spend not in (offer.spend_before, offer.spend_before + offer.price))):
+                or bad_spend):
             self.highest_outline_offer = None
             if offer.paid_at is not None:
                 log.info('%s线索：扣费已确认，新增轮廓未能唯一确认',
@@ -560,8 +581,8 @@ class AuctionApp(ZApplication):
         if not paid:
             self.highest_outline_offer = replace(offer, new_item=None)
             return board
-        item = revealed_target_item(offer.board_before, board)
-        if item is None or item != offer.new_item:
+        item = candidate_item
+        if item is None or offer.new_item is None or item.visible_cells != offer.new_item.visible_cells:
             self.highest_outline_offer = replace(offer, paid_at=offer.paid_at or now, new_item=item)
             return board
         if offer.kind == 'highest_value':
@@ -893,10 +914,13 @@ class AuctionApp(ZApplication):
         return True
 
     def maybe_continue(self, view: View, previous: View | None, captured_at: float) -> None:
-        if (view.phase == 'buy' and self.highest_outline_offer is not None
-                and (view.seconds is None or view.seconds > 3)):
-            anchor = self.highest_outline_offer.paid_at or self.highest_outline_offer.sent_at
-            if captured_at - anchor < 1.8:
+        offer = self.highest_outline_offer
+        if view.phase == 'buy' and offer is not None and (view.seconds is None or view.seconds > 2):
+            anchor = offer.paid_at or offer.sent_at
+            hold_for_second_frame = offer.new_item is not None and captured_at - anchor < 3.2
+            hold_for_paid = offer.paid_at is not None and captured_at - offer.paid_at < 1.5
+            hold_for_initial = (view.seconds is None or view.seconds > 3) and captured_at - anchor < 1.8
+            if hold_for_second_frame or hold_for_paid or hold_for_initial:
                 return
         key = (view.phase, view.round_no or self.last_round_no or 0)
         if (view.phase not in ('buy', 'public') or key in self.continued_phases or view.continue_button is None
@@ -972,7 +996,16 @@ class AuctionApp(ZApplication):
             self.recorder.record_clue_settlement('buy', view.round_no or self.last_round_no, pending.title,
                                                  pending.price, paid, 0, self.board_value, self.known_facts)
         elif now - pending.sent_at > 2.5 or view.phase in ('clue', 'final'):
-            log.info('线索购买扣费待核对：%s，报价 %s，未读到稳定的投入变化', pending.title, f'{pending.price:,}')
+            round_no = pending.round_no or view.round_no or self.last_round_no
+            if self.purchase_confirmed:
+                log.info('线索购买扣费（按回执补记）：%s，报价 %s（屏显投入未稳定变化）',
+                         pending.title, f'{pending.price:,}')
+                self.recorder.record_clue_settlement(
+                    'buy', round_no, pending.title, pending.price, pending.price,
+                    0, self.board_value, self.known_facts,
+                )
+            else:
+                log.info('线索购买扣费待核对：%s，报价 %s，未读到稳定的投入变化', pending.title, f'{pending.price:,}')
         else:
             return
         self.pending_purchase = None
@@ -1107,6 +1140,75 @@ class AuctionApp(ZApplication):
         price_limits = plan.price_limits
         priorities = plan.priorities
         clue = plan.chosen
+        abandoned_old = None
+        if (view.phase == 'clue' and self.clue_slot is not None and self.clue_offer > 0
+                and self.unconfirmed_clue_offer is None and previous is not None
+                and previous.phase == view.phase and previous.round_no == view.round_no):
+            tracked_key = clue_title_key(self.clue_title) if self.clue_title is not None else None
+            old_card = next(
+                (c for c in view.clue_cards if c.slot == self.clue_slot
+                 and (tracked_key is None or clue_title_key(c.text) == tracked_key)),
+                None,
+            )
+            prev_card = next(
+                (c for c in previous.clue_cards if c.slot == self.clue_slot
+                 and (tracked_key is None or clue_title_key(c.text) == tracked_key)),
+                None,
+            )
+            if (old_card is not None and prev_card is not None
+                    and old_card.highest is not None and old_card.highest > self.clue_offer
+                    and prev_card.highest == old_card.highest):
+                old_clue = next((c for c in view.clues if c.slot == self.clue_slot), None)
+                if old_clue is not None:
+                    old_rej = clue_rejection(
+                        old_clue, assessments[old_clue.text][0], price_limits.get(old_clue.text),
+                        remaining, self.limits.clue_budget, self.clue_slot, self.clue_offer,
+                    )
+                    if old_rej in ('超过信息限价', '超过线索预算', '当前证据下无需购买'):
+                        abandoned_old = old_card
+                elif old_card.status == 'disabled' and old_card.price is not None:
+                    probe = Clue(old_card.slot, old_card.text, old_card.price, (0, 0), old_card.highest)
+                    probe_plan = select_clue_plan(
+                        (probe,), (probe,), visible, self.board, self.known_facts, self.board_value,
+                        getattr(self, 'scenario_dist', None), self.catalog, remaining,
+                        self.limits.clue_budget, self.clue_slot, self.clue_offer, decision_cost=decision_cost,
+                        round_no=view.round_no or self.last_round_no, phase=view.phase,
+                    )
+                    old_rej = clue_rejection(
+                        probe, probe_plan.assessments[probe.text][0], probe_plan.price_limits.get(probe.text),
+                        remaining, self.limits.clue_budget, self.clue_slot, self.clue_offer,
+                    )
+                    if old_rej in ('超过信息限价', '超过线索预算', '当前证据下无需购买'):
+                        abandoned_old = old_card
+        if abandoned_old is not None:
+            abandoned_offer = self.clue_offer
+            abandoned_title = self.clue_title or abandoned_old.text
+            self.clue_reserved = max(0, self.clue_reserved - abandoned_offer)
+            self.clue_slot, self.clue_title, self.clue_offer = None, None, 0
+            self.clue_bid_spend = None
+            self.rejected_clue_price = 0
+            if self.highest_outline_offer is not None and self.highest_outline_offer.phase == 'clue':
+                self.highest_outline_offer = None
+            remaining = self.limits.clue_budget - max(view.spend or 0, (base or 0) + self.clue_reserved)
+            decision_cost = ENTRY_FEE + max(view.spend or 0, (base or 0) + self.clue_reserved)
+            eligible = view.clues
+            log.info('第%s回合 线索竞拍被超价，立即释放预算 %s（%s，原出价 %s，释放后可用 %s）',
+                     view.round_no or self.last_round_no or '未识别', f'{abandoned_offer:,}',
+                     abandoned_title, f'{abandoned_offer:,}', f'{remaining:,}')
+            self.recorder.record_clue_settlement(
+                'clue', view.round_no or self.last_round_no, abandoned_title,
+                abandoned_offer, 0, abandoned_offer, self.board_value, self.known_facts,
+            )
+            plan = select_clue_plan(
+                view.clues, eligible, visible, self.board, self.known_facts, self.board_value,
+                getattr(self, 'scenario_dist', None), self.catalog, remaining,
+                self.limits.clue_budget, None, 0, decision_cost=decision_cost,
+                round_no=view.round_no or self.last_round_no, phase=view.phase,
+            )
+            assessments = plan.assessments
+            price_limits = plan.price_limits
+            priorities = plan.priorities
+            clue = plan.chosen
         if plan.used_voi:
             voi_desc = ' > '.join(
                 f'{entry["slot"] + 1}:{entry["kind"]}({entry["net_value"]:+,})'
@@ -1202,7 +1304,9 @@ class AuctionApp(ZApplication):
             self.highest_outline_offer = None
         if view.phase == 'buy':
             self.bought = True
-            self.pending_purchase = PendingPurchase(clue.text, clue.price, view.spend, monotonic())
+            self.pending_purchase = PendingPurchase(
+                clue.text, clue.price, view.spend, monotonic(), view.round_no or self.last_round_no,
+            )
             self.clue_reserved += clue.price
         else:
             if self.clue_offer == 0:
