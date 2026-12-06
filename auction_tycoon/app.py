@@ -1101,7 +1101,7 @@ class AuctionApp(ZApplication):
             view.clues, eligible, visible, self.board, self.known_facts, self.board_value,
             getattr(self, 'scenario_dist', None), self.catalog, remaining,
             self.limits.clue_budget, self.clue_slot, self.clue_offer, decision_cost=decision_cost,
-            round_no=view.round_no or self.last_round_no,
+            round_no=view.round_no or self.last_round_no, phase=view.phase,
         )
         assessments = plan.assessments
         price_limits = plan.price_limits
@@ -1146,7 +1146,16 @@ class AuctionApp(ZApplication):
                     if plan.used_voi and plan.sort_keys is not None:
                         differences = zip(
                             plan.sort_keys[row.slot], plan.sort_keys[clue.slot],
-                            ('VOI 未超过报价或不可建模', 'VOI 净值较低', 'VOI 绝对值较低', '报价较高', '同条件按卡位顺序'),
+                            (
+                                'VOI 未超过报价或不可建模',
+                                'VOI 净值较低',
+                                'VOI 绝对值较低',
+                                '确定性口径优先于随机揭示',
+                                '可揭示件数较少',
+                                '规则优先级较低',
+                                '报价较高',
+                                '同条件按卡位顺序',
+                            ),
                         )
                     else:
                         differences = zip(clue_sort_key(row, priority), clue_sort_key(clue, priorities[clue.text]),
@@ -1235,6 +1244,7 @@ class AuctionApp(ZApplication):
                 log.info('终拍已确认出价 %s，凭%s，剩 %d 次', f'{sent.amount:,}',
                          '本人榜单报价' if own_accepted else '领先报价与扣次', self.final_remaining)
             else:
+                self.recorder.record_bid_attempt(sent.amount, True)
                 log.info('终拍已确认扣次，拟提交 %s，屏显剩 %d 次，继续核对最新领先价', f'{sent.amount:,}', remaining)
             return True
 

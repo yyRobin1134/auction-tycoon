@@ -5,7 +5,7 @@ from .board import BoardItem
 from .facts import (COMPLEMENT, METRIC_NAMES, Fact, assessed_clue, clue_scope, clue_title_key, is_all_grade_outlines,
                     is_highest_complete_clue, is_highest_grade_question, is_highest_shape_clue,
                     is_highest_value_reveal_clue, match_highest_item_cells, match_max_cells_clue, question_metric)
-from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, Clue, choose_clue, clue_reveal_count, clue_sort_key
+from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, Clue, Phase, choose_clue, clue_reveal_count, clue_sort_key
 from .valuation import (BoardValue, Collectible, ScenarioDistribution, catalog_rates, complete_scope_dimensions,
                         highest_outline_candidates, highest_outline_information, highest_value_information,
                         known_scope_amount, max_price_limit, possible_highest_grades, weighted_percentile)
@@ -268,7 +268,7 @@ def select_clue_plan(
     board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...], board_value: BoardValue | None,
     scenario_dist: ScenarioDistribution | None, catalog: tuple[Collectible, ...],
     remaining: int, clue_budget: int, tracked_slot: int | None = None, reserved: int = 0,
-    decision_cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None,
+    decision_cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None, phase: Phase | None = None,
 ) -> ClueSelectionPlan:
     """同时生成 VOI 排序与旧规则排序；优先采用 VOI > 报价 并按净值排序，缺失情景时回退旧规则。"""
     assessments = {
@@ -306,6 +306,15 @@ def select_clue_plan(
     low_value_late_stop = bool(
         round_no is not None and round_no >= 3 and confirmed_no_z
         and scenario_dist is not None and scenario_dist.cells >= 65 and 0 < p80_val < 5_500_000
+    )
+    no_unseen_z = confirmed_no_z or (
+        scenario_dist is not None and float(scenario_dist.unseen_z_count.sum()) == 0.0
+    )
+    r4_rational_cap = bool(
+        phase == 'clue' and round_no == 4 and (
+            (visible >= 65 and no_unseen_z)
+            or (0 < p80_val < 6_000_000)
+        )
     )
     late_stop_cap = min(3_000, clue_budget // 20)
     voi_ordered = sorted(
@@ -377,12 +386,23 @@ def select_clue_plan(
             priorities[row.text] = min(5, max(l_prio, 1 + ev.voi // 20_000)) if ev.net_value > 0 else max(1, l_prio)
             lim = min(clue_budget, ev.voi)
             reason_txt = f'{ev.reason}｜{l_reason}'
+            if (phase == 'clue' and round_no is not None and round_no <= 2 and visible < 45
+                    and ev.voi >= 15_000 and not low_value_late_stop):
+                margin = min(6_000, ev.voi // 4)
+                boosted = min(clue_budget, ev.voi + margin)
+                if boosted > lim:
+                    delta = boosted - lim
+                    lim = boosted
+                    reason_txt = f'{reason_txt}｜第{round_no}轮核心竞拍防抢 +{delta:,}（限价 {lim:,}）'
             if opening_eligible:
                 floor_lim = min(l_limit, opening_floor_cap) if l_limit is not None else opening_floor_cap
                 if floor_lim > lim:
                     lim = floor_lim
                     priorities[row.text] = max(priorities[row.text], l_prio)
                     reason_txt = f'{reason_txt}｜第1回合极低覆盖开图保底（限价 {lim:,}）'
+            if r4_rational_cap and lim > min(ev.voi, 12_000):
+                lim = min(lim, ev.voi, 12_000)
+                reason_txt = f'{reason_txt}｜第4轮常规盒竞拍理性封顶 {lim:,}'
             if low_value_late_stop and ev.net_value < 20_000:
                 lim = min(lim, late_stop_cap)
                 reason_txt = f'{reason_txt}｜确认无Z低值盒第{round_no}轮早停限价 {lim:,}'

@@ -110,7 +110,7 @@ def clue_scope(line: str) -> tuple[str, str] | None:
         line = line.replace(alias, category)
     categories = [category for category in CATEGORIES if category in line]
     grades = [grade.upper() for grade in GRADES if grade + '级' in line]
-    size = re.search(r'占格(?:恰好为|为|等于)?([0-9]{1,2})格(?:的)?藏品', line)
+    size = re.search(r'占(?:格?(?:恰好为|为|等于)|格)([0-9]{1,2})格?(?:的)?藏品', line)
     scopes = [('category', category) for category in categories] + [('grade', grade) for grade in grades]
     if size:
         scopes.append(('size', size[1]))
