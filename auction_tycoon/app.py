@@ -39,6 +39,8 @@ class PendingBid:
     sent_at: float
     rejected: bool = False
     own_before: int | None = None
+    unchanged_rem_hits: int = 0
+    unchanged_own_hits: int = 0
 
 
 @dataclass(frozen=True)
@@ -459,7 +461,11 @@ class AuctionApp(ZApplication):
             self.report_purchase_fee(view, previous, captured_at)
         self.update_phase(view)
         self.settle_clue_reservation(view, previous)
-        visible = read_board(screenshot)
+        visible = read_board(
+            screenshot,
+            extra_atlas=getattr(self, 'extra_atlas', None),
+            embedder=getattr(getattr(self, 'local_ai', None), 'embedder', None),
+        )
         visible = self._try_restore_runtime_state(view, visible)
         self.stable_board = visible if visible == self.visible_board else ()
         self.visible_board = visible
@@ -1232,19 +1238,45 @@ class AuctionApp(ZApplication):
                 log.info('终拍已确认扣次，拟提交 %s，屏显剩 %d 次，继续核对最新领先价', f'{sent.amount:,}', remaining)
             return True
 
+        # Y3：独立累计 remaining 未变与 own_offer 未变命中数，抗单字段交替丢帧导致长期不重连。
+        rem_unchanged = remaining is not None and remaining == sent.remaining
+        own_unchanged = (view.own_offer is not None and view.own_offer < sent.amount
+                         and (sent.own_before is None or view.own_offer == sent.own_before))
+        rem_hits = 0 if lost_count else (sent.unchanged_rem_hits + (1 if rem_unchanged else 0))
+        own_hits = 0 if view.own_offer == sent.amount else (sent.unchanged_own_hits + (1 if own_unchanged else 0))
+        if rem_hits != sent.unchanged_rem_hits or own_hits != sent.unchanged_own_hits:
+            sent = replace(sent, unchanged_rem_hits=rem_hits, unchanged_own_hits=own_hits)
+            self.pending_bid = sent
+
         strict_overbid = (
             earlier is not None
             and view.highest is not None and earlier.highest is not None
             and view.highest > sent.amount and earlier.highest > sent.amount
         )
         rival_timeout = 0.65 if strict_overbid else 0.80
-        rival_confirmed = (earlier is not None and elapsed >= rival_timeout and stable_own and view.own_offer < sent.amount
-                           and (sent.own_before is None or view.own_offer == sent.own_before)
-                           and view.leader_is_self is False and earlier.leader_is_self is False
-                           and view.highest is not None and view.highest >= sent.amount
-                           and earlier.highest is not None and earlier.highest >= sent.amount)
+        two_frame_rival_over = (
+            earlier is not None and elapsed >= rival_timeout
+            and view.leader_is_self is False and earlier.leader_is_self is False
+            and view.highest is not None and earlier.highest is not None
+            and view.highest >= sent.amount and earlier.highest >= sent.amount
+        )
         own_price_updated = view.own_offer == sent.amount or (earlier is not None and earlier.own_offer == sent.amount)
-        if stable_count and remaining == sent.remaining and not own_price_updated and (sent.rejected or rival_confirmed):
+        two_frame_unchanged = (
+            stable_count and remaining == sent.remaining
+            and stable_own and view.own_offer < sent.amount
+            and (sent.own_before is None or view.own_offer == sent.own_before)
+        )
+        accum_unchanged = (
+            rem_hits >= 2 and own_hits >= 2
+            and (remaining is None or remaining == sent.remaining)
+            and (view.own_offer is None or own_unchanged)
+        )
+        rival_confirmed = two_frame_rival_over and (two_frame_unchanged or accum_unchanged)
+        rejected_confirmed = sent.rejected and (
+            (stable_count and remaining == sent.remaining)
+            or (rem_hits >= 2 and (remaining is None or remaining == sent.remaining))
+        )
+        if not own_price_updated and (rejected_confirmed or rival_confirmed):
             self.pending_bid = None
             self.final_remaining = min(sent.remaining, self.final_remaining + 1)
             self.rejected_final_price = max(self.rejected_final_price, sent.amount)
@@ -1315,8 +1347,16 @@ class AuctionApp(ZApplication):
         breakdown = (cap, basis, spend)
         if cap is not None and breakdown != self.last_bid_breakdown:
             self.last_bid_breakdown = breakdown
-            log.info('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
-                     f'{cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
+            ref_cap = self.limits.cap(view.evidence, spend, view.balance)
+            if cap == 0 and ref_cap is not None and ref_cap > 0:
+                recorder_rh = self.recorder.rival_max_bid() if hasattr(self, 'recorder') else None
+                rh_val = max(getattr(self, 'rival_highest', None) or 0, recorder_rh or 0)
+                rh_text = f'{rh_val:,}' if rh_val else '先验区'
+                log.info('自动限价 0（对手 %s 已超风控封顶 %s / EV 转观望吃补偿），计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
+                         rh_text, f'{ref_cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
+            else:
+                log.info('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
+                         f'{cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
         self.recorder.record_final_state(view, cap, basis, spend, self.board_value, self.board, self.known_facts,
                                          scenario_dist=getattr(self, 'scenario_dist', None),
                                          round_no=self.final_round_no or self.last_round_no)
@@ -1426,11 +1466,6 @@ class AuctionApp(ZApplication):
                 self.report_final_wait('最后一秒不再调整金额', view, target)
                 return
             if difference >= 4 * BID_STEP and view.add_large is not None:
-                button = view.add_large
-                step_delta = 4 * BID_STEP
-                click_count = 1
-            elif difference >= 3 * BID_STEP and view.add_large is not None and view.draft + 4 * BID_STEP <= previous_cap:
-                # 面对 +150 万压哨跳价，优先走一次大步加价再回退一档，压缩多轮 OCR 读回延迟。
                 button = view.add_large
                 step_delta = 4 * BID_STEP
                 click_count = 1

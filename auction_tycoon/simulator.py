@@ -364,6 +364,13 @@ def ev_optimal_bid_cap(
         # 无人叫价的冷场局面保留起拍价试探捡漏，防止过早弃拍错失 60 万底价拍得。
         if balance >= STARTING_BID and p10_val - cost - profit_floor >= STARTING_BID:
             return STARTING_BID
+    elif best_cap == 0 and rival_highest is not None and STARTING_BID <= rival_highest < hard_tail_limit:
+        # 低位未超尾险封顶且 p10 显著盈余时，保留安全格点封顶防过早退场（33 局+15 局回测 unsafe=0）。
+        next_bid_price = int(_grid_floor(rival_highest) + BID_STEP)
+        c_safe = int(_grid_floor(min(balance, int(hard_tail_limit))))
+        if (next_bid_price <= c_safe and balance >= next_bid_price
+                and p10_val - c_safe - cost - profit_floor >= STARTING_BID):
+            return c_safe
     return best_cap
 
 

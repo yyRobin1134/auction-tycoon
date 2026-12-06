@@ -124,7 +124,7 @@ def _board_frame(rgb):
     return all(lo <= np.median(gray[y1:y2, x1:x2]) <= hi for x1, y1, x2, y2, lo, hi in checks)
 
 
-def read_board(image) -> tuple[BoardItem, ...]:
+def read_board(image, *, extra_atlas=None, embedder=None) -> tuple[BoardItem, ...]:
     """Return visible clues, or () when this is not a calibrated board frame.
 
     This is a passive reader: a blank cell is never asserted to be empty.
@@ -195,11 +195,14 @@ def read_board(image) -> tuple[BoardItem, ...]:
             occupied.update(visible)
             # Z artwork can retain the same bright edge as an ordinary clue.
             # Its detailed atlas features establish artwork only, not a price.
-            artwork = bool(solid and grade == 'Z' and
-                           has_z_artwork(image[y:y2, x:x2], width, height))
+            detected_cat = _category(hsv, x, y, x2, y2)
+            artwork = bool(solid and grade == 'Z' and has_z_artwork(
+                image[y:y2, x:x2], width, height, extra_atlas=extra_atlas,
+                embedder=(embedder if detected_cat is None else None),
+            ))
             found.append(BoardItem(row, col, width if solid else None, height if solid else None,
                                    width * height if solid else None, grade,
-                                   None if artwork else _category(hsv, x, y, x2, y2), visible, solid, artwork))
+                                   None if artwork else detected_cat, visible, solid, artwork))
     # Prefer established outline clues. Ambiguous overlaps between candidates
     # are discarded, never merged or allowed to invalidate those clues.
     for item in revealed:

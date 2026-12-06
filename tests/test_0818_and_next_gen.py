@@ -283,22 +283,22 @@ class Test0818AndNextGen(unittest.TestCase):
             clicks: list[tuple[int, int]] = []
             app.click = lambda pt, ts: clicks.append(pt) or True
 
-            # 若 headroom >= 4*BID_STEP (cap >= 9,600,000)，面对 3*BID_STEP 跳价应优先点 add_large (200, 200) 压缩响应延迟！
+            # 若 headroom >= 4*BID_STEP (cap >= 9,600,000)，面对 4*BID_STEP 跳价应走 add_large (200, 200) 一步到位（3 档改走 Y5 X3 3 连击）！
             ev_high = Evidence(board_low=10_200_000, board_prediction=10_800_000, board_bid_value=10_500_000, board_cells=90)
             prev_h = View(
                 'final', ev_high, round_no=4, seconds=4, spend=44_000, balance=20_000_000,
-                highest=8_600_000, starting=600_000, draft=7_600_000, remaining=2, leader_is_self=False,
+                highest=8_600_000, starting=600_000, draft=7_100_000, remaining=2, leader_is_self=False,
                 add=(100, 100), subtract=(101, 101), add_large=(200, 200), confirm=(300, 300),
             )
             cur_h = View(
                 'final', ev_high, round_no=4, seconds=4, spend=44_000, balance=20_000_000,
-                highest=8_600_000, starting=600_000, draft=7_600_000, remaining=2, leader_is_self=False,
+                highest=8_600_000, starting=600_000, draft=7_100_000, remaining=2, leader_is_self=False,
                 add=(100, 100), subtract=(101, 101), add_large=(200, 200), confirm=(300, 300),
             )
             app.handle_final(cur_h, prev_h, monotonic())
             self.assertEqual(clicks, [(200, 200)])
             self.assertIsNotNone(app.pending_adjustment)
-            self.assertEqual(app.pending_adjustment.expected, 7_600_000 + 4 * BID_STEP)
+            self.assertEqual(app.pending_adjustment.expected, 7_100_000 + 4 * BID_STEP)
 
     def test_p3_p4_conditional_rival_gate_and_incremental_atlas_hygiene(self) -> None:
         bt = load_backtest_cases(ROOT / 'tests' / 'fixtures' / 'backtest_cases.json')

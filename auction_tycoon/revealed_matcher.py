@@ -217,13 +217,28 @@ def _extra_atlas_matches(
     yield from _match_atlas_arrays(crop, arrays, grade, width, height, min_features, min_matches)
 
 
-def has_z_artwork(crop: np.ndarray, width: int, height: int) -> bool:
-    """用图鉴特征确认实物图案。相似图案仍可能属于不同价档。"""
+def has_z_artwork(crop: np.ndarray, width: int, height: int, *, extra_atlas: IncrementalAtlas | None = None,
+                  embedder=None) -> bool:
+    """用图鉴、增量特征与严阈值嵌入确认 Z 级实物图案；1–2 格小 Z 放宽 SIFT 门槛至 12 内点。"""
     if (not isinstance(crop, np.ndarray) or crop.dtype != np.uint8 or not crop.size
             or crop.ndim != 3 or crop.shape[2] != 3 or width < 1 or height < 1):
         return False
-    return any(support >= 20 and support / total >= .72
-               for _, _, support, total in _atlas_matches(crop, 'Z', width, height, min_features=20, min_matches=20))
+    req = 12 if width * height <= 2 else 20
+    if any(support >= req and support / total >= .72
+           for _, _, support, total in _atlas_matches(crop, 'Z', width, height, min_features=req, min_matches=req)):
+        return True
+    if extra_atlas is not None and any(
+        support >= req and support / total >= .72
+        for _, _, support, total in _extra_atlas_matches(
+            crop, 'Z', width, height, min_features=req, min_matches=req, extra_atlas=extra_atlas,
+        )
+    ):
+        return True
+    if embedder is not None:
+        emb_crop = crop[6:-6, 6:-6] if min(crop.shape[:2]) > 36 else crop
+        if embedder.match_crop(emb_crop, 'Z', width, height, min_similarity=0.84, min_margin=0.20) is not None:
+            return True
+    return False
 
 
 def recognize_revealed(
@@ -255,7 +270,10 @@ def recognize_revealed(
     bright_edge = min(float(np.mean(edge > sample[2] + 30)) for edge in edges) > .20
     if item.grade == 'Z':
         z_bg = ((sample[0] <= 12 or sample[0] >= 168) and 130 <= sample[1] <= 255 and 100 <= sample[2] <= 235)
-        if not z_bg or (bright_edge and not has_z_artwork(crop, item.width, item.height)):
+        if not z_bg or (bright_edge and not has_z_artwork(
+            crop, item.width, item.height, extra_atlas=extra_atlas,
+            embedder=(embedder if item.category is None else None),
+        )):
             return None
     else:
         bounds = {
