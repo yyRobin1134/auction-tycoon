@@ -68,7 +68,7 @@ def is_highest_complete_clue(raw: str) -> bool:
 def is_highest_value_reveal_clue(raw: str) -> bool:
     line = clean(raw)
     return ('藏品' in line and '最高价值' in line
-            and any(key in line for key in ('轮廓', '完整信息', '完整情报')))
+            and any(key in line for key in ('轮廓', '品质', '品类', '完整信息', '完整情报')))
 
 
 def is_highest_grade_question(raw: str) -> bool:

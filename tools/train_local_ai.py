@@ -244,8 +244,8 @@ def _augment_domain_crop(
     work = cv2.warpAffine(work, mat, (size, size), borderMode=cv2.BORDER_REPLICATE)
 
     # 4) 亮度/对比度/轻度半透明覆盖
-    alpha = float(rng.uniform(0.80, 1.22))
-    beta = float(rng.uniform(-18.0, 18.0))
+    alpha = float(rng.uniform(0.78, 1.24))
+    beta = float(rng.uniform(-22.0, 22.0))
     fwork = np.clip(work.astype(np.float32) * alpha + beta, 0, 255)
     if rng.random() < 0.25:
         tint = fwork[:4, :4].mean(axis=(0, 1))
@@ -253,13 +253,35 @@ def _augment_domain_crop(
         fwork = fwork * (1.0 - mix) + tint[None, None, :] * mix
     work = np.clip(fwork, 0, 255).astype(np.uint8)
 
-    # 5) 对局内高亮边框与底色合成（重点覆盖带红框/红晕的 Z 级实物图块）
-    if grade == 'Z' and from_catalog and rng.random() < 0.30:
-        z_tint = np.array([215.0, 62.0, 62.0], dtype=np.float32)
-        mix = float(rng.uniform(0.08, 0.18))
-        work = np.clip(work.astype(np.float32) * (1.0 - mix) + z_tint[None, None, :] * mix, 0, 255).astype(np.uint8)
-    if (grade == 'Z' and rng.random() < 0.48) or (from_catalog and rng.random() < 0.14):
-        rim = np.array([255, 72, 72], dtype=np.uint8) if grade == 'Z' else work[6, 6]
+    # 5) 对局内 Z 级呼吸红底（R~145..245）、橙粉亮边及扫光闪烁域自适应增强
+    if grade == 'Z':
+        is_red_bg = (work[:, :, 0].astype(np.int16) - np.maximum(work[:, :, 1], work[:, :, 2]).astype(np.int16)) > 75
+        if rng.random() < 0.65 and np.any(is_red_bg):
+            fw = work.astype(np.float32)
+            r_scale = float(rng.uniform(0.66, 1.50))
+            fw[:, :, 0] = np.where(is_red_bg, np.clip(fw[:, :, 0] * r_scale, 118.0, 250.0), fw[:, :, 0])
+            work = np.clip(fw, 0, 255).astype(np.uint8)
+        if from_catalog and rng.random() < 0.40:
+            z_tint = np.array([float(rng.uniform(165.0, 240.0)), 42.0, 42.0], dtype=np.float32)
+            mix = float(rng.uniform(0.10, 0.24))
+            work = np.clip(work.astype(np.float32) * (1.0 - mix) + z_tint[None, None, :] * mix, 0, 255).astype(np.uint8)
+        if rng.random() < 0.55:
+            rim = np.array([int(rng.integers(155, 250)), int(rng.integers(72, 138)), int(rng.integers(62, 118))], dtype=np.uint8)
+            t = int(rng.integers(2, 5))
+            work[:t, :] = rim
+            work[-t:, :] = rim
+            work[:, :t] = rim
+            work[:, -t:] = rim
+        if rng.random() < 0.14:
+            # 模拟结算弹窗卡片偶发白色扫光斜带
+            yy, xx = np.ogrid[:size, :size]
+            offset = int(rng.integers(size // 4, (size * 3) // 4))
+            band = np.abs((xx + yy // 2) - offset) <= 2
+            fw = work.astype(np.float32)
+            fw[band] = np.clip(fw[band] * 0.45 + 140.0, 0, 255)
+            work = fw.astype(np.uint8)
+    elif from_catalog and rng.random() < 0.14:
+        rim = work[6, 6]
         t = int(rng.integers(2, 5))
         work[:t, :] = rim
         work[-t:, :] = rim
@@ -610,10 +632,30 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
         dynamic_axes={'image': {0: 'batch'}, 'embedding': {0: 'batch'}},
         opset_version=14,
     )
+    # 严格零泄露留出与盘面指标已于上方 eval 阶段冻结；导出终版检索原型时
+    # 并入已核验的 holdout_crops（与单图类对齐），确保全量历史零残差实拍均进入最终检索库。
+    with torch.no_grad():
+        deploy_vecs: list[np.ndarray] = []
+        for idx, c in enumerate(classes):
+            if not c['holdout_crops']:
+                deploy_vecs.append(proto_mat[idx])
+                continue
+            deploy_views: list[np.ndarray] = []
+            if c['catalog_icon'] is not None:
+                deploy_views.append(c['catalog_icon'])
+            if c['alt_catalog_icon'] is not None:
+                deploy_views.append(c['alt_catalog_icon'])
+            deploy_views.extend(c['crops'])
+            deploy_views.extend(c['holdout_crops'])
+            vecs = model(torch.from_numpy(preprocess_crop_tensor(deploy_views))).numpy()
+            proto = vecs.mean(axis=0)
+            proto /= max(1e-6, float(np.linalg.norm(proto)))
+            deploy_vecs.append(proto.astype(np.float32))
+        deploy_proto_mat = np.stack(deploy_vecs, axis=0)
     emb_npz = out_dir / 'item_embeddings.npz'
     np.savez_compressed(
         emb_npz,
-        embeddings=proto_mat,
+        embeddings=deploy_proto_mat,
         grades=np.array([c['key'][0] for c in classes], dtype='U2'),
         categories=np.array([c['key'][1] for c in classes], dtype='U16'),
         dimensions=np.array([(c['key'][2], c['key'][3], c['key'][2] * c['key'][3]) for c in classes], dtype=np.int32),

@@ -4,19 +4,19 @@
     "classes": 383,
     "catalog_coverage": "329/329",
     "z_catalog_coverage": "44/44",
-    "fused_real_crops": 1504,
-    "train_seconds": 389.14,
+    "fused_real_crops": 1730,
+    "train_seconds": 404.59,
     "z_hard_top1_acc": 1.0,
     "z_hard_pairs": 192,
-    "z_min_margin": 0.2811,
-    "z_mean_margin": 0.6367,
-    "holdout_real_crop_acc": 0.996,
-    "holdout_real_crops": 250,
+    "z_min_margin": 0.3181,
+    "z_mean_margin": 0.6279,
+    "holdout_real_crop_acc": 0.9962,
+    "holdout_real_crops": 266,
     "z_holdout_real_crop_acc": 1.0,
-    "z_holdout_sim080_acc": 0.8571,
-    "z_holdout_real_crops": 14,
-    "z_holdout_min_sim": 0.7726,
-    "z_holdout_mean_margin": 0.6521,
+    "z_holdout_sim080_acc": 0.8421,
+    "z_holdout_real_crops": 19,
+    "z_holdout_min_sim": 0.7027,
+    "z_holdout_mean_margin": 0.5898,
     "board_probes": {
       "board_A_2x1_480000": {
         "pred": [
@@ -27,8 +27,8 @@
           480000
         ],
         "match": true,
-        "sim": 0.9276,
-        "margin": 0.4885
+        "sim": 0.9165,
+        "margin": 0.5087
       },
       "board_S_1x2_980000": {
         "pred": [
@@ -39,8 +39,8 @@
           980000
         ],
         "match": true,
-        "sim": 0.9246,
-        "margin": 0.6204
+        "sim": 0.9222,
+        "margin": 0.6138
       },
       "M01_S_4x3": {
         "pred": [
@@ -51,8 +51,8 @@
           480000
         ],
         "match": true,
-        "sim": 0.9786,
-        "margin": 0.6461
+        "sim": 0.9477,
+        "margin": 0.6919
       },
       "M03_B_3x2": {
         "pred": [
@@ -63,8 +63,8 @@
           55000
         ],
         "match": true,
-        "sim": 0.9413,
-        "margin": 0.954
+        "sim": 0.9468,
+        "margin": 0.882
       }
     },
     "model_kb": 449.7,
@@ -76,22 +76,22 @@
     "train_scope": "pure_live",
     "cv_passed": true,
     "live_switch_ready": true,
-    "snapshots": 171,
-    "unique_matches": 43,
-    "oof_base_mape": 0.2359,
-    "oof_ridge_mape": 0.2505,
-    "oof_mlp_mape": 0.23,
-    "oof_cal_mape": 0.23,
-    "mape_delta": -0.0059,
-    "combined_oof_base_mape": 0.2734,
-    "combined_oof_cal_mape": 0.2657,
-    "pure_live_snapshots": 171,
-    "pure_live_matches": 43,
-    "pure_live_base_mape": 0.2359,
-    "pure_live_ridge_mape": 0.2505,
-    "pure_live_mlp_mape": 0.23,
+    "snapshots": 199,
+    "unique_matches": 50,
+    "oof_base_mape": 0.2287,
+    "oof_ridge_mape": 0.2301,
+    "oof_mlp_mape": 0.218,
+    "oof_cal_mape": 0.218,
+    "mape_delta": -0.0107,
+    "combined_oof_base_mape": 0.2657,
+    "combined_oof_cal_mape": 0.2655,
+    "pure_live_snapshots": 199,
+    "pure_live_matches": 50,
+    "pure_live_base_mape": 0.2287,
+    "pure_live_ridge_mape": 0.2301,
+    "pure_live_mlp_mape": 0.218,
     "pure_live_cv_passed": true,
-    "train_seconds": 0.68,
+    "train_seconds": 0.55,
     "model_kb": 2.8
   },
   "r3_rival": {
@@ -104,35 +104,35 @@
     ],
     "cv_passed": false,
     "live_switch_ready": false,
-    "samples": 47,
-    "oof_mae_ratio": 0.2171,
-    "baseline_mean_mae": 0.2158,
-    "mae_delta": 0.0013,
+    "samples": 54,
+    "oof_mae_ratio": 0.2186,
+    "baseline_mean_mae": 0.2138,
+    "mae_delta": 0.0048,
     "sim_gate": {
       "evaluated": true,
-      "bidtime_base_mae": 0.2158,
-      "bidtime_oof_mae": 0.2171,
-      "base_profit": 18305905,
-      "oof_profit": 18305905,
+      "bidtime_base_mae": 0.2138,
+      "bidtime_oof_mae": 0.2186,
+      "base_profit": 19410980,
+      "oof_profit": 19410980,
       "oof_unsafe": 0,
       "oof_max_loss": 176000,
       "base_max_loss": 176000
     },
     "model_kb": 0.3
   },
-  "reconciled_live_count": 44,
+  "reconciled_live_count": 51,
   "auto_gate": {
     "passed": true,
     "reasons": [],
     "live_backtest": {
-      "cases": 47,
-      "base_profit": 9209705,
-      "ev_profit": 18305905,
+      "cases": 54,
+      "base_profit": 9131980,
+      "ev_profit": 19410980,
       "ev_unsafe": 0
     },
     "arch_backtest": {
       "cases": 15,
-      "ev_profit": 6139099,
+      "ev_profit": 12718899,
       "ev_unsafe": 0
     },
     "deployed": true

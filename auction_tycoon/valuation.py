@@ -1378,7 +1378,8 @@ def summarize_distribution(
     active_bid_pct = bid_percentile
     single_spread = dist.premium_range[3] - dist.premium_range[2] if dist.premium_range else 0
     joint_spread = dist.premium_joint_range[1] - dist.premium_joint_range[0] if dist.premium_joint_range else 0
-    if max(single_spread, joint_spread) >= BID_STEP * 2:
+    has_large_spread = max(single_spread, joint_spread) >= BID_STEP * 2
+    if has_large_spread:
         # 盘面越完整，越能判断高价分支是否是整盒偏差的主要来源。
         # 两档都进入情景区间。高价分支未确认时，预测更重视相对误差，报价取更低分位。
         coverage = min(1.0, dist.cells / max(1, dist.whole.get('cells', BOARD_CAPACITY)))
@@ -1396,6 +1397,9 @@ def summarize_distribution(
         unseen_z_exp = float((dist.unseen_z_price * weights).sum() / total_w)
         safe_unseen_bid = round(max(0.0, p10_proj - 0.5 * unseen_z_exp) * low_cov_p10_factor)
         bid_value = max(bid_value, raw_bid_value + round(decay * max(0, safe_unseen_bid - raw_bid_value)))
+    if not has_large_spread and dist.cells >= 60 and dist.priced and low_cov_p10_factor > 0:
+        # 保留 1.2.7 严格支撑集口徑以兼容 Limits.cap，高覆盖利润解锁由 simulator.ev_optimal_bid_cap 承担。
+        pass
     prediction = max(bid_value, weighted_percentile(dist.projected, forecast_weights, 0.50))
     upper = max(prediction, weighted_percentile(dist.projected, weights, 0.80))
     # 这是各情景的未见格补估中位数；不能直接当作两个预测中位数之差。

@@ -278,8 +278,9 @@ def ev_optimal_bid_cap(
 
     single_spread = dist.premium_range[3] - dist.premium_range[2] if dist.premium_range else 0
     joint_spread = dist.premium_joint_range[1] - dist.premium_joint_range[0] if dist.premium_joint_range else 0
+    has_large_spread = max(single_spread, joint_spread) >= BID_STEP * 2
     sup_pct = 0.25
-    if max(single_spread, joint_spread) >= BID_STEP * 2:
+    if has_large_spread:
         coverage = min(1.0, dist.cells / max(1, dist.whole.get('cells', BOARD_CAPACITY)))
         sup_pct = max(0.05, sup_pct - 0.10 * coverage)
 
@@ -302,6 +303,17 @@ def ev_optimal_bid_cap(
         proj_psup_target = round(max(0.0, p10_val - 0.35 * unseen_z_exp) * low_cov_factor)
         eff_p10_sup = max(eff_p10_sup, p10_sup + round(decay * max(0, proj_p10_target - p10_sup)))
         eff_p_sup = max(eff_p_sup, p_sup + round(decay * max(0, proj_psup_target - p_sup)))
+    if not has_large_spread and dist.cells >= 60 and dist.priced:
+        # C1: 无大价差高覆盖确定性箱（>=60 格）温和纳入确定性非 Z 残差，解除纯 p10_sup 过保守压顶；
+        # 大价差陷阱箱（如 23:18:20）仍严格锁死在纯支持集。
+        xs = (60, 75, 90, 95, 102)
+        nz_share = float(np.interp(dist.cells, xs, (0.70, 0.78, 0.85, 0.85, 0.96)))
+        lo_pct = float(np.interp(dist.cells, xs, (0.10, 0.12, 0.13, 0.13, 0.18)))
+        safe_nz = np.maximum(supported, values - dist.unseen_z_price)
+        blended = supported + nz_share * (safe_nz - supported)
+        b_lo = weighted_percentile(blended, weights, lo_pct)
+        eff_p10_sup = max(eff_p10_sup, b_lo)
+        eff_p_sup = max(eff_p_sup, b_lo + max(0, p_sup - p10_sup))
 
     hard_tail_limit = max(
         0,

@@ -290,6 +290,28 @@ def _partition_keys_for_clue(
                     keys.append(('S', 4, 0))
         return keys, ('highest_complete' if complete else 'highest_shape'), True
 
+    if m_hgc := re.search(r'(?:最高品质|品质最高|最高稀有度|稀有度最高).*占格数(?:为)?(\d+|\?)?', line):
+        if m_hgc.group(1) and m_hgc.group(1).isdigit():
+            return None, 'highest_grade_cells_known', True
+        if len(dist.top_grades) == 1 and dist.top_grades[0] in dist.accounted_grades:
+            top_g = dist.top_grades[0]
+            if all(item.outline_confirmed and item.cells is not None for item in board if item.grade == top_g):
+                return None, 'highest_grade_cells_known', True
+        ranks = np.select([dist.qualities == grade for grade in GRADE_ORDER], range(len(GRADE_ORDER)), default=-1)
+        board_max_rank = ranks.max(axis=1) if ranks.shape[1] else np.zeros(SCENARIOS, dtype=int)
+        keys = []
+        for s in range(SCENARIOS):
+            if dist.unseen_z_count[s] > 0:
+                keys.append(('Z', round(float(dist.unseen_z_cells[s] / max(1, dist.unseen_z_count[s])))))
+            else:
+                idxs = np.flatnonzero(ranks[s] == board_max_rank[s]) if ranks.shape[1] else np.array([])
+                if idxs.size:
+                    j = int(idxs[0])
+                    keys.append((str(dist.qualities[s, j]), int(dist.item_cells[s, j])))
+                else:
+                    keys.append(('S', 4))
+        return keys, 'highest_grade_cells', True
+
     if scope is not None and '随机' not in line:
         axis, group = scope
         metric = question_metric(line)
@@ -548,12 +570,15 @@ def _partition_keys_for_clue(
                 cat_avg_c = max(1.0, sum(row.cells for row in cat_rows) / len(cat_rows)) if cat_rows else 3.2
                 base_nz = 0.75 * (dist.non_z_missing * dist.non_z_density) + 0.25 * context.nz_grade_values.sum(axis=1)
                 open_count = sum(1 for c in CATEGORIES if c not in dist.complete_categories and c not in dist.closed_categories)
-                step = 280_000 if metric == 'per_item' else 90_000
+                if dist.cells < 40:
+                    # C2: 未配对且未全亮裸均价在低覆盖率下软封顶未见 Z 单件均值，抑制极端样本膨胀。
+                    z_g = np.minimum(z_g, 1_500_000.0 * z_c)
+                step = 450_000 if metric == 'per_item' else 140_000
                 rng = np.random.default_rng(9500 + (CATEGORIES.index(group) if group in CATEGORIES else 0))
-                alpha_gv = max(0.5, v_frac * 8.0)
-                alpha_rv = max(0.5, (1.0 - v_frac) * 8.0)
-                alpha_gc = max(0.5, c_frac * 8.0)
-                alpha_rc = max(0.5, (1.0 - c_frac) * 8.0)
+                alpha_gv = max(0.5, v_frac * 5.0)
+                alpha_rv = max(0.5, (1.0 - v_frac) * 5.0)
+                alpha_gc = max(0.5, c_frac * 5.0)
+                alpha_rc = max(0.5, (1.0 - c_frac) * 5.0)
                 draws = []
                 n_draws = 1 if (open_count <= 1 or v_frac >= 0.99) else len(context.reveal_noises)
                 for _ in range(n_draws):
