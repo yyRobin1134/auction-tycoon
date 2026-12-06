@@ -675,7 +675,7 @@ class AuctionApp(ZApplication):
                 if fact not in self.known_facts:
                     group = {'grade': f'{fact.group}级', 'size': f'{fact.group}格藏品',
                              'category': fact.group}.get(fact.scope, '盲盒')
-                    if fact.metric == 'complete':
+                    if fact.metric in ('complete', 'attrs_revealed'):
                         log.info('已读线索：%s %s', group, METRIC_NAMES[fact.metric])
                     elif fact.metric == 'highest_grade':
                         log.info('已读线索：本场最高品质 %s级', fact.group)

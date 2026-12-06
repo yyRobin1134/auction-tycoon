@@ -9,7 +9,8 @@ import re
 
 from .board import BoardItem
 from .facts import (COMPLEMENT, Fact, clue_scope, clue_title_key, is_highest_complete_clue, is_highest_grade_question,
-                    is_highest_shape_clue, is_highest_value_reveal_clue, match_max_cells_clue, question_metric)
+                    is_highest_shape_clue, is_highest_value_reveal_clue, match_max_cells_clue, parse_fact_detail,
+                    question_metric)
 from .strategy import BID_STEP, Clue, ENTRY_FEE, STARTING_BID, clue_reveal_count
 from .screen import CATEGORIES
 from .valuation import ARCHIVED_GRADE_COUNTS, GRADE_ORDER, SCENARIOS, Collectible, ScenarioDistribution, complete_scope_dimensions
@@ -211,6 +212,149 @@ def _eval_partition_cv(context: VoiContext, keys: list[object], n_folds: int = 4
     return round(max(0.0, (after_cv - base_cv) / total_w))
 
 
+def _quantile_bins(vals: np.ndarray, weights: np.ndarray, max_bins: int = 8) -> list[int]:
+    """按权重将连续/离散目标值切分为至多 max_bins 个分位桶，在唯一值中点切分以免众数塌缩。"""
+    u = np.unique(vals)
+    if u.size <= 1 or max_bins <= 1:
+        return [0] * len(vals)
+    if u.size <= max_bins:
+        lut = {float(v): i for i, v in enumerate(u)}
+        return [lut[float(v)] for v in vals]
+    w = np.asarray(weights, dtype=float)
+    total_w = float(w.sum())
+    if total_w <= 0:
+        edges = np.unique(np.quantile(u, np.linspace(0.0, 1.0, max_bins + 1)[1:-1]))
+    else:
+        w_by_u = np.array([float(w[vals == v].sum()) for v in u], dtype=float)
+        cdf_hi = np.cumsum(w_by_u) / total_w
+        targets = np.linspace(0.0, 1.0, max_bins + 1)[1:-1]
+        cut_idxs = np.unique(np.clip(np.searchsorted(cdf_hi, targets, side='right'), 1, u.size - 1))
+        edges = 0.5 * (u[cut_idxs - 1] + u[cut_idxs])
+    if edges.size == 0:
+        return [0] * len(vals)
+    return [int(idx) for idx in np.searchsorted(edges, vals, side='right')]
+
+
+def _quantile_bins_masked(vals: np.ndarray, weights: np.ndarray, mask: np.ndarray, max_bins: int) -> list[int]:
+    idx = np.flatnonzero(mask)
+    out = [0] * len(vals)
+    if idx.size == 0 or max_bins <= 1:
+        return out
+    sub_bins = _quantile_bins(vals[idx], weights[idx], max_bins=max_bins)
+    for pos, b in zip(idx, sub_bins):
+        out[int(pos)] = b
+    return out
+
+
+def _best_reveal_keys(
+    sigs: list[tuple[int, str, str]], target_prices: np.ndarray, is_z_mask: np.ndarray,
+    context: VoiContext, need_o: bool, need_g: bool, need_c: bool, complete: bool,
+    *, extra_partitions: tuple[list[object], ...] = (),
+) -> list[object]:
+    """按观察到的目标单件属性构造紧凑分位分区并取 Blackwell 理性最优细分，保证多属性严格单调。"""
+    weights = context.weights
+    n = len(target_prices)
+    cands: list[list[object]] = list(extra_partitions)
+    has_z_split = bool(is_z_mask.any()) and not bool(is_z_mask.all())
+
+    def _add_subset(use_o: bool, use_g: bool, use_c: bool) -> None:
+        sub_sigs = [(s[0] if use_o else 0, s[1] if use_g else '', s[2] if use_c else '') for s in sigs]
+        if use_g and not use_o and not use_c and has_z_split:
+            cands.append([int(bool(x)) for x in is_z_mask])
+        bsum: dict[tuple[int, str, str], float] = defaultdict(float)
+        bw: dict[tuple[int, str, str], float] = defaultdict(float)
+        for i, sg in enumerate(sub_sigs):
+            w_s = float(weights[i])
+            bsum[sg] += float(target_prices[i]) * w_s
+            bw[sg] += w_s
+        cond_vals = np.array([
+            (bsum[sg] / bw[sg]) if bw[sg] > 0 else float(target_prices[i])
+            for i, sg in enumerate(sub_sigs)
+        ], dtype=float)
+        for nb in (2, 3, 4):
+            cands.append(_quantile_bins(cond_vals, weights, nb))
+        if use_g and has_z_split and (use_o or use_c):
+            for nz_b, z_b in ((1, 2), (2, 2)):
+                bnz = _quantile_bins_masked(cond_vals, weights, ~is_z_mask, nz_b)
+                bz = _quantile_bins_masked(cond_vals, weights, is_z_mask, z_b)
+                cands.append([(bool(is_z_mask[i]), bz[i] if is_z_mask[i] else bnz[i]) for i in range(n)])
+
+    for uo in ((False, True) if (need_o or complete) else (False,)):
+        for ug in ((False, True) if (need_g or complete) else (False,)):
+            for uc in ((False, True) if (need_c or complete) else (False,)):
+                if uo or ug or uc:
+                    _add_subset(uo, ug, uc)
+
+    if complete:
+        for nb in (2, 3, 4, 6):
+            cands.append(_quantile_bins(target_prices, weights, nb))
+        if has_z_split:
+            for nz_b, z_b in ((1, 2), (1, 3), (2, 2), (2, 3), (3, 3), (4, 4)):
+                bnz = _quantile_bins_masked(target_prices, weights, ~is_z_mask, nz_b)
+                bz = _quantile_bins_masked(target_prices, weights, is_z_mask, z_b)
+                cands.append([(bool(is_z_mask[i]), bz[i] if is_z_mask[i] else bnz[i]) for i in range(n)])
+
+    unique_cands: list[list[object]] = []
+    seen_parts: set[tuple[object, ...]] = set()
+    for ks in cands:
+        if len(set(ks)) <= 1:
+            continue
+        sig_k = tuple(ks)
+        if sig_k not in seen_parts:
+            seen_parts.add(sig_k)
+            unique_cands.append(ks)
+    if not unique_cands:
+        return [0] * n
+    return max(unique_cands, key=lambda ks: _eval_partition_cv(context, ks))
+
+
+def _seen_grade_stats(board: tuple[BoardItem, ...], dist: ScenarioDistribution, grade: str) -> tuple[tuple[BoardItem, ...], int]:
+    items = tuple(
+        item for item in board
+        if item.grade == grade or (item.highest_quality and dist.top_grades == (grade,))
+    )
+    cells = sum(item.cells or len(item.visible_cells) for item in items)
+    return items, cells
+
+
+def _hidden_grade_count(
+    board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...], dist: ScenarioDistribution, grade: str,
+) -> int:
+    seen_items, seen_cells = _seen_grade_stats(board, dist, grade)
+    scope_metrics = {f.metric: f.value for f in known_facts if f.scope == 'grade' and f.group == grade}
+    hidden = 0
+    if 'count' in scope_metrics:
+        hidden = max(hidden, scope_metrics['count'] - len(seen_items))
+    elif 'cells' in scope_metrics and scope_metrics['cells'] > seen_cells:
+        hidden = max(hidden, 1)
+    if grade == 'Z':
+        if any(f.scope == 'grade' and f.group == 'Z' and f.metric == 'highest_grade' for f in known_facts) and not seen_items:
+            hidden = max(hidden, 1)
+        if scope_metrics.get('total', 0) > 0 and not seen_items:
+            hidden = max(hidden, 1)
+        if int((dist.unseen_z_count > 0).sum()) > 0:
+            hidden = max(hidden, max(1, round(float(dist.unseen_z_count.mean()))))
+    return hidden
+
+
+def _synth_value_draws(
+    context: VoiContext, sigma: float, n_bins: int = 6,
+    min_resolved: float = 0.28, max_resolved: float = 0.85,
+) -> list[list[int]] | None:
+    """当高阶品质已被 accounted_grades 折算而 unseen_z_* 为 0 时，按预期消减方差构造多噪声分桶。"""
+    std_v = float(np.std(context.values))
+    if std_v <= 0 or sigma <= 0:
+        return None
+    resolved = max(min_resolved, min(max_resolved, (sigma ** 2) / max(std_v ** 2, 1.0)))
+    scale = std_v * float(np.sqrt(max(0.0, (1.0 - resolved) / resolved)))
+    draws: list[list[int]] = []
+    for noise in context.reveal_noises:
+        obs = context.values + noise * scale
+        edges = np.unique(np.quantile(obs, np.linspace(0.0, 1.0, n_bins + 1)[1:-1]))
+        draws.append([int(np.searchsorted(edges, x, side='right')) for x in obs])
+    return draws
+
+
 def _partition_keys_for_clue(
     title: str, dist: ScenarioDistribution, board: tuple[BoardItem, ...],
     known_facts: tuple[Fact, ...], context: VoiContext,
@@ -218,6 +362,11 @@ def _partition_keys_for_clue(
     line = clue_title_key(title)
     scope = clue_scope(line)
     values = context.values
+
+    if re.search(r'已揭示.+?品类下全部藏品的', line):
+        return None, 'category_revealed_known', True
+    if parse_fact_detail(title) is not None:
+        return None, 'fact_already_known', True
 
     if _is_highest_grade_query(line):
         if len(dist.top_grades) <= 1:
@@ -240,76 +389,148 @@ def _partition_keys_for_clue(
     if is_highest_value_reveal_clue(line):
         if dist.max_price is not None or any(item.highest_value and item.exact_price is not None for item in board):
             return None, 'highest_value_known', True
-        b_max = dist.corrected.max(axis=1) if dist.corrected.shape[1] else np.zeros(SCENARIOS)
-        b_idx = dist.corrected.argmax(axis=1) if dist.corrected.shape[1] else np.zeros(SCENARIOS, dtype=int)
         complete = '完整' in line
         need_g = '品质' in line or complete
         need_c = '品类' in line or complete
         need_o = '轮廓' in line or complete
-        keys: list[object] = []
+        hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
+        if hidden_z > 0 and float(dist.unseen_z_price.sum()) == 0.0:
+            attr_factor = (
+                1.0 if complete else
+                min(0.92, max(0.35, float(np.sqrt(
+                    (0.58 if need_o else 0.0) ** 2 + (0.42 if need_g else 0.0) ** 2 + (0.30 if need_c else 0.0) ** 2
+                ))))
+            )
+            n_bins = 8 if complete else min(6, 2 + int(need_o) + int(need_g) + int(need_c))
+            draws = _synth_value_draws(
+                context, sigma=attr_factor * 950_000.0, n_bins=n_bins,
+                max_resolved=0.84 if complete else 0.76,
+            )
+            if draws is not None:
+                return draws, 'highest_value', True
+        b_max = dist.corrected.max(axis=1) if dist.corrected.shape[1] else np.zeros(SCENARIOS)
+        b_idx = dist.corrected.argmax(axis=1) if dist.corrected.shape[1] else np.zeros(SCENARIOS, dtype=int)
+        sigs: list[tuple[int, str, str]] = []
+        target_prices = np.zeros(SCENARIOS, dtype=float)
+        is_z_mask = np.zeros(SCENARIOS, dtype=bool)
         for s in range(SCENARIOS):
             if dist.unseen_z_count[s] > 0 and dist.unseen_z_price[s] / dist.unseen_z_count[s] > b_max[s]:
-                p_est = round(float(dist.unseen_z_price[s] / dist.unseen_z_count[s]) / 300_000)
-                keys.append((
-                    'Z' if need_g else '',
-                    str(dist.unseen_z_cats[s, 0]) if need_c else '',
-                    round(float(dist.unseen_z_cells[s] / dist.unseen_z_count[s])) if need_o else 0,
-                    p_est if complete else 0,
-                ))
+                target_prices[s] = float(dist.unseen_z_price[s] / dist.unseen_z_count[s])
+                is_z_mask[s] = True
+                o_c = round(float(dist.unseen_z_cells[s] / dist.unseen_z_count[s]))
+                o_t = 0 if o_c <= 2 else (1 if o_c <= 4 else (2 if o_c <= 6 else 3))
+                sigs.append((o_t, 'Z', str(dist.unseen_z_cats[s, 0])))
             else:
                 j = int(b_idx[s]) if dist.corrected.shape[1] else -1
                 if j >= 0:
-                    keys.append((
-                        str(dist.qualities[s, j]) if need_g else '',
-                        str(dist.categories[s, j]) if need_c else '',
-                        int(dist.item_cells[s, j]) if need_o else 0,
-                        round(float(b_max[s]) / 300_000) if complete else 0,
-                    ))
+                    target_prices[s] = float(b_max[s])
+                    is_z_mask[s] = (str(dist.qualities[s, j]) == 'Z')
+                    o_c = int(dist.item_cells[s, j])
+                    o_t = 0 if o_c <= 2 else (1 if o_c <= 4 else (2 if o_c <= 6 else 3))
+                    sigs.append((o_t, str(dist.qualities[s, j]), str(dist.categories[s, j])))
                 else:
-                    keys.append(('none',))
-        return keys, 'highest_value', True
+                    sigs.append((0, '', ''))
+        return _best_reveal_keys(
+            sigs, target_prices, is_z_mask, context, need_o, need_g, need_c, complete,
+        ), 'highest_value', True
 
     if is_highest_shape_clue(title) or is_highest_complete_clue(line):
         complete = is_highest_complete_clue(line)
-        if complete and all(item.exact_price is not None for item in board if item.grade in dist.top_grades or item.highest_quality):
-            if len(dist.top_grades) == 1 and dist.top_grades[0] in dist.accounted_grades:
+        top_g = dist.top_grades[0] if len(dist.top_grades) == 1 else None
+        hidden_top = _hidden_grade_count(board, known_facts, dist, top_g) if top_g else 1
+        top_metrics = {f.metric: f.value for f in known_facts if top_g and (f.scope, f.group) == ('grade', top_g)}
+        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics))
+        seen_top, _ = _seen_grade_stats(board, dist, top_g) if top_g else ((), 0)
+        if top_g is not None and top_g in dist.accounted_grades and dims_done and hidden_top == 0 and seen_top:
+            if complete and all(item.exact_price is not None for item in seen_top):
                 return None, 'highest_complete_known', True
+            if not complete and all(item.outline_confirmed and item.cells is not None for item in seen_top):
+                return None, 'highest_shape_known', True
+        hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
+        if (top_g == 'Z' or 'Z' in dist.top_grades) and hidden_z > 0 and float(dist.unseen_z_count.sum()) == 0.0:
+            draws = _synth_value_draws(
+                context, sigma=950_000.0 if complete else 720_000.0,
+                n_bins=8 if complete else 6, max_resolved=0.84 if complete else 0.72,
+            )
+            if draws is not None:
+                return draws, ('highest_complete' if complete else 'highest_shape'), True
+        if top_g == 'S' and not seen_top and hidden_top > 0:
+            gi_s = _NON_Z_GRADES.index('S')
+            nz_s = context.nz_grade_values[:, gi_s]
+            if complete and float(np.ptp(nz_s)) > 10_000.0 and 'S' not in dist.accounted_grades:
+                s_cnt = np.maximum(1.0, context.nz_cells_grade[:, gi_s] / max(1.0, float(context.nz_avg_cells[gi_s])))
+                return _quantile_bins(nz_s / s_cnt, context.weights, max_bins=8), 'highest_complete', True
+            draws = _synth_value_draws(
+                context, sigma=420_000.0 if complete else 320_000.0,
+                n_bins=7 if complete else 6, max_resolved=0.72 if complete else 0.62,
+            )
+            if draws is not None:
+                return draws, ('highest_complete' if complete else 'highest_shape'), True
         ranks = np.select([dist.qualities == grade for grade in GRADE_ORDER], range(len(GRADE_ORDER)), default=-1)
         board_max_rank = ranks.max(axis=1) if ranks.shape[1] else np.zeros(SCENARIOS, dtype=int)
-        keys = []
+        shape_keys: list[object] = []
+        target_prices = np.zeros(SCENARIOS, dtype=float)
+        is_z_mask = np.zeros(SCENARIOS, dtype=bool)
+        sigs_hc: list[tuple[int, str, str]] = []
         for s in range(SCENARIOS):
             if dist.unseen_z_count[s] > 0:
-                keys.append(('Z', round(float(dist.unseen_z_cells[s])), round(float(dist.unseen_z_price[s]) / 300_000) if complete else 0))
+                g_s = 'Z'
+                c_s = round(float(dist.unseen_z_cells[s] / dist.unseen_z_count[s]))
+                target_prices[s] = float(dist.unseen_z_price[s] / dist.unseen_z_count[s])
+                is_z_mask[s] = True
+                cat_s = str(dist.unseen_z_cats[s, 0])
             else:
                 idxs = np.flatnonzero(ranks[s] == board_max_rank[s]) if ranks.shape[1] else np.array([])
                 if idxs.size:
-                    j = int(idxs[0])
-                    keys.append((str(dist.qualities[s, j]), int(dist.item_cells[s, j]),
-                                 round(float(dist.corrected[s, j]) / 300_000) if complete else 0))
+                    best_pos = int(idxs[int(np.argmax(dist.corrected[s, idxs]))])
+                    g_s = str(dist.qualities[s, best_pos])
+                    c_s = int(dist.item_cells[s, best_pos])
+                    target_prices[s] = float(dist.corrected[s, best_pos])
+                    is_z_mask[s] = (g_s == 'Z')
+                    cat_s = str(dist.categories[s, best_pos])
                 else:
-                    keys.append(('S', 4, 0))
-        return keys, ('highest_complete' if complete else 'highest_shape'), True
+                    g_s, c_s, cat_s = 'S', 4, ''
+            tier = 0 if c_s <= 2 else (1 if c_s <= 4 else (2 if c_s <= 6 else 3))
+            shape_keys.append((g_s, tier))
+            sigs_hc.append((tier, g_s, cat_s))
+        if complete:
+            best_hc = _best_reveal_keys(
+                sigs_hc, target_prices, is_z_mask, context, True, True, True, True,
+                extra_partitions=(shape_keys,),
+            )
+            return best_hc, 'highest_complete', True
+        return shape_keys, 'highest_shape', True
 
     if m_hgc := re.search(r'(?:最高品质|品质最高|最高稀有度|稀有度最高).*占格数(?:为)?(\d+|\?)?', line):
         if m_hgc.group(1) and m_hgc.group(1).isdigit():
             return None, 'highest_grade_cells_known', True
-        if len(dist.top_grades) == 1 and dist.top_grades[0] in dist.accounted_grades:
-            top_g = dist.top_grades[0]
-            if all(item.outline_confirmed and item.cells is not None for item in board if item.grade == top_g):
-                return None, 'highest_grade_cells_known', True
+        top_g = dist.top_grades[0] if len(dist.top_grades) == 1 else None
+        hidden_top = _hidden_grade_count(board, known_facts, dist, top_g) if top_g else 1
+        top_metrics = {f.metric: f.value for f in known_facts if top_g and (f.scope, f.group) == ('grade', top_g)}
+        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics))
+        seen_top, _ = _seen_grade_stats(board, dist, top_g) if top_g else ((), 0)
+        if (top_g is not None and top_g in dist.accounted_grades and dims_done and hidden_top == 0
+                and seen_top and all(item.outline_confirmed and item.cells is not None for item in seen_top)):
+            return None, 'highest_grade_cells_known', True
+        hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
+        if (top_g == 'Z' or 'Z' in dist.top_grades) and hidden_z > 0 and float(dist.unseen_z_count.sum()) == 0.0:
+            draws = _synth_value_draws(context, sigma=560_000.0, n_bins=5, max_resolved=0.62)
+            if draws is not None:
+                return draws, 'highest_grade_cells', True
+        if top_g == 'S' and not seen_top and hidden_top > 0:
+            draws = _synth_value_draws(context, sigma=240_000.0, n_bins=5, max_resolved=0.50)
+            if draws is not None:
+                return draws, 'highest_grade_cells', True
         ranks = np.select([dist.qualities == grade for grade in GRADE_ORDER], range(len(GRADE_ORDER)), default=-1)
         board_max_rank = ranks.max(axis=1) if ranks.shape[1] else np.zeros(SCENARIOS, dtype=int)
         keys = []
         for s in range(SCENARIOS):
             if dist.unseen_z_count[s] > 0:
-                keys.append(('Z', round(float(dist.unseen_z_cells[s] / max(1, dist.unseen_z_count[s])))))
+                c_v = round(float(dist.unseen_z_cells[s] / max(1, dist.unseen_z_count[s])))
             else:
                 idxs = np.flatnonzero(ranks[s] == board_max_rank[s]) if ranks.shape[1] else np.array([])
-                if idxs.size:
-                    j = int(idxs[0])
-                    keys.append((str(dist.qualities[s, j]), int(dist.item_cells[s, j])))
-                else:
-                    keys.append(('S', 4))
+                c_v = int(dist.item_cells[s, int(idxs[0])]) if idxs.size else 4
+            keys.append(0 if c_v <= 2 else (1 if c_v <= 4 else 2))
         return keys, 'highest_grade_cells', True
 
     if scope is not None and '随机' not in line:
@@ -345,33 +566,19 @@ def _partition_keys_for_clue(
             if metric is None and '轮廓' in line:
                 dims_done = bool(complete_scope_dimensions(board, axis, group, scope_metrics))
                 all_outline_ok = all(item.outline_confirmed for item in board if item.grade == group)
-                if group == 'Z':
-                    seen_z_items = sum(1 for item in board if item.grade == 'Z')
-                    seen_z_cells = sum(item.cells or len(item.visible_cells) for item in board if item.grade == 'Z')
-                    if 'count' in scope_metrics:
-                        hidden_z_by_fact = max(0, scope_metrics['count'] - seen_z_items)
-                    elif 'cells' in scope_metrics:
-                        hidden_z_by_fact = 1 if scope_metrics['cells'] > seen_z_cells else 0
-                    else:
-                        hidden_z_by_fact = 0
-                else:
-                    hidden_z_by_fact = 0
+                hidden_z_by_fact = _hidden_grade_count(board, known_facts, dist, 'Z') if group == 'Z' else 0
+                seen_g, _ = _seen_grade_stats(board, dist, group)
                 z_unseen_clear = (group != 'Z' or (float(dist.unseen_z_count.sum()) == 0.0 and hidden_z_by_fact == 0))
-                if group in dist.accounted_grades and dims_done and all_outline_ok and z_unseen_clear:
+                if group in dist.accounted_grades and dims_done and all_outline_ok and z_unseen_clear and (group != 'Z' or seen_g):
                     return None, f'grade_{group}_outline_known', True
                 mask = dist.qualities == group
                 if group == 'Z':
                     if hidden_z_by_fact > 0 and float(dist.unseen_z_price.sum()) == 0.0:
-                        std_v = float(np.std(context.values))
-                        if std_v > 0:
-                            z_sigma = float(np.sqrt(max(1, hidden_z_by_fact)) * 950_000.0)
-                            resolved = max(0.32, min(0.72, (z_sigma ** 2) / max(std_v ** 2, 1.0)))
-                            scale = std_v * float(np.sqrt((1.0 - resolved) / resolved))
-                            draws: list[list[object]] = []
-                            for noise in context.reveal_noises:
-                                obs = context.values + noise * scale
-                                edges = np.quantile(obs, np.linspace(0, 1, 6))
-                                draws.append([int(np.searchsorted(edges[1:-1], x)) for x in obs])
+                        draws = _synth_value_draws(
+                            context, sigma=float(np.sqrt(max(1, hidden_z_by_fact)) * 950_000.0),
+                            n_bins=6, min_resolved=0.32, max_resolved=0.72,
+                        )
+                        if draws is not None:
                             return draws, 'grade_Z_outline', True
                     z_vals = np.array([
                         float((dist.corrected[s] * mask[s]).sum() + dist.unseen_z_price[s])
@@ -409,6 +616,7 @@ def _partition_keys_for_clue(
                 return draws, f'grade_{group}_outline', True
             if group == 'Z':
                 mask = dist.qualities == 'Z'
+                hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
                 if metric == 'count':
                     if ('grade', 'Z', 'count') in already:
                         return None, 'grade_Z_count_known', True
@@ -416,12 +624,24 @@ def _partition_keys_for_clue(
                 if metric == 'cells':
                     if ('grade', 'Z', 'cells') in already:
                         return None, 'grade_Z_cells_known', True
+                    if float(dist.unseen_z_cells.sum()) == 0.0 and hidden_z > 0:
+                        draws = _synth_value_draws(context, sigma=float(np.sqrt(hidden_z)) * 580_000.0, n_bins=5, max_resolved=0.68)
+                        if draws is not None:
+                            return draws, 'grade_Z_cells', True
                     return [int((dist.item_cells[s] * mask[s]).sum() + round(float(dist.unseen_z_cells[s]))) // 2
                             for s in range(SCENARIOS)], 'grade_Z_cells', True
                 if metric == 'total' or is_paired:
+                    if float(dist.unseen_z_price.sum()) == 0.0 and hidden_z > 0:
+                        draws = _synth_value_draws(context, sigma=float(np.sqrt(hidden_z)) * 950_000.0, n_bins=6, max_resolved=0.88)
+                        if draws is not None:
+                            return draws, f'grade_Z_{metric}', True
                     return [round(float(((dist.corrected[s] * mask[s]).sum() + dist.unseen_z_price[s]) / 450_000))
                             for s in range(SCENARIOS)], f'grade_Z_{metric}', True
                 if metric in ('per_item', 'per_cell'):
+                    if float(dist.unseen_z_price.sum()) == 0.0 and hidden_z > 0:
+                        draws = _synth_value_draws(context, sigma=620_000.0, n_bins=5, max_resolved=0.68)
+                        if draws is not None:
+                            return draws, f'grade_Z_{metric}', True
                     step = 450_000 if metric == 'per_item' else 150_000
                     keys = []
                     for s in range(SCENARIOS):
@@ -625,14 +845,14 @@ def _partition_keys_for_clue(
                     keys.append(round((board_v + zv + unseen_v) / 450_000))
                 return keys, f'size_{target_size}_{metric}', True
             if metric in ('per_item', 'per_cell'):
-                item_step = 550_000.0
+                item_step = 650_000.0
                 step = item_step if metric == 'per_item' else (item_step / max(1, target_size))
                 has_unseen_sz = float(dist.non_z_missing.mean()) > 2.0 and 0.01 < s_cfrac < 0.99
                 rng_sz = np.random.default_rng(9600 + target_size)
-                alpha_sc = max(0.5, s_cfrac * 6.0)
-                alpha_rc = max(0.5, (1.0 - s_cfrac) * 6.0)
-                alpha_sv = max(0.5, s_vfrac * 6.0)
-                alpha_rv = max(0.5, (1.0 - s_vfrac) * 6.0)
+                alpha_sc = max(0.5, s_cfrac * 5.0)
+                alpha_rc = max(0.5, (1.0 - s_cfrac) * 5.0)
+                alpha_sv = max(0.5, s_vfrac * 5.0)
+                alpha_rv = max(0.5, (1.0 - s_vfrac) * 5.0)
                 draws = []
                 n_draws = len(context.reveal_noises) if has_unseen_sz else 1
                 for _ in range(n_draws):
@@ -668,7 +888,9 @@ def _partition_keys_for_clue(
         need_o = '轮廓' in line or complete
         need_g = '品质' in line or complete
         need_c = '品类' in line or complete
+        hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
         if (max_board_c > 0 and dist.max_cells <= max_board_c and float(dist.unseen_z_count.sum()) == 0.0
+                and hidden_z == 0
                 and all(
                     (not need_o or item.outline_confirmed)
                     and (not need_g or item.grade is not None)
@@ -677,7 +899,9 @@ def _partition_keys_for_clue(
                     for item in board if item.cells == max_board_c
                 )):
             return None, 'max_cells_reveal_known', True
-        keys = []
+        sigs: list[tuple[int, str, str]] = []
+        target_prices = np.zeros(SCENARIOS, dtype=float)
+        is_z_mask = np.zeros(SCENARIOS, dtype=bool)
         for s in range(SCENARIOS):
             c_arr = dist.item_cells[s] if dist.item_cells.shape[1] else np.zeros(0, dtype=int)
             p_arr = dist.corrected[s] if dist.corrected.shape[1] else np.zeros(0)
@@ -686,29 +910,33 @@ def _partition_keys_for_clue(
             j = int(b_idxs[int(np.argmax(p_arr[b_idxs]))]) if b_idxs.size else -1
             uz_c = round(float(dist.unseen_z_cells[s] / max(1, dist.unseen_z_count[s]))) if dist.unseen_z_count[s] > 0 else 0
             if dist.unseen_z_count[s] > 0 and uz_c >= b_max_c:
-                p_est = round(float(dist.unseen_z_price[s] / dist.unseen_z_count[s]) / 300_000)
-                keys.append((
-                    'Z' if need_g else '',
-                    str(dist.unseen_z_cats[s, 0]) if need_c else '',
-                    uz_c if need_o else 0,
-                    p_est if complete else 0,
-                ))
+                target_prices[s] = float(dist.unseen_z_price[s] / dist.unseen_z_count[s])
+                is_z_mask[s] = True
+                o_t = 0 if uz_c <= 2 else (1 if uz_c <= 4 else (2 if uz_c <= 6 else 3))
+                sigs.append((o_t, 'Z', str(dist.unseen_z_cats[s, 0])))
             elif j >= 0:
-                keys.append((
-                    str(dist.qualities[s, j]) if need_g else '',
-                    str(dist.categories[s, j]) if need_c else '',
-                    int(dist.item_cells[s, j]) if need_o else 0,
-                    round(float(p_arr[j]) / 300_000) if complete else 0,
-                ))
+                target_prices[s] = float(p_arr[j])
+                is_z_mask[s] = (str(dist.qualities[s, j]) == 'Z')
+                o_c = int(dist.item_cells[s, j])
+                o_t = 0 if o_c <= 2 else (1 if o_c <= 4 else (2 if o_c <= 6 else 3))
+                sigs.append((o_t, str(dist.qualities[s, j]), str(dist.categories[s, j])))
             else:
-                keys.append(('unseen', round(float(dist.non_z_density * 9.0) / 300_000) if complete else 0))
-        return keys, f'max_cells_reveal_{"P" if complete else ""}{"O" if need_o else ""}{"G" if need_g else ""}{"C" if need_c else ""}', True
+                target_prices[s] = float(dist.non_z_density * 9.0)
+                sigs.append((3, 'S', ''))
+        return (
+            _best_reveal_keys(sigs, target_prices, is_z_mask, context, need_o, need_g, need_c, complete),
+            f'max_cells_reveal_{"P" if complete else ""}{"O" if need_o else ""}{"G" if need_g else ""}{"C" if need_c else ""}',
+            True,
+        )
 
     if cat_pick := re.search(r'随机选择([1-9])种品类.*(?:完整信息|完整情报|品质|轮廓)', line):
         k_cats = int(cat_pick[1])
         complete = '完整信息' in line or '完整情报' in line
         need_g = '品质' in line or complete
         need_o = '轮廓' in line or complete
+        attrs_revealed_cats = {
+            f.group for f in known_facts if f.scope == 'category' and f.metric == 'attrs_revealed'
+        }
         unknown_cats = {
             item.category for item in board
             if item.category is not None and (
@@ -719,8 +947,11 @@ def _partition_keys_for_clue(
         }
         open_cats = tuple(
             cat for cat in CATEGORIES
-            if (cat not in dist.closed_categories and (complete or cat not in dist.complete_categories))
-            or cat in unknown_cats
+            if (
+                cat not in dist.closed_categories
+                and (complete or cat not in dist.complete_categories)
+                and (complete or need_o or cat not in attrs_revealed_cats)
+            ) or cat in unknown_cats
         )
         has_unseen = float(dist.non_z_missing.mean() + dist.unseen_z_cells.mean()) >= 2.0
         if not open_cats or (not unknown_cats and not has_unseen):
@@ -769,19 +1000,33 @@ def _partition_keys_for_clue(
     if re.search(r'(?:最高品质|品质最高|最高稀有度|稀有度最高)(?:的)?藏品(?:的)?价值', line):
         if any(item.exact_price is not None and item.highest_quality for item in board):
             return None, 'highest_grade_value_known', True
+        top_g = dist.top_grades[0] if len(dist.top_grades) == 1 else None
+        hidden_top = _hidden_grade_count(board, known_facts, dist, top_g) if top_g else 1
+        top_metrics = {f.metric: f.value for f in known_facts if top_g and (f.scope, f.group) == ('grade', top_g)}
+        dims_done = bool(top_g and complete_scope_dimensions(board, 'grade', top_g, top_metrics))
+        seen_top, _ = _seen_grade_stats(board, dist, top_g) if top_g else ((), 0)
+        if (top_g is not None and top_g in dist.accounted_grades and dims_done and hidden_top == 0
+                and seen_top and all(item.exact_price is not None for item in seen_top)):
+            return None, 'highest_grade_value_known', True
+        hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
+        if (top_g == 'Z' or 'Z' in dist.top_grades) and hidden_z > 0 and float(dist.unseen_z_count.sum()) == 0.0:
+            draws = _synth_value_draws(context, sigma=920_000.0, n_bins=7, max_resolved=0.82)
+            if draws is not None:
+                return draws, 'highest_grade_value', True
+        if top_g == 'S' and not seen_top and hidden_top > 0:
+            draws = _synth_value_draws(context, sigma=380_000.0, n_bins=6, max_resolved=0.68)
+            if draws is not None:
+                return draws, 'highest_grade_value', True
         ranks = np.select([dist.qualities == grade for grade in GRADE_ORDER], range(len(GRADE_ORDER)), default=-1)
-        keys = []
+        vals = np.zeros(SCENARIOS, dtype=float)
         for s in range(SCENARIOS):
             if dist.unseen_z_count[s] > 0:
-                val = float(dist.unseen_z_price[s] / dist.unseen_z_count[s])
+                vals[s] = float(dist.unseen_z_price[s] / dist.unseen_z_count[s])
             elif ranks.shape[1]:
                 max_rank = int(ranks[s].max())
                 idxs = np.flatnonzero(ranks[s] == max_rank)
-                val = float(dist.corrected[s, idxs].max()) if idxs.size else 0.0
-            else:
-                val = 0.0
-            keys.append(round(val / 250_000))
-        return keys, 'highest_grade_value', True
+                vals[s] = float(dist.corrected[s, idxs].max()) if idxs.size else 0.0
+        return _quantile_bins(vals, context.weights, max_bins=7), 'highest_grade_value', True
 
     if re.search(r'(?:占格最多|占用格数最多|最大占格)(?:的)?藏品(?:的)?价值', line):
         max_board_c = int(dist.item_cells.max()) if dist.item_cells.shape[1] else 0

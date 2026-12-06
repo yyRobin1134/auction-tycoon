@@ -149,10 +149,13 @@ def possible_highest_grades(board: tuple['BoardItem', ...], facts: tuple[Fact, .
                 known.add(fact.group)
             else:
                 absent.add(fact.group)
-    floor = max((GRADE_ORDER.index(grade) for grade in known), default=0)
+    floor_idx = max((GRADE_ORDER.index(grade) for grade in known), default=0)
     limit = highest_grade_limit(board, facts)
-    ceiling = max(floor, GRADE_ORDER.index(limit)) if limit is not None else len(GRADE_ORDER) - 1
-    return tuple(grade for grade in GRADE_ORDER[floor:ceiling + 1] if grade not in absent or grade in known)
+    if limit is not None and limit not in absent:
+        known.add(limit)
+        floor_idx = max(floor_idx, GRADE_ORDER.index(limit))
+    ceiling = max(floor_idx, GRADE_ORDER.index(limit)) if limit is not None else len(GRADE_ORDER) - 1
+    return tuple(grade for grade in GRADE_ORDER[floor_idx:ceiling + 1] if grade not in absent or grade in known)
 
 
 def highest_outline_candidates(item: 'BoardItem', grades: tuple[str, ...],
@@ -733,7 +736,7 @@ def sample_unseen_z(
     z_catalog: tuple[Collectible, ...], free: np.ndarray, qualities: np.ndarray,
     used_cells: np.ndarray, accounted_cells: np.ndarray, visible_cells: int,
     *, target_items: int | None = None, seen_items: int = 0, target_cells: int | None = None,
-    accounted_non_z_items: np.ndarray | None = None,
+    accounted_non_z_items: np.ndarray | None = None, min_total_z: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
     """按 0–4 件 Z 二项后验与剩余空间/件数约束，为各情景单独抽取未见 Z 藏品。"""
     max_slots = max(2, len(Z_COUNT_PRIOR) - 1)
@@ -802,7 +805,7 @@ def sample_unseen_z(
         rem_items = int(max_extra_by_items[scenario]) if max_extra_by_items is not None else None
         posterior = np.zeros(len(Z_COUNT_PRIOR), dtype=float)
         for total_z, prior in enumerate(Z_COUNT_PRIOR):
-            if total_z < sz:
+            if total_z < max(sz, min_total_z):
                 continue
             extra_z = total_z - sz
             if rem_items is not None and extra_z > rem_items:
@@ -923,17 +926,20 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
     for fact in facts:
         if fact.metric in ('known_item', 'max_price'):
             known_item = max(known_item, fact.value)
-        elif fact.metric not in ('complete', 'highest_grade', 'max_cells'):
+        elif fact.metric not in ('complete', 'attrs_revealed', 'highest_grade', 'max_cells'):
             by_group[fact.scope, fact.group][fact.metric] = fact.value
     for (scope, group), metrics in by_group.items():
         if (('per_cell' in metrics and 'cells' not in metrics) or ('per_item' in metrics and 'count' not in metrics)):
             metrics.update(complete_scope_dimensions(board, scope, group, metrics))
     complete_categories = frozenset(fact.group for fact in facts if fact.scope == 'category' and fact.metric == 'complete'
-                                    and any(item.category == fact.group for item in board)
+                                    and bool(board)
                                     and all(item.grade is not None and item.outline_confirmed
                                             for item in board if item.category == fact.group))
+    empty_complete_categories = frozenset(
+        cat for cat in complete_categories if not any(item.category == cat for item in board)
+    )
     category_means = completed_category_means(board, facts, catalog, complete_categories)
-    closed_categories = frozenset(line.category for line in category_means if line.subtotal_confirmed)
+    closed_categories = frozenset(line.category for line in category_means if line.subtotal_confirmed) | empty_complete_categories
     visible_means = {line.category: line for line in category_means if not line.subtotal_confirmed}
     for line in category_means:
         metrics = by_group['category', line.category]
@@ -1215,7 +1221,13 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 z_catalog, free_mask, qualities, used_cells, accounted_cells, visible_cells,
                 target_items=whole_count, seen_items=len(sampled), target_cells=whole_cells,
                 accounted_non_z_items=accounted_non_z_items,
+                min_total_z=1 if hg_limit == 'Z' else 0,
             )
+            if hg_limit == 'Z' and 'Z' not in accounted_grades:
+                seen_z_mask = (qualities == 'Z').any(axis=1) if qualities.shape[1] else np.zeros(SCENARIOS, dtype=bool)
+                has_z_mask = seen_z_mask | (unseen_z_count > 0)
+                if np.any((weights * has_z_mask) > 0):
+                    weights = np.where(has_z_mask, weights, 0.0)
         base_used = np.maximum(used_cells, visible_cells)
         existing = np.maximum(extra - accounted_value, 0)
         if whole_count is not None:

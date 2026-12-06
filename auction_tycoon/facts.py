@@ -44,9 +44,10 @@ METRICS = (
 )
 METRIC_NAMES = {'cells': '总占格', 'count': '总件数', 'per_item': '单件均价', 'per_cell': '每格均价',
                 'total': '总价值', 'known_item': '单件价值', 'max_price': '最高单件价值',
-                'highest_grade': '最高品质', 'max_cells': '最大单件占格', 'complete': '已揭示全部轮廓和品质'}
+                'highest_grade': '最高品质', 'max_cells': '最大单件占格', 'complete': '已揭示全部轮廓和品质',
+                'attrs_revealed': '已揭示全部品质和品类'}
 COMPLEMENT = {'count': 'per_item', 'per_item': 'count', 'cells': 'per_cell', 'per_cell': 'cells'}
-QUESTION_METRICS = tuple((metric, re.compile(rf'(?:{label})(?:为|是|有|[:=])?\??(?:{unit})?$'))
+QUESTION_METRICS = tuple((metric, re.compile(rf'(?:{label})(?:为|是|有|[:=])?\?*(?:{unit})?$'))
                          for metric, label, unit in METRICS)
 CATEGORY_ALIASES = {'服饰日用': '日用服饰'}
 RECORD_PREFIX = re.compile(r'^(?:公共线索|个人线索|竞拍线索|线索)[:：]')
@@ -73,7 +74,7 @@ def is_highest_value_reveal_clue(raw: str) -> bool:
 
 def is_highest_grade_question(raw: str) -> bool:
     line = clean(raw)
-    return bool(re.search(r'(?:最高品质|品质最高|最高稀有度|稀有度最高)(?:的?藏品)?(?:为|是|[:=])?\??$', line))
+    return bool(re.search(r'(?:最高品质|品质最高|最高稀有度|稀有度最高)(?:的?藏品)?(?:为|是|[:=])?\?*$', line))
 
 
 def match_max_cells_clue(raw: str) -> re.Match[str] | None:
@@ -81,7 +82,7 @@ def match_max_cells_clue(raw: str) -> re.Match[str] | None:
     return re.fullmatch(
         r'(?:(?:本场|全场|整盒|随机(?:选择)?(?:1|一)件)(?:的)?)?'
         r'(?:占格最多|占用格数最多|最大占格)(?:的)?藏品(?:的)?'
-        r'(?:占格数(?:量)?|占格|所占格数|占用格数)?(?:为|是|有|[:=])?(?:([1-9][0-9]?)格|\??格?)',
+        r'(?:占格数(?:量)?|占格|所占格数|占用格数)?(?:为|是|有|[:=])?(?:([1-9][0-9]?)格|\?*格?)',
         clue_title_key(raw),
     )
 
@@ -93,7 +94,7 @@ def clue_title_key(raw: str) -> str:
 def match_highest_item_cells(raw: str) -> re.Match[str] | None:
     """识别一件最高品质藏品的占格问答。"""
     return re.fullmatch(r'随机(?:显示|选择)?(?:1|一)件(?:最高品质|品质最高|最高稀有度|稀有度最高)(?:的)?藏品(?:的)?'
-                        r'(?:占格数(?:量)?|占格|所占格数|占用格数)(?:为|是|[:=])?(?:([1-9][0-9]?)格|\??格?)',
+                        r'(?:占格数(?:量)?|占格|所占格数|占用格数)(?:为|是|[:=])?(?:([1-9][0-9]?)格|\?*格?)',
                         clue_title_key(raw))
 
 
@@ -123,15 +124,26 @@ def clue_scope(line: str) -> tuple[str, str] | None:
     return None
 
 
-def parse_fact_detail(raw: str) -> ParsedFact | None:
-    """解析单条线索陈述句并记录数值是否带有千位分组或“万”单位。"""
+def parse_fact_details(raw: str) -> tuple[ParsedFact, ...]:
+    """解析单条线索陈述句（支持单/多品类已揭示语句及数字千位分组标记）。"""
     line = clean(raw).rstrip('。.!')
     if '藏品' not in line or '?' in line:
-        return None
+        return ()
+    if m_rev := re.search(
+        r'已揭示(.+?)品类下全部藏品的(完整信息|完整情报|轮廓和品质|品质和轮廓|品质与品类信息|品质与品类|轮廓)',
+        line,
+    ):
+        cat_text = m_rev[1]
+        for alias, category in CATEGORY_ALIASES.items():
+            cat_text = cat_text.replace(alias, category)
+        cats = [cat for cat in CATEGORIES if cat in cat_text]
+        if cats:
+            metric = 'complete' if ('轮廓' in m_rev[2] or '完整' in m_rev[2]) else 'attrs_revealed'
+            return tuple(ParsedFact(Fact('category', cat, metric, 1), False, '') for cat in cats)
     key = clue_scope(line)
     if (key is not None and key[0] == 'category' and '已揭示' in line and '全部藏品' in line
             and '品质' in line and '轮廓' in line):
-        return ParsedFact(Fact(*key, 'complete', 1), False, '')
+        return (ParsedFact(Fact(*key, 'complete', 1), False, ''),)
     # A random subset cannot establish a total for the box or for a category.
     subset = '随机' in line
     for metric, label, unit in METRICS:
@@ -140,16 +152,16 @@ def parse_fact_detail(raw: str) -> ParsedFact | None:
         if match is None:
             continue
         if key is None or subset:
-            return None
+            return ()
         value = amount(match[1], allow_decimal=metric in ('per_item', 'per_cell'))
         if value is not None and (not unit or value <= BOARD_CAPACITY):
-            return ParsedFact(Fact(*key, metric, value), _is_grouped_token(match[1]), match[1])
+            return (ParsedFact(Fact(*key, metric, value), _is_grouped_token(match[1]), match[1]),)
     highest_grade = re.search(
         r'(?:最高品质|品质最高|最高稀有度|稀有度最高)(?:的)?(?:藏品)?(?:为|是|[:=])([zsabc])(?:级)?$',
         line,
     )
     if highest_grade:
-        return ParsedFact(Fact('grade', highest_grade[1].upper(), 'highest_grade', 1), False, '')
+        return (ParsedFact(Fact('grade', highest_grade[1].upper(), 'highest_grade', 1), False, ''),)
     max_cells = re.search(
         r'(?:占格最多|占用格数最多|最大占格)(?:的)?藏品(?:的)?'
         r'(?:占格数(?:量)?|占格|所占格数|占用格数)?(?:为|是|有|[:=])([1-9][0-9]?)格$',
@@ -158,16 +170,22 @@ def parse_fact_detail(raw: str) -> ParsedFact | None:
     if max_cells:
         value = int(max_cells[1])
         if 1 <= value <= BOARD_CAPACITY:
-            return ParsedFact(Fact('all', '', 'max_cells', value), False, max_cells[1])
+            return (ParsedFact(Fact('all', '', 'max_cells', value), False, max_cells[1]),)
     if '最高价值' in line:
         match = re.search(rf'价值(?:为|是|[:=])({MONEY})$', line)
         if match and (value := amount(match[1])) is not None:
-            return ParsedFact(Fact('all', '', 'max_price', value), _is_grouped_token(match[1]), match[1])
+            return (ParsedFact(Fact('all', '', 'max_price', value), _is_grouped_token(match[1]), match[1]),)
     if any(label in line for label in ('占格最多', '最高品质')):
         match = re.search(rf'价值(?:为|是|[:=])({MONEY})$', line)
         if match and (value := amount(match[1])) is not None:
-            return ParsedFact(Fact('all', '', 'known_item', value), _is_grouped_token(match[1]), match[1])
-    return None
+            return (ParsedFact(Fact('all', '', 'known_item', value), _is_grouped_token(match[1]), match[1]),)
+    return ()
+
+
+def parse_fact_detail(raw: str) -> ParsedFact | None:
+    """解析单条线索陈述句并记录数值是否带有千位分组或“万”单位。"""
+    details = parse_fact_details(raw)
+    return details[0] if details else None
 
 
 def parse_fact(raw: str) -> Fact | None:
@@ -316,7 +334,7 @@ def _board_cohort_bounds(
 def validate_fact(fact: Fact, catalog: tuple['Collectible', ...],
                   board: tuple['BoardItem', ...] = (), facts: tuple[Fact, ...] = ()) -> str | None:
     """按图鉴上下限与已读盘面藏品约束校验线索数值，拒收千位拆断导致的异常读数。"""
-    if not catalog or fact.metric in ('count', 'cells', 'complete', 'highest_grade'):
+    if not catalog or fact.metric in ('count', 'cells', 'complete', 'attrs_revealed', 'highest_grade'):
         return None
     if fact.metric == 'max_cells':
         return None if 1 <= fact.value <= BOARD_CAPACITY else f'最大占格 {fact.value} 超出盘面容量'
@@ -391,6 +409,8 @@ def assessed_clue(raw: str, facts: tuple[Fact, ...], visible_cells: int) -> tupl
     key = clue_scope(line)
     if parse_fact(raw) is not None:
         return 0, '卡面已显示结果'
+    if re.search(r'已揭示.+?品类下全部藏品的', line):
+        return 0, '该品类信息已揭示'
     if is_highest_grade_question(line):
         if any(fact.metric == 'highest_grade' for fact in facts):
             return 0, '最高品质已确认'
@@ -436,8 +456,8 @@ def read_fact_details(words: list[Text], clue_panel: bool = False) -> tuple[Pars
     rows = join_lines(area, row_gap=10)
     parsed: list[ParsedFact] = []
     for idx, (row_y, row_x, row_text) in enumerate(rows):
-        if (detail := parse_fact_detail(row_text)) is not None:
-            parsed.append(detail)
+        if (details := parse_fact_details(row_text)):
+            parsed.extend(details)
             continue
         if not any(word in row_text for word in ('藏品', '已揭示', '最高品质', '占格最多')):
             continue
@@ -445,8 +465,8 @@ def read_fact_details(words: list[Text], clue_panel: bool = False) -> tuple[Pars
             if next_y - row_y > 38:
                 break
             if 10 < next_y - row_y <= 38 and abs(next_x - row_x) <= 225:
-                if (detail := parse_fact_detail(row_text + next_text)) is not None:
-                    parsed.append(detail)
+                if (details := parse_fact_details(row_text + next_text)):
+                    parsed.extend(details)
                     break
     grouped_values = {
         (item.fact.scope, item.fact.group, item.fact.metric, item.fact.value)
