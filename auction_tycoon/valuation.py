@@ -1388,14 +1388,13 @@ def summarize_distribution(
     raw_bid_value = max(low, weighted_percentile(dist.supported, weights, active_bid_pct))
     supported_prediction = max(raw_bid_value, weighted_percentile(dist.supported, weights, 0.50))
     bid_value = raw_bid_value
-    if dist.cells < 75 and dist.priced and low_cov_p10_factor > 0:
-        # 45–75 格间按剩余占比线性平滑衰减，消除跨 60 格时的报价断崖。
-        decay = 1.0 if dist.cells <= 45 else (75 - dist.cells) / 30.0
+    if dist.cells < 60 and dist.priced and low_cov_p10_factor > 0:
+        # 提前终拍导致盘面不足 60 格时，以剔除部分未见 Z 风险后的低分位 p10 做保守软抬升。
         p10_proj = weighted_percentile(dist.projected, weights, 0.10)
         total_w = float(weights.sum()) or 1.0
         unseen_z_exp = float((dist.unseen_z_price * weights).sum() / total_w)
         safe_unseen_bid = round(max(0.0, p10_proj - 0.5 * unseen_z_exp) * low_cov_p10_factor)
-        bid_value = max(bid_value, raw_bid_value + round(decay * max(0, safe_unseen_bid - raw_bid_value)))
+        bid_value = max(bid_value, safe_unseen_bid)
     prediction = max(bid_value, weighted_percentile(dist.projected, forecast_weights, 0.50))
     upper = max(prediction, weighted_percentile(dist.projected, weights, 0.80))
     # 这是各情景的未见格补估中位数；不能直接当作两个预测中位数之差。

@@ -933,81 +933,6 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     baseline_mae = float(np.mean(np.abs(float(np.mean(y)) - y)))
     cv_passed = bool(oof_mae < baseline_mae - 0.005)
 
-    # 在真实开拍前（bid-time）特征上检验 simulator.py 5 折留出收益门控（必须同时满足净收益提升+unsafe=0+最大单亏不扩大）
-    live_switch_ready = False
-    sim_gate: dict[str, object] = {'evaluated': False}
-    try:
-        from auction_tycoon.simulator import (
-            SimulationParams, fit_rival_distribution, load_recorded_matches, run_backtest, simulate_case,
-        )
-        from auction_tycoon.valuation import weighted_percentile
-        live_cases = load_recorded_matches(data_dir / 'matches')
-        ds_path = data_dir / 'settlements' / 'dataset.jsonl'
-        if len(live_cases) >= 15 and ds_path.is_file():
-            catalog = load_catalog()
-            fit = fit_rival_distribution(live_cases, ds_path)
-            dists = {c.name: simulate_board_scenarios(c.board, c.facts, catalog) for c in live_cases}
-            bx_rows, by_rows = [], []
-            for c in live_cases:
-                d = dists[c.name]
-                pr = d.weights / (float(d.weights.sum()) or 1.0)
-                p50_v = float(weighted_percentile(d.projected, d.weights, 0.50))
-                ez = float((d.qualities == 'Z').sum(axis=1).dot(pr) + d.unseen_z_count.dot(pr))
-                ss = float((d.qualities == 'S').sum(axis=1).dot(pr)) / max(1.0, float(d.items))
-                oc = min(1.0, float(d.cells + d.non_z_missing.dot(pr)) / 120.0)
-                riv = float(c.rival_max_bid or c.winner_spend or 0)
-                rat = max(0.55, min(1.35, riv / max(1.0, float(c.actual)))) if riv > 0 else 0.90
-                bx_rows.append([float(np.log1p(p50_v / 1_000_000.0)), ez, ss, oc, 1.0 if c.early_final else 0.0])
-                by_rows.append(rat)
-            bx = np.asarray(bx_rows, dtype=np.float32)
-            by = np.asarray(by_rows, dtype=np.float32)
-            b_oof = np.zeros_like(by)
-            bgkf = GroupKFold(n_splits=min(5, len(by)))
-            for tr_i, va_i in bgkf.split(bx, by, np.arange(len(by))):
-                mk = bx[tr_i].mean(axis=0)
-                sk = np.maximum(1e-3, bx[tr_i].std(axis=0))
-                rk = RidgeCV(alphas=alphas).fit((bx[tr_i] - mk) / sk, by[tr_i])
-                b_oof[va_i] = np.clip(rk.predict((bx[va_i] - mk) / sk), 0.65, 1.35)
-            pe_base = SimulationParams(
-                use_rival_signal=True, use_ev_cap=True,
-                normal_ratio_quantiles=fit['normal_ratio_quantiles'],
-                early_ratio_quantiles=fit['early_ratio_quantiles'],
-            )
-            rep_base = run_backtest(live_cases, catalog, pe_base, dists)
-            oof_results = []
-            for c, r_hat in zip(live_cases, b_oof):
-                bqs = fit['early_ratio_quantiles'] if c.early_final else fit['normal_ratio_quantiles']
-                mq = float(np.median(bqs))
-                sc = 0.5 + 0.5 * (float(r_hat) / max(0.35, mq))
-                sqs = tuple(round(float(np.clip(q * sc, 0.55, 1.48)), 4) for q in bqs)
-                pc = SimulationParams(
-                    use_rival_signal=True, use_ev_cap=True,
-                    normal_ratio_quantiles=fit['normal_ratio_quantiles'] if c.early_final else sqs,
-                    early_ratio_quantiles=sqs if c.early_final else fit['early_ratio_quantiles'],
-                )
-                oof_results.append(simulate_case(c, catalog, pc, dists[c.name]))
-            oof_prof = sum(r.pnl or 0 for r in oof_results)
-            oof_uns = sum(1 for r in oof_results if r.unsafe_overbid)
-            oof_maxl = max((max(0, -(r.pnl or 0)) for r in oof_results), default=0)
-            bid_mae = float(np.mean(np.abs(b_oof - by)))
-            bid_bmae = float(np.mean(np.abs(float(np.mean(by)) - by)))
-            live_switch_ready = bool(
-                bid_mae < bid_bmae and oof_prof > rep_base.total_profit
-                and oof_uns == 0 and oof_maxl <= rep_base.max_loss
-            )
-            sim_gate = {
-                'evaluated': True,
-                'bidtime_base_mae': round(bid_bmae, 4),
-                'bidtime_oof_mae': round(bid_mae, 4),
-                'base_profit': int(rep_base.total_profit),
-                'oof_profit': int(oof_prof),
-                'oof_unsafe': int(oof_uns),
-                'oof_max_loss': int(oof_maxl),
-                'base_max_loss': int(rep_base.max_loss),
-            }
-    except Exception:
-        pass
-
     mu = x.mean(axis=0)
     sd = np.maximum(1e-3, x.std(axis=0))
     reg_full = RidgeCV(alphas=alphas).fit((x - mu) / sd, y)
@@ -1026,99 +951,31 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     (out_dir / 'rival_predictor_meta.json').write_text(json.dumps({
         'train_scope': 'pure_live' if use_pure_live else 'combined',
         'cv_passed': cv_passed,
-        'live_switch_ready': live_switch_ready,
         'mean': mu.tolist(),
         'std': sd.tolist(),
         'samples': len(y),
         'oof_mae_ratio': round(oof_mae, 4),
         'baseline_mean_mae': round(baseline_mae, 4),
-        'sim_gate': sim_gate,
     }, ensure_ascii=False, indent=2), encoding='utf-8')
     return {
         'status': 'trained',
         'train_scope': 'pure_live' if use_pure_live else 'combined',
         'cv_passed': cv_passed,
-        'live_switch_ready': live_switch_ready,
         'samples': int(len(y)),
         'oof_mae_ratio': round(oof_mae, 4),
         'baseline_mean_mae': round(baseline_mae, 4),
         'mae_delta': round(oof_mae - baseline_mae, 4),
-        'sim_gate': sim_gate,
         'model_kb': round(onnx_path.stat().st_size / 1024, 1),
     }
 
 
-def evaluate_auto_gates(data_dir: Path, report: dict) -> tuple[bool, dict[str, object]]:
-    """V5 原子重训总门控：校验 R1 精度与 simulator.py 全量无过拍回测，任一不达标拒绝部署。"""
-    from auction_tycoon.simulator import compare_strategies, load_backtest_cases, load_recorded_matches
-
-    r1 = report.get('r1_embedder') or {}
-    reasons: list[str] = []
-    if float(r1.get('z_hard_top1_acc') or 0.0) < 0.98:
-        reasons.append(f'r1 z_hard_top1_acc={r1.get("z_hard_top1_acc")} < 0.98')
-    if int(r1.get('z_holdout_real_crops') or 0) > 0 and float(r1.get('z_holdout_real_crop_acc') or 0.0) < 0.90:
-        reasons.append(f'r1 z_holdout_real_crop_acc={r1.get("z_holdout_real_crop_acc")} < 0.90')
-    if int(r1.get('holdout_real_crops') or 0) > 0 and float(r1.get('holdout_real_crop_acc') or 0.0) < 0.90:
-        reasons.append(f'r1 holdout_real_crop_acc={r1.get("holdout_real_crop_acc")} < 0.90')
-    for pname, probe in (r1.get('board_probes') or {}).items():
-        if not probe.get('match'):
-            reasons.append(f'r1 board_probe {pname} failed')
-
-    catalog = load_catalog()
-    ds_path = data_dir / 'settlements' / 'dataset.jsonl'
-    live_cases = load_recorded_matches(data_dir / 'matches') if (data_dir / 'matches').is_dir() else ()
-    live_summary = {}
-    if live_cases:
-        comp_live = compare_strategies(live_cases, catalog, ds_path if ds_path.is_file() else None)
-        lb, le = comp_live['baseline'], comp_live['ev_optimal']
-        live_summary = {'cases': le.cases_evaluated, 'base_profit': lb.total_profit,
-                        'ev_profit': le.total_profit, 'ev_unsafe': le.unsafe_count}
-        if le.unsafe_count > 0:
-            reasons.append(f'live ev_optimal unsafe={le.unsafe_count} > 0')
-        if le.total_profit < lb.total_profit:
-            reasons.append(f'live ev_optimal profit {le.total_profit} < baseline {lb.total_profit}')
-
-    arch_path = ROOT / 'tests' / 'fixtures' / 'backtest_cases.json'
-    arch_summary = {}
-    if arch_path.is_file():
-        arch_cases = load_backtest_cases(arch_path)
-        comp_arch = compare_strategies(arch_cases, catalog, ds_path if ds_path.is_file() else None)
-        ab, ae = comp_arch['baseline'], comp_arch['ev_optimal']
-        arch_summary = {'cases': ae.cases_evaluated, 'ev_profit': ae.total_profit, 'ev_unsafe': ae.unsafe_count}
-        if ae.unsafe_count > 0 or ab.unsafe_count > 0:
-            reasons.append(f'arch unsafe base={ab.unsafe_count} ev={ae.unsafe_count}')
-        if ae.total_profit < 5_000_000:
-            reasons.append(f'arch ev profit {ae.total_profit} < 5,000,000')
-
-    passed = not reasons
-    return passed, {
-        'passed': passed,
-        'reasons': reasons,
-        'live_backtest': live_summary,
-        'arch_backtest': arch_summary,
-    }
-
-
-def _atomic_deploy_dir(stage_dir: Path, out_dir: Path, filenames: tuple[str, ...]) -> None:
-    import shutil
-    for name in filenames:
-        src = stage_dir / name
-        if src.is_file():
-            tmp_dst = out_dir / f'.{name}.tmp'
-            shutil.copy2(src, tmp_dst)
-            os.replace(tmp_dst, out_dir / name)
-
-
 def main() -> int:
-    import shutil
     parser = argparse.ArgumentParser(description='Train Auction Tycoon local micro-AI ONNX models.')
     parser.add_argument('--data-dir', default=str(DEFAULT_DATA_DIR))
     parser.add_argument('--cards-dir', default=str(DEFAULT_CARDS_DIR))
     parser.add_argument('--venv-python', default=str(DEFAULT_VENV_PY))
     parser.add_argument('--extract-cards', action='store_true', help='仅提取图鉴卡片/ 图标缓存至 ml/catalog_cards_cache.npz')
     parser.add_argument('--r1-only', action='store_true', help='仅重新训练 R1 全图鉴视觉嵌入')
-    parser.add_argument('--skip-r1', action='store_true', help='沿用现有 R1 权重并重训 R2/R3 及门控校验')
-    parser.add_argument('--auto-gate', action='store_true', help='先在暂存目录训练并执行全量门控，全数通过才原子覆盖正式模型')
     parser.add_argument('--steps', type=int, default=750)
     args = parser.parse_args()
 
@@ -1131,53 +988,16 @@ def main() -> int:
         extract_catalog_cards_cache(cards_dir, out_dir / 'catalog_cards_cache.npz')
         return 0
 
-    work_dir = (out_dir / '.staging_ml') if args.auto_gate else out_dir
-    if args.auto_gate:
-        if work_dir.exists():
-            shutil.rmtree(work_dir)
-        work_dir.mkdir(parents=True, exist_ok=True)
-
+    r1 = train_r1_embedder(data_dir, out_dir, cards_dir, Path(args.venv_python), steps=args.steps)
     report_path = out_dir / 'train_report.json'
-    prior_report = json.loads(report_path.read_text(encoding='utf-8')) if report_path.is_file() else {}
-    if args.skip_r1:
-        r1 = prior_report.get('r1_embedder', {})
-        for fname in ('item_embedder.onnx', 'item_embeddings.npz'):
-            if args.auto_gate and (out_dir / fname).is_file():
-                shutil.copy2(out_dir / fname, work_dir / fname)
-    else:
-        r1 = train_r1_embedder(data_dir, work_dir, cards_dir, Path(args.venv_python), steps=args.steps)
-
-    ds_path = data_dir / 'settlements' / 'dataset.jsonl'
-    reconciled_cnt = sum(
-        1 for line in ds_path.read_text(encoding='utf-8').splitlines()
-        if line.strip() and '"reconciled": true' in line
-    ) if ds_path.is_file() else 0
-
-    if args.r1_only and prior_report:
-        report = dict(prior_report)
+    if args.r1_only and report_path.is_file():
+        report = json.loads(report_path.read_text(encoding='utf-8'))
         report['r1_embedder'] = r1
     else:
         datasets, corpus = _build_tabular_datasets(data_dir)
-        r2 = train_r2_calibrator(datasets, work_dir)
-        r3 = train_r3_rival_model(data_dir, corpus, work_dir)
+        r2 = train_r2_calibrator(datasets, out_dir)
+        r3 = train_r3_rival_model(data_dir, corpus, out_dir)
         report = {'r1_embedder': r1, 'r2_calibrator': r2, 'r3_rival': r3}
-    report['reconciled_live_count'] = reconciled_cnt
-
-    if args.auto_gate:
-        passed, gate_info = evaluate_auto_gates(data_dir, report)
-        report['auto_gate'] = {**gate_info, 'deployed': passed}
-        (work_dir / 'train_report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
-        if passed:
-            _atomic_deploy_dir(work_dir, out_dir, (
-                'item_embedder.onnx', 'item_embeddings.npz',
-                'residual_calibrator.onnx', 'residual_calibrator_meta.json',
-                'rival_predictor.onnx', 'rival_predictor_meta.json',
-                'train_report.json',
-            ))
-        shutil.rmtree(work_dir, ignore_errors=True)
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-        return 0 if passed else 2
-
     report_path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     print(json.dumps(report, ensure_ascii=False, indent=2))
     return 0

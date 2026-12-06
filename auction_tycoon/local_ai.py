@@ -193,31 +193,20 @@ class OnnxItemEmbedder:
         min_similarity: float = 0.88,
         min_margin: float = 0.08,
     ) -> EmbeddingMatch | None:
-        if crop is None or not isinstance(crop, np.ndarray) or crop.ndim != 3 or crop.size == 0:
+        mask = (self.grades == grade) & (self.dimensions[:, 0] == width) & (self.dimensions[:, 1] == height)
+        if category is not None:
+            mask &= (self.categories == category)
+        ids = np.flatnonzero(mask)
+        if ids.size == 0:
             return None
-        dim_specs: list[tuple[np.ndarray, int, int]] = [(crop, width, height)]
-        if width != height:
-            dim_specs.append((cv2.rotate(crop, cv2.ROTATE_90_CLOCKWISE), height, width))
-            dim_specs.append((cv2.rotate(crop, cv2.ROTATE_90_COUNTERCLOCKWISE), height, width))
-        active_specs: list[tuple[np.ndarray, np.ndarray]] = []
-        for view_img, cw, ch in dim_specs:
-            mask = (self.grades == grade) & (self.dimensions[:, 0] == cw) & (self.dimensions[:, 1] == ch)
-            if category is not None:
-                mask &= (self.categories == category)
-            ids = np.flatnonzero(mask)
-            if ids.size > 0:
-                active_specs.append((view_img, ids))
-        if not active_specs:
-            return None
-        vecs = self.embed_batch([spec[0] for spec in active_specs])
+        vec = self.embed_batch([crop])[0]
+        sims = self.embeddings[ids] @ vec
         by_key: dict[tuple[str, int], float] = {}
-        for (_, ids), vec in zip(active_specs, vecs):
-            sims = self.embeddings[ids] @ vec
-            for idx, sim in zip(ids, sims):
-                key = (str(self.categories[idx]), int(self.prices[idx]))
-                s_val = float(sim)
-                if s_val > by_key.get(key, -1.0):
-                    by_key[key] = s_val
+        for idx, sim in zip(ids, sims):
+            key = (str(self.categories[idx]), int(self.prices[idx]))
+            s_val = float(sim)
+            if s_val > by_key.get(key, -1.0):
+                by_key[key] = s_val
         ordered = sorted(by_key.items(), key=lambda pair: pair[1], reverse=True)
         (best_cat, best_price), best_sim = ordered[0]
         second_sim = ordered[1][1] if len(ordered) > 1 else 0.0
@@ -253,40 +242,36 @@ class LocalAiBundle:
     meta: dict | None = None
 
     @classmethod
-    def load(cls, data_dir: Path | None, *, allow_bundled: bool = True) -> 'LocalAiBundle':
-        if _ort is None:
+    def load(cls, data_dir: Path | None) -> 'LocalAiBundle':
+        if data_dir is None or _ort is None:
             return cls()
-        candidates: list[Path] = []
-        if data_dir is not None and (data_dir / 'ml').is_dir():
-            candidates.append(data_dir / 'ml')
-        pkg_ml = Path(__file__).with_name('ml')
-        if allow_bundled and pkg_ml.is_dir() and pkg_ml not in candidates:
-            candidates.append(pkg_ml)
-        if not candidates:
+        ml_dir = data_dir / 'ml'
+        if not ml_dir.is_dir():
             return cls()
-
-        def _pick(*names: str) -> Path | None:
-            return next((d for d in candidates if all((d / n).is_file() for n in names)), None)
-
         meta: dict | None = None
-        if (meta_dir := _pick('train_report.json')) is not None:
+        meta_path = ml_dir / 'train_report.json'
+        if meta_path.is_file():
             try:
-                meta = json.loads((meta_dir / 'train_report.json').read_text(encoding='utf-8'))
+                meta = json.loads(meta_path.read_text(encoding='utf-8'))
             except (OSError, json.JSONDecodeError):
                 meta = None
 
         embedder = None
-        if (emb_dir := _pick('item_embedder.onnx', 'item_embeddings.npz')) is not None:
-            sess, prov = _create_session(emb_dir / 'item_embedder.onnx')
+        emb_onnx = ml_dir / 'item_embedder.onnx'
+        emb_npz = ml_dir / 'item_embeddings.npz'
+        if emb_onnx.is_file() and emb_npz.is_file():
+            sess, prov = _create_session(emb_onnx)
             if sess is not None and prov is not None:
-                embedder = OnnxItemEmbedder(sess, prov, emb_dir / 'item_embeddings.npz')
+                embedder = OnnxItemEmbedder(sess, prov, emb_npz)
 
         calibrator = None
-        if (cal_dir := _pick('residual_calibrator.onnx', 'residual_calibrator_meta.json')) is not None:
+        cal_onnx = ml_dir / 'residual_calibrator.onnx'
+        cal_meta_path = ml_dir / 'residual_calibrator_meta.json'
+        if cal_onnx.is_file() and cal_meta_path.is_file():
             try:
-                cmeta = json.loads((cal_dir / 'residual_calibrator_meta.json').read_text(encoding='utf-8'))
+                cmeta = json.loads(cal_meta_path.read_text(encoding='utf-8'))
                 # 表格微模型按 R5 策略固定放 CPU，避免 <1ms 推理被显存传输拖慢。
-                sess = _ort.InferenceSession(str(cal_dir / 'residual_calibrator.onnx'), providers=['CPUExecutionProvider'])
+                sess = _ort.InferenceSession(str(cal_onnx), providers=['CPUExecutionProvider'])
                 calibrator = OnnxTabularRegressor(
                     sess, 'CPUExecutionProvider',
                     np.asarray(cmeta['mean'], dtype=np.float32),
@@ -297,10 +282,12 @@ class LocalAiBundle:
                 calibrator = None
 
         rival_pred = None
-        if (riv_dir := _pick('rival_predictor.onnx', 'rival_predictor_meta.json')) is not None:
+        riv_onnx = ml_dir / 'rival_predictor.onnx'
+        riv_meta_path = ml_dir / 'rival_predictor_meta.json'
+        if riv_onnx.is_file() and riv_meta_path.is_file():
             try:
-                rmeta = json.loads((riv_dir / 'rival_predictor_meta.json').read_text(encoding='utf-8'))
-                sess = _ort.InferenceSession(str(riv_dir / 'rival_predictor.onnx'), providers=['CPUExecutionProvider'])
+                rmeta = json.loads(riv_meta_path.read_text(encoding='utf-8'))
+                sess = _ort.InferenceSession(str(riv_onnx), providers=['CPUExecutionProvider'])
                 rival_pred = OnnxTabularRegressor(
                     sess, 'CPUExecutionProvider',
                     np.asarray(rmeta['mean'], dtype=np.float32),

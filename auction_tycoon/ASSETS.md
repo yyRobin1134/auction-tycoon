@@ -2,6 +2,5 @@
 
 - `catalog.json` 记录游戏图鉴中的藏品品质、品类、占格和价格。
 - `revealed_atlas.npz` 保存从游戏图鉴提取的 SIFT 特征、特征点位置和对应卡片属性。文件未附带图鉴原图。
-- `ml/item_embedder.onnx`、`ml/item_embeddings.npz`、`ml/rival_predictor.onnx`、`ml/rival_predictor_meta.json` 与 `ml/train_report.json` 保存脱敏后的轻量化藏品视觉嵌入推理权重（64×64 输入、96 维 L2 归一化类中心向量）及对手比例均值/标准差参数，同样不包含任何游戏原图或玩家对局截图。
 
 上述识别数据按其分发授权随插件提供。游戏图鉴及其相关权利归原权利人。插件代码的 GPL-3.0-only 许可适用于本项目自有代码及文档。

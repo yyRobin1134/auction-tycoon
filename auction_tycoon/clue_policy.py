@@ -8,7 +8,7 @@ from .facts import (COMPLEMENT, METRIC_NAMES, Fact, assessed_clue, clue_scope, c
 from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, Clue, choose_clue, clue_reveal_count, clue_sort_key
 from .valuation import (BoardValue, Collectible, ScenarioDistribution, catalog_rates, complete_scope_dimensions,
                         highest_outline_candidates, highest_outline_information, highest_value_information,
-                        known_scope_amount, max_price_limit, possible_highest_grades, weighted_percentile)
+                        known_scope_amount, max_price_limit, possible_highest_grades)
 from .voi import VoiEvaluation, rank_clues_by_voi
 
 
@@ -255,7 +255,7 @@ def select_clue_plan(
     board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...], board_value: BoardValue | None,
     scenario_dist: ScenarioDistribution | None, catalog: tuple[Collectible, ...],
     remaining: int, clue_budget: int, tracked_slot: int | None = None, reserved: int = 0,
-    decision_cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None,
+    decision_cost: int = ENTRY_FEE + 12_000,
 ) -> ClueSelectionPlan:
     """同时生成 VOI 排序与旧规则排序；优先采用 VOI > 报价 并按净值排序，缺失情景时回退旧规则。"""
     assessments = {
@@ -275,26 +275,10 @@ def select_clue_plan(
         for row in legacy_ordered
     )
     voi_evals = (
-        rank_clues_by_voi(clues, scenario_dist, board, known_facts, catalog, cost=decision_cost, round_no=round_no)
+        rank_clues_by_voi(clues, scenario_dist, board, known_facts, catalog, cost=decision_cost)
         if scenario_dist is not None and scenario_dist.priced and scenario_dist.whole_value is None
         else {}
     )
-    has_s_highest = any(f.scope == 'grade' and f.group == 'S' and f.metric == 'highest_grade' for f in known_facts)
-    confirmed_no_z = (
-        scenario_dist is not None and scenario_dist.whole_value is None
-        and ('Z' in scenario_dist.absent_grades or (tuple(scenario_dist.top_grades) == ('S',) and has_s_highest))
-    )
-    p80_val = (
-        board_value.upper
-        if (board_value is not None and board_value.upper is not None)
-        else (weighted_percentile(scenario_dist.projected, scenario_dist.weights, 0.80)
-              if scenario_dist is not None else 0)
-    )
-    low_value_late_stop = bool(
-        round_no is not None and round_no >= 3 and confirmed_no_z
-        and scenario_dist is not None and scenario_dist.cells >= 65 and 0 < p80_val < 5_500_000
-    )
-    late_stop_cap = min(3_000, clue_budget // 20)
     voi_ordered = sorted(
         clues,
         key=lambda row: (
@@ -336,10 +320,6 @@ def select_clue_plan(
                     enriched_fallback[row.text] = (l_prio, f'{l_reason}（VOI 不可建模，按兜底限价 {capped:,}）', capped)
             elif l_limit is not None:
                 price_limits[row.text] = l_limit
-            if low_value_late_stop and l_prio > 0:
-                prev_lim = price_limits.get(row.text)
-                price_limits[row.text] = min(prev_lim, late_stop_cap) if prev_lim is not None else late_stop_cap
-                enriched_fallback[row.text] = (l_prio, f'{enriched_fallback[row.text][1]}（确认无Z低值盒第{round_no}轮早停省预算，限价 {price_limits[row.text]:,}）', price_limits[row.text])
         chosen = choose_clue(eligible, remaining, clue_budget, tracked_slot, reserved,
                              priorities=priorities, price_limits=price_limits)
         return ClueSelectionPlan(chosen, enriched_fallback, voi_evals, priorities, price_limits,
@@ -359,26 +339,19 @@ def select_clue_plan(
             sort_keys[row.slot] = (0, 0, -row.price, -row.slot)
         elif ev.supported:
             priorities[row.text] = min(5, max(l_prio, 1 + ev.voi // 20_000)) if ev.net_value > 0 else max(1, l_prio)
-            lim = min(clue_budget, ev.voi)
-            reason_txt = f'{ev.reason}｜{l_reason}'
-            if low_value_late_stop and ev.net_value < 20_000:
-                lim = min(lim, late_stop_cap)
-                reason_txt = f'{reason_txt}｜确认无Z低值盒第{round_no}轮早停限价 {lim:,}'
-            price_limits[row.text] = lim
+            price_limits[row.text] = min(clue_budget, ev.voi)
             sort_keys[row.slot] = (2, ev.net_value, ev.voi, -row.price, -row.slot)
-            enriched[row.text] = (priorities[row.text], reason_txt, lim)
+            enriched[row.text] = (priorities[row.text], f'{ev.reason}｜{l_reason}', price_limits[row.text])
         else:
             # 消除兜底逆向淘汰：若同轮已建模卡片净值全为负，低优先级未建模冷门卡不再放行高额兜底。
-            if low_value_late_stop or (all_modeled_negative and l_prio <= 2):
-                cap_base = late_stop_cap
+            if all_modeled_negative and l_prio <= 2:
+                cap_base = min(3_000, clue_budget // 20)
                 capped = min(l_limit, cap_base) if l_limit is not None else cap_base
             else:
                 capped = min(l_limit, fallback_limit) if l_limit is not None else fallback_limit
             priorities[row.text] = l_prio
             price_limits[row.text] = capped
-            if low_value_late_stop:
-                enriched[row.text] = (l_prio, f'{l_reason}（确认无Z低值盒第{round_no}轮早停省预算，限价 {capped:,}）', capped)
-            elif 'VOI 不可建模' not in l_reason:
+            if 'VOI 不可建模' not in l_reason:
                 enriched[row.text] = (l_prio, f'{l_reason}（VOI 不可建模，按兜底限价 {capped:,}）', capped)
             sort_keys[row.slot] = (1, *clue_sort_key(row, l_prio))
 
