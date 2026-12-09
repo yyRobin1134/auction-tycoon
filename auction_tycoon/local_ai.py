@@ -49,13 +49,19 @@ FEATURE_NAMES: tuple[str, ...] = (
     'disp_high_ratio',
 )
 R2_DELTA_LIMIT = 0.22
+R2_FEATURE_REVISION = 'expected_grade_cells_v1'
 
 
 def residual_trust(dist: ScenarioDistribution) -> tuple[float, float]:
     """Return positive and negative residual weights from the visible board."""
     coverage = min(1.0, max(0.35, (dist.cells - 20) / 45.0))
     multiple_z = sum(item.grade == 'Z' for item in dist.sampled) >= 2
-    return coverage, coverage * (0.65 if multiple_z else 1.0)
+    positive = coverage * (0.65 if dist.inferred >= 4 else 1.0)
+    single, joint = dist.premium_range, dist.premium_joint_range
+    if ((single is not None and single[3] - single[2] >= 1_500_000)
+            or (joint is not None and joint[1] - joint[0] >= 1_500_000)):
+        positive = min(positive, 0.50)
+    return positive, coverage * (0.65 if multiple_z else 1.0)
 
 
 def select_ort_providers() -> list[str]:
@@ -93,8 +99,8 @@ def extract_board_features(
 ) -> np.ndarray:
     """从情景分布和盘面汇总提取固定 23 维归一化特征向量（供 R2 残差校准微模型使用）。"""
     weights = dist.weights
-    total_w = float(weights.sum()) or 1.0
-    probs = weights / total_w
+    total_w = float(weights.sum())
+    probs = weights / (total_w or 1.0)
     proj = dist.projected
     order = np.argsort(proj)
     cdf = np.cumsum(probs[order])
@@ -106,7 +112,12 @@ def extract_board_features(
     scale = max(p50, 100_000.0)
     mean_v = float(np.sum(proj * probs))
     std_v = float(np.sqrt(np.sum(((proj - mean_v) ** 2) * probs)))
-    gmap = dict(board_value.grade_cells)
+    if dist.item_cells.size and total_w > 0:
+        # Include inferred dimensions of visible dashed items, with the same scenario weights as the estimate.
+        gmap = {grade: float(((dist.item_cells * (dist.qualities == grade)).sum(axis=1)) @ probs)
+                for grade in ('Z', 'S', 'A')}
+    else:
+        gmap = dict(board_value.grade_cells)
     solid_cells = float(sum(item.cells or 0 for item in dist.sampled if item.cells is not None))
     unseen_med = float(board_value.unseen_cell_value_median or 0)
     unseen_z_prob = float(np.sum((dist.unseen_z_count > 0) * probs))
@@ -297,11 +308,17 @@ class LocalAiBundle:
 
         calibrator = None
         r2_meta: dict | None = None
-        if (cal_dir := _pick('residual_calibrator.onnx', 'residual_calibrator_meta.json')) is not None:
+        for cal_dir in candidates:
+            model_file = cal_dir / 'residual_calibrator.onnx'
+            meta_file = cal_dir / 'residual_calibrator_meta.json'
+            if not model_file.is_file() or not meta_file.is_file():
+                continue
             try:
-                cmeta = json.loads((cal_dir / 'residual_calibrator_meta.json').read_text(encoding='utf-8'))
+                cmeta = json.loads(meta_file.read_text(encoding='utf-8'))
+                if cmeta.get('feature_revision') != R2_FEATURE_REVISION:
+                    continue
                 # 表格微模型按 R5 策略固定放 CPU，避免 <1ms 推理被显存传输拖慢。
-                sess = _ort.InferenceSession(str(cal_dir / 'residual_calibrator.onnx'), providers=['CPUExecutionProvider'])
+                sess = _ort.InferenceSession(str(model_file), providers=['CPUExecutionProvider'])
                 calibrator = OnnxTabularRegressor(
                     sess, 'CPUExecutionProvider',
                     np.asarray(cmeta['mean'], dtype=np.float32),
@@ -309,6 +326,7 @@ class LocalAiBundle:
                     (-R2_DELTA_LIMIT, R2_DELTA_LIMIT),
                 )
                 r2_meta = cmeta
+                break
             except Exception:
                 calibrator = None
 

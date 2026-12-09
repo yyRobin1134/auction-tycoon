@@ -171,7 +171,8 @@ class TestI3(unittest.TestCase):
             ml.mkdir()
             (ml / 'train_report.json').write_text(json.dumps({'r2_calibrator': {'live_switch_ready': True}}))
             (ml / 'residual_calibrator.onnx').write_bytes(b'fake')
-            model_meta = {'mean': [0] * 23, 'std': [1] * 23, 'live_switch_ready': False}
+            model_meta = {'mean': [0] * 23, 'std': [1] * 23, 'live_switch_ready': False,
+                          'feature_revision': local_ai.R2_FEATURE_REVISION}
             (ml / 'residual_calibrator_meta.json').write_text(json.dumps(model_meta))
             with patch.object(local_ai._ort, 'InferenceSession', FakeSession), patch.object(local_ai, '_create_session', return_value=(None, None)):
                 bundle = local_ai.LocalAiBundle.load(root)
@@ -194,7 +195,7 @@ class TestI3(unittest.TestCase):
         fake = self.bundle(.20)
         before = evidence.estimate()
         actual, used = calibrated_display_prediction(evidence, self.value, self.dist, self.facts, fake)
-        weight = (self.dist.cells - 20) / 45
+        weight = local_ai.residual_trust(self.dist)[0]
         expected = replace(evidence, board_prediction=round(2_000_000 * (1 + .20 * weight))).estimate()[1]
         self.assertTrue(used)
         self.assertEqual(actual, max(before[0], evidence.bid_value(), expected))

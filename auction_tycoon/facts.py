@@ -77,6 +77,23 @@ def is_highest_value_reveal_clue(raw: str) -> bool:
 
 REVEAL_FIELDS = {'轮廓': 'outline', '品质': 'grade', '品类': 'category'}
 ALL_REVEAL_FIELDS = frozenset((*REVEAL_FIELDS.values(), 'price'))
+GRADE_REVEAL = re.compile(
+    r'(?:显示|揭示)(?:所有|全部)?((?:[zsabc]级?[,、/和与及]?)*[zsabc]级)'
+    r'(?:品质下)?(?:所有|全部)?藏品(?:的)?(?:所有|全部)?'
+    r'(完整信息|完整情报|(?:轮廓|品质|品类)(?:[、,和与及]?(?:轮廓|品质|品类))*(?:信息)?)'
+)
+
+
+def grade_reveal_details(line: str) -> tuple[tuple[str, ...], frozenset[str]] | None:
+    """识别单个或多个品质的全量揭示，保留已揭示的属性。"""
+    match = GRADE_REVEAL.fullmatch(line)
+    if match is None:
+        return None
+    grades = tuple(dict.fromkeys(grade.upper() for grade in re.findall(r'[zsabc]', match[1])))
+    fields = ALL_REVEAL_FIELDS if match[2].startswith('完整') else frozenset(
+        field for label, field in REVEAL_FIELDS.items() if label in match[2]
+    )
+    return grades, fields
 
 
 def highest_value_reveal_fields(raw: str) -> frozenset[str]:
@@ -158,10 +175,15 @@ def scoped_reveal(line: str) -> tuple[tuple[str, str], frozenset[str]] | None:
 
 
 def parse_fact_details(raw: str) -> tuple[ParsedFact, ...]:
-    """解析单条线索陈述句（支持单/多品类已揭示语句及数字千位分组标记）。"""
-    line = clean(raw).rstrip('。.!')
+    """解析线索陈述句，保留多范围揭示和数字千位分组标记。"""
+    line = RECORD_PREFIX.sub('', clean(raw).rstrip('。.!'))
     if '藏品' not in line or '?' in line:
         return ()
+    if line.startswith('已') and (reveal := grade_reveal_details(line[1:])):
+        grades, fields = reveal
+        if 'outline' in fields or fields == {'grade', 'category'}:
+            metric = 'complete' if 'outline' in fields else 'attrs_revealed'
+            return tuple(ParsedFact(Fact('grade', grade, metric, 1), False, '') for grade in grades)
     if m_rev := re.search(
         r'已揭示(.+?)品类下全部藏品的(完整信息|完整情报|轮廓和品质|品质和轮廓|品质与品类信息|品质与品类|轮廓)',
         line,
@@ -494,7 +516,7 @@ def read_fact_details(words: list[Text], clue_panel: bool = False) -> tuple[Pars
         if (details := parse_fact_details(row_text)):
             parsed.extend(details)
             continue
-        if not any(word in row_text for word in ('藏品', '已揭示', '最高品质', '占格最多')):
+        if not any(word in row_text for word in ('藏品', '已揭示', '已显示', '最高品质', '占格最多')):
             continue
         for next_y, next_x, next_text in rows[idx + 1:]:
             if next_y - row_y > 38:

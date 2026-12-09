@@ -25,7 +25,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from auction_tycoon.clue_policy import qualifies_for_final_bid_buffer
-from auction_tycoon.local_ai import (FEATURE_NAMES, R2_DELTA_LIMIT, OnnxItemEmbedder, extract_board_features,
+from auction_tycoon.local_ai import (FEATURE_NAMES, R2_DELTA_LIMIT, R2_FEATURE_REVISION, OnnxItemEmbedder, extract_board_features,
                                     preprocess_crop_tensor, residual_trust)
 from auction_tycoon.item_priors import ItemPriors, load_item_priors
 from auction_tycoon.revealed_matcher import collect_reconciled_crops
@@ -47,10 +47,14 @@ def _add_verified_board_reference(data_dir: Path, out_dir: Path) -> dict:
     board_path = crops / 'board_Z_音像文件_1x2_1150000' / '20261206_153009_r5c8.png'
     if board_path.is_file() and (rgb := _read_rgb_utf8(board_path)) is not None and min(rgb.shape[:2]) > 12:
         references.append(('board_Z_1x2_1150000', rgb[6:-6, 6:-6], ('Z', '音像文件', 1, 2, 1_150_000)))
-    settlement_path = crops / 'Z_战术装备_2x1_1250000' / '20261209_182317_r7c9.png'
-    settlement_label = next((row[1:] for row in collect_reconciled_crops(data_dir) if row[0] == settlement_path), None)
-    if settlement_label is not None and (rgb := _read_rgb_utf8(settlement_path)) is not None:
-        references.append(('settlement_Z_2x1_1250000', rgb, settlement_label))
+    settlements = (
+        ('settlement_Z_2x1_1250000', crops / 'Z_战术装备_2x1_1250000' / '20261209_182317_r7c9.png'),
+        ('settlement_Z_2x3_1500000', crops / 'Z_音像文件_2x3_1500000' / '20261210_091256_r0c10.png'),
+    )
+    reconciled = {row[0]: row[1:] for row in collect_reconciled_crops(data_dir)}
+    for name, path in settlements:
+        if path in reconciled and (rgb := _read_rgb_utf8(path)) is not None:
+            references.append((name, rgb, reconciled[path]))
     if not references:
         return {}
     index_path = out_dir / 'item_embeddings.npz'
@@ -866,7 +870,7 @@ def _fit_r2_display(x: np.ndarray, response: np.ndarray, regularization: float):
 
     def loss(coefficients):
         predicted, slope = _r2_display(response, design @ coefficients)
-        error = (predicted - actual) / actual
+        error = predicted / actual - 1.0
         # Smooth absolute percentage error, followed by shrinkage of the fit coefficients.
         smooth = np.sqrt(error ** 2 + .03 ** 2)
         bias = error.mean()
@@ -880,6 +884,30 @@ def _fit_r2_display(x: np.ndarray, response: np.ndarray, regularization: float):
     return fit.x, mean, scale
 
 
+# Average fits with different coverage signals to reduce the influence of any one
+# uncertain estimate. They share the displayed range and expected grade areas.
+R2_DISPLAY_FITS = (
+    (.006, ('log_p50', 'std_ratio', 'supported_ratio', 'floor_ratio', 'unseen_ratio',
+            'coverage_ratio', 'inferred_ratio', 'z_cells_ratio', 's_cells_ratio', 'a_cells_ratio',
+            'unseen_z_prob', 'density_norm', 'complete_cats_norm', 'facts_norm',
+            'disp_low_ratio', 'disp_high_ratio')),
+    (.01, ('log_p50', 'std_ratio', 'floor_ratio', 'coverage_ratio', 'inferred_ratio',
+           'z_cells_ratio', 's_cells_ratio', 'a_cells_ratio', 'unseen_z_ratio', 'density_norm',
+           'disp_low_ratio', 'disp_high_ratio')),
+)
+
+
+def _fit_r2_calibrator(x: np.ndarray, response: np.ndarray):
+    coefficients = np.zeros(x.shape[1] + 1)
+    mean, scale = x.mean(axis=0), np.maximum(.001, x.std(axis=0))
+    for regularization, features in R2_DISPLAY_FITS:
+        columns = np.array([FEATURE_NAMES.index(feature) for feature in features])
+        fit, _, _ = _fit_r2_display(x[:, columns], response, regularization)
+        coefficients[0] += fit[0]
+        coefficients[columns + 1] += fit[1:]
+    return coefficients / len(R2_DISPLAY_FITS), mean, scale
+
+
 def train_r2_calibrator(datasets: dict, out_dir: Path) -> dict:
     from sklearn.model_selection import GroupKFold
 
@@ -890,20 +918,16 @@ def train_r2_calibrator(datasets: dict, out_dir: Path) -> dict:
     actual, raw_display = response[:, 0], response[:, -1]
     base_mape = float(np.mean(abs(raw_display / actual - 1)))
     cv = GroupKFold(n_splits=min(5, len(set(groups))))
-    trials = []
-    for penalty in (.01, .05, .20):
-        estimates = np.empty(len(x))
-        for train, test in cv.split(x, groups=groups):
-            coefficients, mean, scale = _fit_r2_display(x[train], response[train], penalty)
-            delta = coefficients[0] + ((x[test] - mean) / scale) @ coefficients[1:]
-            estimates[test], _ = _r2_display(response[test], delta)
-        ratios = estimates / actual - 1
-        mape, bias = float(np.mean(abs(ratios))), float(np.mean(ratios))
-        trials.append((mape + max(0.0, abs(bias) - .025), penalty, mape, bias))
-    _, penalty, calibrated_mape, bias = min(trials)
+    estimates = np.empty(len(x))
+    for train, test in cv.split(x, groups=groups):
+        coefficients, mean, scale = _fit_r2_calibrator(x[train], response[train])
+        delta = coefficients[0] + ((x[test] - mean) / scale) @ coefficients[1:]
+        estimates[test], _ = _r2_display(response[test], delta)
+    ratios = estimates / actual - 1
+    calibrated_mape, bias = float(np.mean(abs(ratios))), float(np.mean(ratios))
     ready = bool(pure_live and calibrated_mape < base_mape - .002 and abs(bias) <= .03)
 
-    coefficients, mean, scale = _fit_r2_display(x, response, penalty)
+    coefficients, mean, scale = _fit_r2_calibrator(x, response)
     torch, nn, _ = _torch_imports()
     export_net = nn.Linear(x.shape[1], 1)
     with torch.no_grad():
@@ -919,7 +943,8 @@ def train_r2_calibrator(datasets: dict, out_dir: Path) -> dict:
     )
     report = {
         'status': 'trained',
-        'model_kind': 'regularized_display_linear',
+        'model_kind': 'averaged_regularized_display_linear',
+        'feature_revision': R2_FEATURE_REVISION,
         'train_scope': 'pure_live' if pure_live else 'combined_offline',
         'cv_passed': ready,
         'live_switch_ready': ready,
@@ -931,7 +956,7 @@ def train_r2_calibrator(datasets: dict, out_dir: Path) -> dict:
         'oof_cal_mape': round(calibrated_mape, 4),
         'oof_bias': round(bias, 4),
         'mape_delta': round(calibrated_mape - base_mape, 4),
-        'regularization': penalty,
+        'regularization': [penalty for penalty, _ in R2_DISPLAY_FITS],
         'train_seconds': round(perf_counter() - t0, 2),
         'model_kb': round(onnx_path.stat().st_size / 1024, 1),
     }
@@ -1141,6 +1166,7 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
 
 FORECAST_BASELINE_MAPE = .244603
 FORECAST_90_MATCH_TARGET = .2161
+FORECAST_91_MATCH_TARGET = .205
 
 
 def forecast_gate_reasons(report: dict) -> list[str]:
@@ -1190,6 +1216,16 @@ def evaluate_auto_gates(data_dir: Path, report: dict) -> tuple[bool, dict[str, o
         for key in ('board_Z_1x2_1150000', 'settlement_Z_2x1_1250000'):
             if not r1.get('deployment_probes', {}).get(key, {}).get('match'):
                 reasons.append(f'R1 verified reference {key} did not pass')
+    if report.get('reconciled_live_count', 0) >= 91:
+        forecast = report.get('forecast_oof', {})
+        display = forecast.get('calibrated_display', {})
+        if display.get('cases', 0) < 90 or display.get('mape', 1.0) > FORECAST_91_MATCH_TARGET:
+            reasons.append('91-settlement forecast gate needs >=90 eligible snapshots and MAPE <=20.5%')
+        replay = forecast.get('replay_091256', {})
+        if (not replay.get('r2_used') or replay.get('calibrated_display', 10_000_000) >= 10_000_000):
+            reasons.append('R2 calibration must keep the 091256 replay below 10 million')
+        if not r1.get('deployment_probes', {}).get('settlement_Z_2x3_1500000', {}).get('match'):
+            reasons.append('R1 verified reference settlement_Z_2x3_1500000 did not pass')
 
     catalog = load_catalog()
     ds_path = data_dir / 'settlements' / 'dataset.jsonl'
@@ -1297,6 +1333,9 @@ def main() -> int:
 
             forecast = evaluate(data_dir, calibrate=True)
         report['forecast_oof'] = {key: value for key, value in forecast.items() if key != 'predictions'}
+        replay = next((row for row in forecast.get('predictions', ()) if row['name'] == '20261210_091256'), None)
+        if replay is not None:
+            report['forecast_oof']['replay_091256'] = {key: replay[key] for key in ('actual', 'raw_display', 'calibrated_display', 'r2_used')}
         passed, gate_info = evaluate_auto_gates(data_dir, report)
         report['auto_gate'] = {**gate_info, 'deployed': passed}
         (work_dir / 'train_report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

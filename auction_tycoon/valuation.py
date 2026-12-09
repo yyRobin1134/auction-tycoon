@@ -385,7 +385,8 @@ def outline_candidates(item: 'BoardItem', catalog: tuple[Collectible, ...], occu
 def price_scenarios(
     board: tuple['BoardItem', ...], catalog: tuple[Collectible, ...], top_grades: tuple[str, ...],
     complete_categories: frozenset[str], absent_grades: frozenset[str],
-    max_cells: int = BOARD_CAPACITY, max_price: int | None = None, *, item_priors: ItemPriors | None = None,
+    max_cells: int = BOARD_CAPACITY, max_price: int | None = None, *,
+    complete_grades: frozenset[str] = frozenset(), item_priors: ItemPriors | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, int, int, tuple['BoardItem', ...], int | None]:
     occupied = {cell for item in board for cell in item.visible_cells}
     exact_floor = max((item.exact_price for item in board if item.exact_price is not None), default=0)
@@ -406,7 +407,9 @@ def price_scenarios(
         if not rows:
             continue
         if item.grade is None:
-            compatible = tuple(row for row in rows if row.grade not in absent_grades)
+            linked_grade = top_grades[0] if highest and len(top_grades) == 1 else None
+            blocked_grades = absent_grades | (complete_grades - {linked_grade})
+            compatible = tuple(row for row in rows if row.grade not in blocked_grades)
             # 图鉴或识别有缺项时保留原候选，不能漏算这个轮廓。
             rows = compatible or rows
         cat_weights: dict[int, float] = {}
@@ -484,10 +487,10 @@ def known_scope_amount(metrics: dict[str, int]) -> int | None:
 
 def complete_scope_dimensions(
     board: tuple['BoardItem', ...], scope: str, group: str,
-    metrics: dict[str, int], top_grades: tuple[str, ...] = (),
+    metrics: dict[str, int], top_grades: tuple[str, ...] = (), *, complete: bool = False,
 ) -> dict[str, int]:
-    """已确认的件数或格数和盘面吻合时，用完整轮廓核实另一项。"""
-    if not metrics.keys() & {'count', 'cells'}:
+    """从完整轮廓推算件数和占格，并与数值线索核对。"""
+    if not complete and not metrics.keys() & {'count', 'cells'}:
         return {}
     if scope == 'grade':
         unique_top = top_grades[0] if len(top_grades) == 1 else None
@@ -501,12 +504,48 @@ def complete_scope_dimensions(
         items = tuple(item for item in board if item.cells is None or item.cells == int(group))
     else:
         items = board
-    if any(not item.outline_confirmed or item.cells is None for item in items):
+    if any(item.cells is None or (not complete and not item.outline_confirmed) for item in items):
         return {}
     count, cells = len(items), sum(item.cells for item in items)
     if any(metrics[key] != value for key, value in (('count', count), ('cells', cells)) if key in metrics):
         return {}
     return {'count': count, 'cells': cells}
+
+
+def _revealed_grade_dimensions(
+    board: tuple['BoardItem', ...], facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
+    top_grades: tuple[str, ...], by_group: dict[tuple[str, str], dict[str, int]],
+) -> dict[str, dict[str, int]]:
+    if not board:
+        return {}
+    known_grades, absent_grades = _grade_presence(board, facts)
+    if (highest := highest_grade_limit(board, facts)) is not None:
+        known_grades.add(highest)
+        absent_grades.update(GRADE_ORDER[GRADE_ORDER.index(highest) + 1:])
+    dimensions: dict[str, dict[str, int]] = {}
+    for grade in {f.group for f in facts if f.scope == 'grade' and f.metric == 'complete'
+                  and f.value > 0 and f.group in GRADE_ORDER}:
+        metrics = by_group.get(('grade', grade), {})
+        dims = complete_scope_dimensions(board, 'grade', grade, metrics, top_grades, complete=True)
+        if dims and (dims['count'] or grade not in known_grades):
+            dimensions[grade] = dims
+    if not dimensions:
+        return dimensions
+
+    # 保留只能匹配已揭示品质的未识别轮廓，等盘面或后续线索确认后再闭环。
+    occupied = {cell for item in board for cell in item.visible_cells}
+    for item in board:
+        if item.grade is not None or (item.highest_quality and len(top_grades) == 1):
+            continue
+        candidates = highest_outline_candidates(item, top_grades, catalog) if item.highest_quality else ()
+        candidates = candidates or outline_candidates(item, catalog, occupied)
+        possible_grades = {row.grade for row in candidates} - absent_grades
+        if not possible_grades and item.highest_quality:
+            possible_grades = set(top_grades)
+        if possible_grades and possible_grades <= dimensions.keys():
+            for grade in possible_grades:
+                dimensions.pop(grade)
+    return dimensions
 
 
 @lru_cache(maxsize=128)
@@ -1133,6 +1172,7 @@ class ScenarioDistribution:
     groups: tuple[tuple[str, str, dict[str, int], np.ndarray, np.ndarray, np.ndarray, int | None], ...]
     premium_range: tuple[int, int, int, int] | None
     premium_joint_range: tuple[int, int] | None
+    complete_grades: frozenset[str] = frozenset()
 
 
 def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
@@ -1148,6 +1188,12 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
         elif fact.metric not in ('complete', 'attrs_revealed', 'highest_grade', 'max_cells'):
             by_group[fact.scope, fact.group][fact.metric] = fact.value
     top_grades = possible_highest_grades(board, facts)
+    revealed_dimensions = _revealed_grade_dimensions(board, facts, catalog, top_grades, by_group)
+    complete_grades = frozenset(revealed_dimensions)
+    revealed_absent = frozenset(grade for grade, dims in revealed_dimensions.items() if not dims['count'])
+    top_grades = tuple(grade for grade in top_grades if grade not in revealed_absent)
+    for grade, dims in revealed_dimensions.items():
+        by_group['grade', grade].update(dims)
     for (scope, group), metrics in by_group.items():
         if (('per_cell' in metrics and 'cells' not in metrics) or ('per_item' in metrics and 'count' not in metrics)
                 or (('count' in metrics) != ('cells' in metrics))):
@@ -1188,12 +1234,12 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
     hg_limit = highest_grade_limit(board, facts)
     higher_grades = set(GRADE_ORDER[GRADE_ORDER.index(hg_limit) + 1:]) if hg_limit is not None else set()
     known_grades, empty_grades = _grade_presence(board, facts)
-    absent_grades = frozenset(empty_grades | (higher_grades - known_grades))
+    absent_grades = revealed_absent | empty_grades | (higher_grades - known_grades)
     max_cells = max_cells_limit(board, facts)
     max_price = max_price_limit(board, facts)
     prices, qualities, categories, cells, fixed, linked, highest_val, priced, inferred, sampled, item_ceiling = price_scenarios(
         board, catalog, top_grades, complete_categories, absent_grades, max_cells=max_cells, max_price=max_price,
-        item_priors=item_priors,
+        complete_grades=complete_grades, item_priors=item_priors,
     )
 
     def make_empty(whole_value: BoardValue) -> ScenarioDistribution:
@@ -1203,9 +1249,9 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
             len(solid), visible_cells, priced, grades, inferred, category_means, whole_value,
             visible_footprint, len(solid), sampled, prices, prices, qualities, categories, cells, fixed,
             np.ones(SCENARIOS), zeros, zeros, zeros, zeros, 0, np.zeros(SCENARIOS, dtype=int),
-            frozenset(), absent_grades, closed_categories, complete_categories, zeros, zeros,
+            complete_grades, absent_grades, closed_categories, complete_categories, zeros, zeros,
             zeros, zeros, z_zeros, np.full((SCENARIOS, 2), '', dtype=object), zeros, 0.0, (), (), 0.0,
-            whole, max_cells, max_price, item_ceiling, top_grades, (), None, None,
+            whole, max_cells, max_price, item_ceiling, top_grades, (), None, None, complete_grades,
         )
 
     if (amount := known_scope_amount(whole)) is not None:
@@ -1321,14 +1367,15 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 c_open = tuple(row for row in cands if row.category not in complete_categories)
                 cands = c_open or cands
             max_dashed_fit[j] = max((row.cells for row in cands), default=1)
-    accounted_grades: set[str] = set()
+    accounted_grades = set(complete_grades)
     accounted_cells = np.zeros(SCENARIOS)
     accounted_value = np.zeros(SCENARIOS)
     accounted_non_z_items = np.zeros(SCENARIOS)
     for scope, group, metrics, mask, count, area, amount in groups:
         subtotal = (corrected * mask).sum(axis=1)
         seen_only = np.zeros(SCENARIOS)
-        complete_scope = (scope == 'category' and group in complete_categories) or bool(
+        complete_scope = ((scope == 'category' and group in complete_categories)
+                          or (scope == 'grade' and group in complete_grades)) or bool(
             complete_scope_dimensions(board, scope, group, metrics, top_grades)
         )
         if amount is not None:
@@ -1582,7 +1629,7 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
         accounted_cells, accounted_value, unseen_z_price, unseen_z_cells, unseen_z_count, unseen_z_cats,
         non_z_missing, non_z_density, non_z_catalog, non_z_counts, coverage_weight,
         whole, max_cells, max_price, item_ceiling, top_grades, tuple(groups),
-        premium_range, premium_joint_range,
+        premium_range, premium_joint_range, complete_grades,
     )
 
 

@@ -8,7 +8,7 @@ from itertools import combinations
 import re
 
 from .board import BoardItem
-from .facts import (COMPLEMENT, Fact, clue_scope, clue_title_key, highest_value_reveal_fields,
+from .facts import (COMPLEMENT, Fact, clue_scope, clue_title_key, grade_reveal_details, highest_value_reveal_fields,
                     is_highest_complete_clue, is_highest_grade_question,
                     is_highest_shape_clue, is_highest_value_reveal_clue, match_max_cells_clue, parse_fact_detail,
                     question_metric, scoped_reveal)
@@ -45,6 +45,7 @@ class VoiContext:
     weights: np.ndarray
     pnl: np.ndarray
     nz_cells_grade: np.ndarray
+    nz_observed_cells: np.ndarray
     nz_avg_cells: np.ndarray
     nz_densities: dict[str, float]
     nz_grade_values: np.ndarray
@@ -104,9 +105,11 @@ def _pnl_matrix(
 
 def _non_z_composition(
     dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
-) -> tuple[np.ndarray, np.ndarray, dict[str, float], dict[str, float], float, dict[str, float], float, dict[str, tuple[float, ...]], np.ndarray, np.ndarray]:
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict[str, float], dict[str, float], float,
+           dict[str, float], float, dict[str, tuple[float, ...]], np.ndarray, np.ndarray]:
     """为未见非 Z 占格抽样品质构成与单品质量方差，识别无 Z 高 S 右尾行情。"""
-    nz_cat = dist.non_z_catalog or tuple(row for row in catalog if row.grade != 'Z')
+    nz_cat = dist.non_z_catalog or tuple(row for row in catalog if row.grade != 'Z'
+                                         and row.grade not in dist.complete_grades)
     by_grade: dict[str, list[Collectible]] = defaultdict(list)
     cat_g_val: dict[str, list[float]] = {cat: [0.0] * len(_NON_Z_GRADES) for cat in CATEGORIES}
     for row in nz_cat:
@@ -141,7 +144,13 @@ def _non_z_composition(
     alpha = np.array([max(0.25, g_cell_w.get(grade, 0.01) / 8.0) for grade in _NON_Z_GRADES], dtype=float)
     rng = np.random.default_rng(9201)
     mix = rng.dirichlet(alpha, size=SCENARIOS)
+    if dist.complete_grades:
+        mix[:, [grade in dist.complete_grades for grade in _NON_Z_GRADES]] = 0.0
+        open_mix = mix.sum(axis=1, keepdims=True)
+        np.divide(mix, open_mix, out=mix, where=open_mix > 0)
     nz_cells = dist.non_z_missing[:, None] * mix
+    # 数量与占格线索只观察品质构成，不把未知的整盒填充量当作线索结果。
+    nz_observed_cells = float(dist.non_z_missing.mean()) * mix
     dens_arr = np.array([g_density.get(grade, 0.0) for grade in _NON_Z_GRADES], dtype=float)
     # 局间同品质单品均价自身存在显著离散（尤其 S 级 15万–70万/件），使 S 级均价/总价线索对高 S 右尾灵敏。
     disp_sigma = np.array([0.15, 0.18, 0.22, 0.42], dtype=float)
@@ -154,14 +163,16 @@ def _non_z_composition(
     delta_v = nz_grade_values.sum(axis=1) - dist.non_z_missing * base_dens
     avg_cells_arr = np.array([g_avg_cells.get(grade, 3.0) for grade in _NON_Z_GRADES], dtype=float)
     cat_grade_shares = {cat: tuple(vals) for cat, vals in cat_g_val.items()}
-    return nz_cells, avg_cells_arr, full_densities, cat_cells, tot_cw, cat_vals, tot_vw, cat_grade_shares, delta_v, nz_grade_values
+    return (nz_cells, nz_observed_cells, avg_cells_arr, full_densities, cat_cells, tot_cw,
+            cat_vals, tot_vw, cat_grade_shares, delta_v, nz_grade_values)
 
 
 def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
                       cost: int = ENTRY_FEE + 12_000, *, profit_floor: int = 500_000,
                       bid_ceiling: int = int(VOI_BID_GRID[-1])) -> VoiContext:
     """构建本轮复用的 VOI 上下文，将多张线索的并行评估压缩到毫秒级。"""
-    nz_cells, avg_cells, densities, cat_cells, tot_cw, cat_vals, tot_vw, cat_grade_vals, delta_v, nz_grade_values = _non_z_composition(dist, catalog)
+    (nz_cells, nz_observed_cells, avg_cells, densities, cat_cells, tot_cw,
+     cat_vals, tot_vw, cat_grade_vals, delta_v, nz_grade_values) = _non_z_composition(dist, catalog)
     base_values = _unclipped_values(dist)
     values = np.maximum(float(dist.floor), base_values + delta_v)
     seen_z = (dist.qualities == 'Z').any(axis=1) if dist.qualities.shape[1] else np.zeros(len(values), dtype=bool)
@@ -173,6 +184,7 @@ def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ..
         weights=dist.weights,
         pnl=pnl,
         nz_cells_grade=nz_cells,
+        nz_observed_cells=nz_observed_cells,
         nz_avg_cells=avg_cells,
         nz_densities=densities,
         nz_grade_values=nz_grade_values,
@@ -192,6 +204,7 @@ def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ..
 def _eval_partition_cv(
     context: VoiContext, keys: list[object], n_folds: int = 4,
     *, full_outline: ScenarioDistribution | None = None, bid_ceiling: int | None = None,
+    pooled_bid_weight: float = 0.0,
 ) -> int:
     """采用分层 K 折交叉验证评估分组决策增益，消除小样本桶选档位造成的过拟合虚高。"""
     weights = context.weights
@@ -229,7 +242,8 @@ def _eval_partition_cv(
         if tr_sum <= 0 or float(w_val.sum()) <= 0:
             continue
         before_choices = bid_choices(w_tr, full_outline.cells if full_outline is not None else 0)
-        b0 = int(np.argmax(w_tr @ pnl[:, :before_choices]))
+        pooled_pnl = w_tr @ pnl[:, :before_choices]
+        b0 = int(np.argmax(pooled_pnl))
         base_cv += float(w_val @ pnl[:, b0])
         for idxs in buckets.values():
             arr = np.asarray(idxs, dtype=int)
@@ -238,7 +252,8 @@ def _eval_partition_cv(
             if float(g_val.sum()) <= 0:
                 continue
             bg = b0
-            if float(g_tr.sum()) >= tr_sum * 0.015:
+            group_weight = float(g_tr.sum())
+            if group_weight >= tr_sum * 0.05:
                 after_choices = before_choices
                 if full_outline is not None:
                     post_weights = np.zeros_like(w_tr)
@@ -246,7 +261,11 @@ def _eval_partition_cv(
                     coverage = weighted_percentile(occupied, post_weights, 0.50)
                     # The hypothetical coverage changes while the supporting board stays frozen.
                     after_choices = max(before_choices, bid_choices(post_weights, coverage))
-                bg = int(np.argmax(g_tr @ pnl[arr, :after_choices]))
+                group_pnl = g_tr @ pnl[arr, :after_choices]
+                if pooled_bid_weight:
+                    # 适度收缩品质数量、占格桶的经验收益，减少对相邻档位的过度拟合。
+                    group_pnl[:before_choices] += pooled_bid_weight * group_weight / tr_sum * pooled_pnl
+                bg = int(np.argmax(group_pnl))
             after_cv += float(g_val @ pnl[arr, bg])
     return round(max(0.0, (after_cv - base_cv) / total_w))
 
@@ -294,15 +313,26 @@ def _quantile_bins_masked(vals: np.ndarray, weights: np.ndarray, mask: np.ndarra
     return out
 
 
-def _adaptive_value_bins(vals: np.ndarray, weights: np.ndarray, *, total: bool = False) -> list[int]:
-    """Partition materially different supported values without inflating low-value noise."""
+def _material_quantile_bins(
+    vals: np.ndarray, weights: np.ndarray, *, minimum_span: float, max_bins: int,
+) -> list[int]:
+    """Partition materially different supported values into compact quantile buckets."""
     vals = np.asarray(vals, dtype=float)
     supported = np.isfinite(vals) & np.isfinite(weights) & (weights > 0)
-    if not np.any(supported) or float(np.ptp(vals[supported])) < 15_000.0:
+    if not supported.any() or float(np.ptp(vals[supported])) < minimum_span:
         return [0] * len(vals)
-    if total and float(np.ptp(vals[supported])) >= 3 * 450_000:
-        return [round(float(v) / 450_000) for v in vals]
-    return _quantile_bins_masked(vals, weights, supported, 5)
+    return _quantile_bins_masked(vals, weights, supported, max_bins)
+
+
+def _adaptive_value_bins(
+    vals: np.ndarray, weights: np.ndarray, *, total: bool = False, compact: bool = True,
+) -> list[int]:
+    vals = np.asarray(vals, dtype=float)
+    if total and not compact:
+        supported = np.isfinite(vals) & np.isfinite(weights) & (weights > 0)
+        if supported.any() and float(np.ptp(vals[supported])) >= 3 * 450_000:
+            return [round(float(v) / 450_000) for v in vals]
+    return _material_quantile_bins(vals, weights, minimum_span=15_000.0, max_bins=5)
 
 
 def _best_reveal_keys(
@@ -544,6 +574,10 @@ def _partition_keys_for_clue(
         return None, 'category_revealed_known', True
     if parse_fact_detail(title) is not None:
         return None, 'fact_already_known', True
+    if grade_reveal := grade_reveal_details(line):
+        grades, fields = grade_reveal
+        if 'outline' in fields and fields <= {'outline', 'grade'} and dist.complete_grades.issuperset(grades):
+            return None, f'grade_{"_".join(grades)}_outline_known', True
 
     if _is_highest_grade_query(line):
         if len(dist.top_grades) <= 1:
@@ -739,7 +773,8 @@ def _partition_keys_for_clue(
         scope_metrics = {fact.metric: fact.value for fact in known_facts if (fact.scope, fact.group) == (axis, group)}
         is_paired = metric in ('per_item', 'per_cell') and (
             (axis, group, COMPLEMENT.get(metric)) in already
-            or (axis == 'grade' and bool(complete_scope_dimensions(board, axis, group, scope_metrics, dist.top_grades)))
+            or (axis == 'grade' and (group in dist.complete_grades
+                or bool(complete_scope_dimensions(board, axis, group, scope_metrics, dist.top_grades))))
             or (axis == 'size' and (
                 ('size', group, 'count') in already
                 or ('size', group, 'cells') in already
@@ -760,6 +795,8 @@ def _partition_keys_for_clue(
                        for s in range(SCENARIOS)]
                 return ans, f'all_{metric}', True
         elif axis == 'grade' and group in GRADE_ORDER:
+            if group in dist.complete_grades and metric in ('count', 'cells'):
+                return None, f'grade_{group}_{metric}_known', True
             if group in dist.absent_grades:
                 return None, f'grade_{group}_absent', True
             if metric is None and '轮廓' in line:
@@ -860,13 +897,17 @@ def _partition_keys_for_clue(
                     return None, f'grade_{group}_{metric}_known', True
                 gi = _NON_Z_GRADES.index(group)
                 mask = dist.qualities == group
-                dens = context.nz_densities.get(group, 0.0)
-                if metric == 'count':
-                    return [int(mask[s].sum() + round(float(context.nz_cells_grade[s, gi] / context.nz_avg_cells[gi]))) // 3
-                            for s in range(SCENARIOS)], f'grade_{group}_count', True
-                if metric == 'cells':
-                    return [int((dist.item_cells[s] * mask[s]).sum() + round(float(context.nz_cells_grade[s, gi]))) // 6
-                            for s in range(SCENARIOS)], f'grade_{group}_cells', True
+                if metric in ('count', 'cells'):
+                    avg_cells = context.nz_avg_cells[gi]
+                    unseen_count = np.rint(context.nz_observed_cells[:, gi] / avg_cells)
+                    if metric == 'count':
+                        observation = mask.sum(axis=1) + unseen_count
+                        min_span = 1.5
+                    else:
+                        observation = (dist.item_cells * mask).sum(axis=1) + unseen_count * avg_cells
+                        min_span = 3.0
+                    keys = _material_quantile_bins(observation, context.weights, minimum_span=min_span, max_bins=4)
+                    return keys, f'grade_{group}_{metric}', True
                 if metric == 'total' or is_paired:
                     totals = (dist.corrected * mask).sum(axis=1) + context.nz_grade_values[:, gi]
                     return _adaptive_value_bins(totals, context.weights, total=True), f'grade_{group}_{metric}', True
@@ -955,14 +996,14 @@ def _partition_keys_for_clue(
                 base_nz = 0.75 * (dist.non_z_missing * dist.non_z_density) + 0.25 * context.nz_grade_values.sum(axis=1)
                 open_count = sum(1 for c in CATEGORIES if c not in dist.complete_categories and c not in dist.closed_categories)
                 if open_count <= 1 or v_frac >= 0.99:
-                    return _adaptive_value_bins(board_g + z_g + base_nz, context.weights, total=True), f'category_{group}_{metric}', True
+                    return _adaptive_value_bins(board_g + z_g + base_nz, context.weights, total=True, compact=False), f'category_{group}_{metric}', True
                 rng = np.random.default_rng(9400 + (CATEGORIES.index(group) if group in CATEGORIES else 0))
                 alpha_g = max(0.5, v_frac * 10.0)
                 alpha_rest = max(0.5, (1.0 - v_frac) * 10.0)
                 draws = []
                 for _ in range(4):
                     share = rng.dirichlet((alpha_g, alpha_rest), size=SCENARIOS)[:, 0]
-                    draws.append(_adaptive_value_bins(board_g + z_g + base_nz * share, context.weights, total=True))
+                    draws.append(_adaptive_value_bins(board_g + z_g + base_nz * share, context.weights, total=True, compact=False))
                 return draws, f'category_{group}_{metric}', True
             if metric in ('per_item', 'per_cell'):
                 board_g = np.array([float((dist.corrected[s] * mask[s]).sum()) if mask.shape[1] else 0.0 for s in range(SCENARIOS)], dtype=float)
@@ -1039,14 +1080,11 @@ def _partition_keys_for_clue(
             s_cfrac = size_cw / tot_cw
             s_vfrac = size_vw / tot_vw
             if metric == 'total' or is_paired:
-                keys = []
-                for s in range(SCENARIOS):
-                    zv = (float(dist.unseen_z_price[s])
-                          if dist.unseen_z_count[s] > 0 and round(float(dist.unseen_z_cells[s] / dist.unseen_z_count[s])) == target_size
-                          else 0.0)
-                    board_v = float((dist.corrected[s] * mask[s]).sum()) if mask.shape[1] else 0.0
-                    unseen_v = float(dist.non_z_missing[s] * dist.non_z_density * s_vfrac)
-                    keys.append(round((board_v + zv + unseen_v) / 450_000))
+                z_sizes = np.rint(dist.unseen_z_cells / np.maximum(1, dist.unseen_z_count))
+                z_value = np.where(z_sizes == target_size, dist.unseen_z_price, 0.0)
+                unseen_value = dist.non_z_missing * dist.non_z_density * s_vfrac
+                totals = (dist.corrected * mask).sum(axis=1) + z_value + unseen_value
+                keys = _adaptive_value_bins(totals, context.weights, total=True)
                 return keys, f'size_{target_size}_{metric}', True
             if metric in ('per_item', 'per_cell'):
                 item_step = 650_000.0
@@ -1408,10 +1446,8 @@ def _pairing_option_bonus(
     else:
         gi = _NON_Z_GRADES.index('S')
         mask = dist.qualities == 'S'
-        total_keys = [
-            round(float(((dist.corrected[s] * mask[s]).sum() + context.nz_grade_values[s, gi]) / 450_000))
-            for s in range(SCENARIOS)
-        ]
+        totals = (dist.corrected * mask).sum(axis=1) + context.nz_grade_values[:, gi]
+        total_keys = _adaptive_value_bins(totals, context.weights, total=True)
     total_voi = _eval_partition_cv(context, total_keys)
     cap = 8_000 if round_no == 1 else 4_500
     return min(cap, round(0.09 * max(0, total_voi - base_voi)))
@@ -1440,7 +1476,8 @@ def evaluate_clue_voi(
         if reveal and reveal[0] == ('all', ''):
             voi = _eval_reveal_partition(ctx, keys, dist, outline='outline' in reveal[1])
         else:
-            voi = _eval_partition_cv(ctx, keys)
+            quantity_card = re.fullmatch(r'grade_[SABC]_(?:count|cells)', kind) is not None
+            voi = _eval_partition_cv(ctx, keys, pooled_bid_weight=0.20 if quantity_card else 0.0)
     pairing_bonus = _pairing_option_bonus(title, voi, dist, known_facts, ctx, round_no)
     coverage_bonus = _early_coverage_option_bonus(title, kind, dist, ctx, round_no)
     voi += pairing_bonus + coverage_bonus
