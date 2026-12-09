@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 from pathlib import Path
 import sys
@@ -103,6 +104,14 @@ class Test128C1ToC4(unittest.TestCase):
         self.assertTrue(ev_bare.supported)
         self.assertEqual(ev_bare.kind, 'category_音像文件_per_item')
         self.assertLess(ev_bare.voi, ev_zc.voi)
+
+        # 没有剩余藏品候选时，品类均价仍可使用完整图鉴。
+        ev_empty_remaining = evaluate_clue_voi(
+            '音像文件类藏品的平均单件价值为', 4_000,
+            replace(d18, non_z_catalog=()), low_board, (), self.catalog, round_no=1,
+        )
+        self.assertTrue(ev_empty_remaining.supported)
+        self.assertEqual(ev_empty_remaining.kind, ev_bare.kind)
 
         # Paired/complete category averages keep full high VOI
         p2324 = LOCAL_PLUGIN_DATA / 'matches' / '20261206_232404.json'

@@ -21,6 +21,8 @@ jobs:
         with:
           python-version: '3.11'
       - name: Install runtime test dependencies
-        run: pip install numpy opencv-python-headless onnxruntime
+        run: pip install numpy opencv-python-headless onnxruntime ruff
+      - name: Check plugin for undefined names
+        run: ruff check --select F821 auction_tycoon
       - name: Run unit and regression tests
         run: python -m unittest discover -s tests -v

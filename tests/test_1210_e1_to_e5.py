@@ -252,6 +252,31 @@ class Test1210E1ToE5(unittest.TestCase):
             self.assertEqual((app.recorder.clue_settlements[0]['offer'], app.recorder.clue_settlements[0]['released']),
                              (60_000, 60_000))
 
+    def test_disabled_clue_releases_reserve_after_confirmed_overbid(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            app, clicks = _make_app(self.catalog, Path(tmp))
+            title = '随机显示5件藏品的品质和轮廓'
+            app.clue_slot = 1
+            app.clue_title = title
+            app.clue_offer = 60_000
+            app.clue_reserved = 66_000
+            app.clue_bid_spend = 6_000
+
+            # 两帧都确认对手已超价，旧卡变灰，因此它只出现在 clue_cards 中。
+            cards = (ClueCard(1, title, 120_000, 114_000, 'disabled'),)
+            previous = View('clue', Evidence(), round_no=2, seconds=12, spend=6_000,
+                            balance=200_000, clue_cards=cards)
+            current = View('clue', Evidence(), round_no=2, seconds=11, spend=6_000,
+                           balance=200_000, clue_cards=cards)
+
+            self.assertFalse(app.handle_clue(current, previous, monotonic()))
+            self.assertIsNone(app.clue_slot)
+            self.assertEqual(app.clue_offer, 0)
+            self.assertEqual(app.clue_reserved, 6_000)
+            self.assertEqual(clicks, [])
+            self.assertEqual(len(app.recorder.clue_settlements), 1)
+            self.assertEqual(app.recorder.clue_settlements[0]['released'], 60_000)
+
     def test_e4_highest_grade_value_guard_when_top_grade_exact_priced(self) -> None:
         # Case 1: Bound highest_quality + icon exact price -> VOI = 0
         board_hq = (

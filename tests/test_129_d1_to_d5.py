@@ -12,9 +12,7 @@ from auction_tycoon.clue_policy import assess_clue
 from auction_tycoon.facts import (
     Fact, assessed_clue, parse_fact_detail, parse_fact_details, question_metric, validate_fact,
 )
-from auction_tycoon.simulator import (
-    _parse_board, compare_strategies, load_backtest_cases, load_recorded_matches,
-)
+from auction_tycoon.simulator import compare_strategies, load_backtest_cases, load_recorded_matches
 from auction_tycoon.valuation import (
     highest_outline_candidates, load_catalog, possible_highest_grades, simulate_board_scenarios,
 )
@@ -23,6 +21,22 @@ from auction_tycoon.voi import _partition_keys_for_clue, build_voi_context, eval
 
 LOCAL_PLUGIN_DATA = Path(r'../auto/plugin_data/auction_tycoon')
 
+# 实盘 07:04:30 的工业物资盘面，依次记录行、列、宽、高、品质。
+INDUSTRIAL_BOARD_070430 = (
+    (0, 8, 2, 3, 'A'),
+    (3, 4, 1, 2, 'A'),
+    (6, 5, 2, 1, 'A'),
+    (6, 11, 1, 1, 'A'),
+    (7, 0, 2, 3, 'S'),
+    (7, 2, 1, 2, 'A'),
+    (7, 8, 1, 1, 'A'),
+    (7, 11, 1, 2, 'A'),
+    (8, 3, 1, 2, 'A'),
+    (8, 4, 1, 1, 'A'),
+    (9, 2, 1, 1, 'A'),
+    (9, 5, 2, 1, 'A'),
+)
+
 
 class Test129D1ToD5(unittest.TestCase):
     @classmethod
@@ -30,19 +44,14 @@ class Test129D1ToD5(unittest.TestCase):
         cls.catalog = load_catalog()
 
     def test_d1_compact_buckets_monotonicity_and_0704_trigger(self) -> None:
-        p0704 = LOCAL_PLUGIN_DATA / 'matches' / '20261207_070430.json'
-        if p0704.is_file():
-            snap = json.loads(p0704.read_text(encoding='utf-8'))['final_snapshots'][-1]
-            board_ind = tuple(it for it in _parse_board(snap['board']) if it.category == '工业物资')
-        else:
-            board_ind = tuple(
-                BoardItem(
-                    (i // 4) * 2, (i % 4) * 2, 2, 1, 2, 'B', '工业物资',
-                    (((i // 4) * 2, (i % 4) * 2), ((i // 4) * 2, (i % 4) * 2 + 1)),
-                    True, False,
-                )
-                for i in range(12)
+        board_ind = tuple(
+            BoardItem(
+                row, col, width, height, width * height, grade, '工业物资',
+                tuple((r, c) for r in range(row, row + height) for c in range(col, col + width)),
+                True, False,
             )
+            for row, col, width, height, grade in INDUSTRIAL_BOARD_070430
+        )
         dist = simulate_board_scenarios(board_ind, (), self.catalog)
         ctx = build_voi_context(dist, self.catalog)
 

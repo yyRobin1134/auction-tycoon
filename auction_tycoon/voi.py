@@ -57,6 +57,7 @@ class VoiContext:
     cost: int
     profit_floor: int
     bid_ceiling: int
+    catalog: tuple[Collectible, ...]
 
 
 def _is_highest_grade_query(line: str) -> bool:
@@ -184,6 +185,7 @@ def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ..
         cost=cost,
         profit_floor=profit_floor,
         bid_ceiling=bid_ceiling,
+        catalog=catalog,
     )
 
 
@@ -965,7 +967,10 @@ def _partition_keys_for_clue(
                     )
                     for s in range(SCENARIOS)
                 ], dtype=float)
-                cat_rows = [row for row in (dist.non_z_catalog or catalog) if row.category == group and row.grade != 'Z']
+                cat_rows = [
+                    row for row in (dist.non_z_catalog or context.catalog)
+                    if row.category == group and row.grade != 'Z'
+                ]
                 cat_avg_c = max(1.0, sum(row.cells for row in cat_rows) / len(cat_rows)) if cat_rows else 3.2
                 base_nz = 0.75 * (dist.non_z_missing * dist.non_z_density) + 0.25 * context.nz_grade_values.sum(axis=1)
                 open_count = sum(1 for c in CATEGORIES if c not in dist.complete_categories and c not in dist.closed_categories)

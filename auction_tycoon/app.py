@@ -27,7 +27,7 @@ from .revealed_matcher import load_incremental_atlas, recognize_revealed
 from .screen import FinalRoiAnchors, Text, View, read_final_fast_view, read_view, red_outline
 from .settlement import SettlementSummary, parse_settlement_summary, reconcile_settlement, save_settlement_sample
 from .simulator import ev_optimal_bid_cap, fit_rival_distribution
-from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, STARTING_BID, Evidence, Phase, choose_clue,
+from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, STARTING_BID, Clue, Evidence, Phase, choose_clue,
                        clue_rejection, clue_sort_key, final_bid_window, next_bid)
 from .valuation import (EARLY_RIVAL_SIGNAL_MIN_BID, RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution,
                         estimate_board, highest_outline_candidates, highest_value_candidates, load_catalog,
