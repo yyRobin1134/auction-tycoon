@@ -21,9 +21,7 @@ from auction_tycoon.simulator import (
 from auction_tycoon.strategy import BID_STEP
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios
 from auction_tycoon.voi import evaluate_clue_voi
-
-
-LOCAL_PLUGIN_DATA = Path(r'../auto/plugin_data/auction_tycoon')
+from tools.data_paths import configured_data_path
 
 
 class Test128C1ToC4(unittest.TestCase):
@@ -61,8 +59,8 @@ class Test128C1ToC4(unittest.TestCase):
         self.assertEqual(comp_arch['baseline'].unsafe_count, 0)
         self.assertGreaterEqual(comp_arch['ev_optimal'].total_profit, 12_000_000)
 
-        m_dir = LOCAL_PLUGIN_DATA / 'matches'
-        if m_dir.is_dir():
+        m_dir = configured_data_path('matches')
+        if m_dir is not None and m_dir.is_dir():
             live_cases = load_recorded_matches(m_dir)
             comp_live = compare_strategies(live_cases, self.catalog)
             self.assertEqual(comp_live['ev_optimal'].unsafe_count, 0)
@@ -114,8 +112,8 @@ class Test128C1ToC4(unittest.TestCase):
         self.assertEqual(ev_empty_remaining.kind, ev_bare.kind)
 
         # Paired/complete category averages keep full high VOI
-        p2324 = LOCAL_PLUGIN_DATA / 'matches' / '20261206_232404.json'
-        if p2324.is_file():
+        p2324 = configured_data_path('matches', '20261206_232404.json')
+        if p2324 is not None and p2324.is_file():
             snap = json.loads(p2324.read_text(encoding='utf-8'))['final_snapshots'][-1]
             b2324 = _parse_board(snap['board'])
             f2324 = tuple(f for f in _parse_facts(snap['facts']) if not (f.group == '音像文件' and f.metric == 'per_item'))
@@ -168,8 +166,8 @@ class Test128C1ToC4(unittest.TestCase):
         self.assertTrue(gate.get('passed'))
         self.assertTrue(gate.get('deployed'))
 
-        crops_dir = LOCAL_PLUGIN_DATA / 'crops'
-        if crops_dir.is_dir() and bundled.embedder is not None:
+        crops_dir = configured_data_path('crops')
+        if crops_dir is not None and crops_dir.is_dir() and bundled.embedder is not None:
             tot = ok = 0
             for d in sorted(crops_dir.glob('Z_*')):
                 parts = d.name.split('_')

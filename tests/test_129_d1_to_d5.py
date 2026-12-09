@@ -17,9 +17,8 @@ from auction_tycoon.valuation import (
     highest_outline_candidates, load_catalog, possible_highest_grades, simulate_board_scenarios,
 )
 from auction_tycoon.voi import _partition_keys_for_clue, build_voi_context, evaluate_clue_voi
+from tools.data_paths import configured_data_path
 
-
-LOCAL_PLUGIN_DATA = Path(r'../auto/plugin_data/auction_tycoon')
 
 # 实盘 07:04:30 的工业物资盘面，依次记录行、列、宽、高、品质。
 INDUSTRIAL_BOARD_070430 = (
@@ -195,8 +194,8 @@ class Test129D1ToD5(unittest.TestCase):
         self.assertEqual(comp_arch['ev_optimal'].unsafe_count, 0)
         self.assertGreaterEqual(comp_arch['ev_optimal'].total_profit, 12_000_000)
 
-        m_dir = LOCAL_PLUGIN_DATA / 'matches'
-        if m_dir.is_dir():
+        m_dir = configured_data_path('matches')
+        if m_dir is not None and m_dir.is_dir():
             live_cases = load_recorded_matches(m_dir)
             comp_live = compare_strategies(live_cases, self.catalog)
             self.assertEqual(comp_live['ev_optimal'].unsafe_count, 0)

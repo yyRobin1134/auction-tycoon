@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.data_paths import configured_data_path
+
 from auction_tycoon.app import AuctionApp
 from auction_tycoon.board import BoardItem
 from auction_tycoon.clue_policy import select_clue_plan
@@ -56,8 +58,8 @@ class Test120V1ToV5(unittest.TestCase):
         self.assertGreaterEqual(bv_smooth.bid_value, bv_raw.bid_value)
 
         # Verify 13:31 live 60-cell board stays smooth (> raw_bid_value) if present
-        m_dir = Path(r'../auto/plugin_data/auction_tycoon/matches')
-        if (m_dir / '20261206_133147.json').is_file():
+        m_dir = configured_data_path('matches')
+        if m_dir is not None and (m_dir / '20261206_133147.json').is_file():
             cases = load_recorded_matches(m_dir)
             c1331 = next(c for c in cases if c.name == '20261206_133147')
             d1331 = simulate_board_scenarios(c1331.board, c1331.facts, self.catalog)
@@ -80,9 +82,8 @@ class Test120V1ToV5(unittest.TestCase):
         # Bundled weights load cleanly even when data_dir is None or empty
         bundled = LocalAiBundle.load(None)
         self.assertIsNotNone(bundled.embedder)
-        local_data = Path(r'../auto/plugin_data/auction_tycoon')
-        crop_a = local_data / 'crops' / 'board_A_工业物资_2x1_480000' / '20261206_081842_r9c1.png'
-        if crop_a.is_file():
+        crop_a = configured_data_path('crops', 'board_A_工业物资_2x1_480000', '20261206_081842_r9c1.png')
+        if crop_a is not None and crop_a.is_file():
             rgb = cv2.cvtColor(cv2.imdecode(np.frombuffer(crop_a.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
             rot_cw = cv2.rotate(rgb, cv2.ROTATE_90_CLOCKWISE)
             m_rot = bundled.embedder.match_crop(rot_cw, 'A', 1, 2, min_similarity=0.84, min_margin=0.20)
@@ -126,7 +127,6 @@ class Test120V1ToV5(unittest.TestCase):
 
     def test_v5_auto_gate_rejection_and_milestone_reminder(self) -> None:
         train_mod = _load_train_module()
-        local_data = Path(r'../auto/plugin_data/auction_tycoon')
         bad_report = {
             'r1_embedder': {
                 'z_hard_top1_acc': 0.92,
@@ -137,10 +137,6 @@ class Test120V1ToV5(unittest.TestCase):
                 'board_probes': {'M01': {'match': False}},
             }
         }
-        passed, info = train_mod.evaluate_auto_gates(local_data, bad_report)
-        self.assertFalse(passed)
-        self.assertGreaterEqual(len(info['reasons']), 3)
-
         # Milestone reminder check in _finalize_settlement when +10 reconciled live matches reached
         class DummyCtrl:
             is_game_window_ready = True
@@ -159,6 +155,10 @@ class Test120V1ToV5(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             tpath = Path(tmp)
+            passed, info = train_mod.evaluate_auto_gates(tpath, bad_report)
+            self.assertFalse(passed)
+            self.assertGreaterEqual(len(info['reasons']), 3)
+
             class DummyCtx:
                 controller = DummyCtrl()
                 ocr = DummyOcr()
@@ -277,8 +277,8 @@ class Test120V1ToV5(unittest.TestCase):
             self.assertEqual(app.pending_bid.amount, STARTING_BID)
 
             # 3) Live 20261206_124415 reproduction when local match fixture is present
-            m_dir = Path(r'../auto/plugin_data/auction_tycoon/matches')
-            if (m_dir / '20261206_124415.json').is_file():
+            m_dir = configured_data_path('matches')
+            if m_dir is not None and (m_dir / '20261206_124415.json').is_file():
                 c1244 = next(c for c in load_recorded_matches(m_dir) if c.name == '20261206_124415')
                 d1244 = simulate_board_scenarios(c1244.board, c1244.facts, self.catalog)
                 bv1244 = summarize_distribution(d1244)

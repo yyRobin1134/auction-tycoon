@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.data_paths import configured_data_path
+
 from auction_tycoon.app import AuctionApp, PendingAdjustment, PendingBid, final_prestep_target
 from auction_tycoon.board import BoardItem, close_enclosed_dashed_items, read_board
 from auction_tycoon.config import AuctionConfig
@@ -259,8 +261,8 @@ class Test123X1ToX5(unittest.TestCase):
         self.assertFalse(by_cell[(5, 6)].outline_confirmed)
 
         # 2) Replay full 14:37:05 board if local match file exists
-        m1437 = Path(r'../auto/plugin_data/auction_tycoon/matches/20261206_143705.json')
-        if m1437.is_file():
+        m1437 = configured_data_path('matches', '20261206_143705.json')
+        if m1437 is not None and m1437.is_file():
             raw_board = json.loads(m1437.read_text(encoding='utf-8'))['final_snapshots'][-1]['board']
             items = tuple(
                 BoardItem(

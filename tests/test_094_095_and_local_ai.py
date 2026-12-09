@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.data_paths import configured_data_path
+
 if 'one_dragon' not in sys.modules:
     od = types.ModuleType('one_dragon')
     od_base = types.ModuleType('one_dragon.base')
@@ -120,8 +122,8 @@ class Test094095AndLocalAi(unittest.TestCase):
 
     def test_q1_0857_dashed_double_count_eliminated(self) -> None:
         # 使用真实 08:57 snapshot 复现（如存在本地 08:57 JSON 则直接测真实终拍快照，否则用合成精确等价板面）
-        match_path = Path(r'../auto/plugin_data/auction_tycoon/matches/20261206_085729.json')
-        if match_path.is_file():
+        match_path = configured_data_path('matches', '20261206_085729.json')
+        if match_path is not None and match_path.is_file():
             from auction_tycoon.simulator import _parse_board, _parse_facts
             d = json.loads(match_path.read_text(encoding='utf-8'))
             snap = d['final_snapshots'][-1]
@@ -456,8 +458,8 @@ class Test094095AndLocalAi(unittest.TestCase):
             bundled = LocalAiBundle.load(Path(tmp))
             self.assertIsNotNone(bundled.embedder)
 
-        local_data = Path(r'../auto/plugin_data/auction_tycoon')
-        if (local_data / 'ml' / 'item_embedder.onnx').is_file():
+        local_data = configured_data_path()
+        if local_data is not None and (local_data / 'ml' / 'item_embedder.onnx').is_file():
             bundle = LocalAiBundle.load(local_data)
             self.assertIsNotNone(bundle.embedder)
             self.assertIsNotNone(bundle.residual_calibrator)

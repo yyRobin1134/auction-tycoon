@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.data_paths import configured_data_path
+
 from auction_tycoon.app import AuctionApp
 from auction_tycoon.board import BoardItem
 from auction_tycoon.config import AuctionConfig
@@ -138,9 +140,9 @@ class Test110U1ToU4(unittest.TestCase):
         self.assertGreaterEqual(cap, 6_600_000)
 
         # 2) Finer cliff evaluation near hard_tail_limit + live 21-match corpus check
-        live_matches = Path(r'../auto/plugin_data/auction_tycoon/matches')
-        ds_path = Path(r'../auto/plugin_data/auction_tycoon/settlements/dataset.jsonl')
-        if live_matches.is_dir() and ds_path.is_file():
+        live_matches = configured_data_path('matches')
+        ds_path = configured_data_path('settlements', 'dataset.jsonl')
+        if live_matches is not None and ds_path is not None and live_matches.is_dir() and ds_path.is_file():
             cases = load_recorded_matches(live_matches)
             c1231 = next((c for c in cases if c.name == '20261206_123158'), None)
             if c1231 is not None:
@@ -167,7 +169,9 @@ class Test110U1ToU4(unittest.TestCase):
         self.assertEqual(items[0].price, 1_150_000)
         self.assertFalse(items[0].ambiguous)
 
-        local_data = Path(r'../auto/plugin_data/auction_tycoon')
+        local_data = configured_data_path()
+        if local_data is None:
+            return
         emb_path = local_data / 'ml' / 'item_embedder.onnx'
         if emb_path.is_file():
             bundle = LocalAiBundle.load(local_data)

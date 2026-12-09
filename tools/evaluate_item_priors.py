@@ -16,6 +16,7 @@ from auction_tycoon.local_ai import LocalAiBundle, calibrated_display_prediction
 from auction_tycoon.simulator import load_recorded_matches
 from auction_tycoon.strategy import Evidence
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution, weighted_percentile
+from tools.data_paths import default_data_dir
 
 
 def load_settlements(data_dir: Path) -> dict[str, dict]:
@@ -115,7 +116,8 @@ def evaluate(data_dir: Path, *, calibrate: bool = False) -> dict:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--data-dir', type=Path, default=ROOT.parent / 'auto' / 'plugin_data' / 'auction_tycoon')
+    parser.add_argument('--data-dir', type=Path, default=default_data_dir(),
+                        help='数据目录，默认读取 AUCTION_TYCOON_DATA_DIR 或相邻一条龙目录')
     parser.add_argument('--write-priors', type=Path)
     parser.add_argument('--report', type=Path)
     parser.add_argument('--calibrate', action='store_true', help='Retrain R2 for each held-out fold')

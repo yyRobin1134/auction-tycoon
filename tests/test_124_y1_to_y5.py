@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from tools.data_paths import configured_data_path
+
 from auction_tycoon.app import AuctionApp, PendingBid
 from auction_tycoon.board import BoardItem
 from auction_tycoon.config import AuctionConfig
@@ -79,12 +81,9 @@ class Test124Y1ToY5(unittest.TestCase):
 
     def test_y1_small_z_artwork_gate_relaxed_and_negative_z_clue_rejected(self) -> None:
         # 1) Small 1x2 live Z crop (153009 r5c8): must recognize cleanly including slightly softened frame
-        crop_p = Path(
-            r'../auto/plugin_data/auction_tycoon/crops'
-            r'/board_Z_音像文件_1x2_1150000\20261206_153009_r5c8.png'
-        )
+        crop_p = configured_data_path('crops', 'board_Z_音像文件_1x2_1150000', '20261206_153009_r5c8.png')
         bundled = LocalAiBundle.load(None)
-        if crop_p.is_file():
+        if crop_p is not None and crop_p.is_file():
             rgb = cv2.cvtColor(cv2.imdecode(np.frombuffer(crop_p.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
             self.assertTrue(has_z_artwork(rgb, 1, 2, embedder=bundled.embedder))
             # Mild sub-pixel jitter / smoothing drops SIFT below 20 -> Y1 12-inlier threshold still passes
@@ -218,11 +217,8 @@ class Test124Y1ToY5(unittest.TestCase):
         gate = meta.get('auto_gate') or {}
         self.assertTrue(gate.get('passed'))
         self.assertTrue(gate.get('deployed'))
-        crop_p = Path(
-            r'../auto/plugin_data/auction_tycoon/crops'
-            r'/board_Z_音像文件_1x2_1150000\20261206_153009_r5c8.png'
-        )
-        if crop_p.is_file() and bundled.embedder is not None:
+        crop_p = configured_data_path('crops', 'board_Z_音像文件_1x2_1150000', '20261206_153009_r5c8.png')
+        if crop_p is not None and crop_p.is_file() and bundled.embedder is not None:
             rgb = cv2.cvtColor(cv2.imdecode(np.frombuffer(crop_p.read_bytes(), np.uint8), cv2.IMREAD_COLOR), cv2.COLOR_BGR2RGB)
             em = bundled.embedder.match_crop(rgb[6:-6, 6:-6], 'Z', 1, 2, min_similarity=0.84, min_margin=0.20)
             self.assertIsNotNone(em)

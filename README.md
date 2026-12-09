@@ -6,4 +6,8 @@
 
 [操作与估价说明](auction_tycoon/README.md) · [代码许可证](LICENSE) · [图鉴数据来源](auction_tycoon/ASSETS.md)
 
+## 本地回放与训练
+
+`python -m unittest discover -s tests` 使用仓库内的测试数据。需要额外验证本地对局时，将环境变量 `AUCTION_TYCOON_DATA_DIR` 指向一条龙的 `plugin_data/auction_tycoon` 目录。训练和评估也读取该变量，并支持用 `--data-dir` 指定数据目录。
+
 Copyright (C) 2026 yyRobin1134. 本项目代码按 GPL-3.0-only 授权。

@@ -66,9 +66,7 @@ from auction_tycoon.simulator import _parse_board, compare_strategies, load_back
 from auction_tycoon.strategy import Evidence
 from auction_tycoon.valuation import load_catalog, possible_highest_grades, simulate_board_scenarios, summarize_distribution
 from auction_tycoon.voi import evaluate_clue_voi
-
-
-LOCAL_PLUGIN_DATA = Path(r'../auto/plugin_data/auction_tycoon')
+from tools.data_paths import configured_data_path
 
 
 def _make_app(catalog, tmpdir: Path, *, budget: int = 100_000) -> tuple[AuctionApp, list[tuple[int, int]]]:
@@ -169,8 +167,8 @@ class Test1210E1ToE5(unittest.TestCase):
             self.assertTrue(any(i.highest_value for i in bound_clue))
 
     def test_e2_top_grade_3z_closure_and_nonlinear_z_cells_sampling(self) -> None:
-        p0738 = LOCAL_PLUGIN_DATA / 'matches' / '20261207_073810.json'
-        if p0738.is_file():
+        p0738 = configured_data_path('matches', '20261207_073810.json')
+        if p0738 is not None and p0738.is_file():
             snap = json.loads(p0738.read_text(encoding='utf-8'))['final_snapshots'][0]
             board_raw = _parse_board(snap['board'])
             facts = tuple(Fact(**f) for f in snap['facts'])
@@ -315,8 +313,8 @@ class Test1210E1ToE5(unittest.TestCase):
         comp_arch = compare_strategies(arch_cases, self.catalog)
         self.assertEqual(comp_arch['ev_optimal'].unsafe_count, 0)
 
-        m_dir = LOCAL_PLUGIN_DATA / 'matches'
-        if m_dir.is_dir():
+        m_dir = configured_data_path('matches')
+        if m_dir is not None and m_dir.is_dir():
             live_cases = load_recorded_matches(m_dir)
             comp_live = compare_strategies(live_cases, self.catalog)
             self.assertEqual(comp_live['ev_optimal'].unsafe_count, 0)

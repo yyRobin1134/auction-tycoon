@@ -27,8 +27,8 @@ from auction_tycoon.local_ai import FEATURE_NAMES, OnnxItemEmbedder, extract_boa
 from auction_tycoon.item_priors import ItemPriors, load_item_priors
 from auction_tycoon.revealed_matcher import collect_reconciled_crops
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution
+from tools.data_paths import default_data_dir
 
-DEFAULT_DATA_DIR = Path(r'../auto/plugin_data/auction_tycoon')
 DEFAULT_CARDS_DIR = ROOT.parent / '图鉴卡片'
 DEFAULT_VENV_PY = ROOT.parent / 'auto' / '.venv' / 'Scripts' / 'python.exe'
 CATEGORIES = ('战术装备', '工业物资', '珠宝饰品', '音像文件', '收藏纪念', '日用服饰')
@@ -1254,7 +1254,8 @@ def _atomic_deploy_dir(stage_dir: Path, out_dir: Path, filenames: tuple[str, ...
 def main() -> int:
     import shutil
     parser = argparse.ArgumentParser(description='Train Auction Tycoon local micro-AI ONNX models.')
-    parser.add_argument('--data-dir', default=str(DEFAULT_DATA_DIR))
+    parser.add_argument('--data-dir', type=Path, default=default_data_dir(),
+                        help='数据目录，默认读取 AUCTION_TYCOON_DATA_DIR 或相邻一条龙目录')
     parser.add_argument('--cards-dir', default=str(DEFAULT_CARDS_DIR))
     parser.add_argument('--venv-python', default=str(DEFAULT_VENV_PY))
     parser.add_argument('--extract-cards', action='store_true', help='仅提取图鉴卡片/ 图标缓存至 ml/catalog_cards_cache.npz')
@@ -1265,7 +1266,7 @@ def main() -> int:
     parser.add_argument('--steps', type=int, default=750)
     args = parser.parse_args()
 
-    data_dir = Path(args.data_dir)
+    data_dir = args.data_dir
     cards_dir = Path(args.cards_dir)
     out_dir = data_dir / 'ml'
     out_dir.mkdir(parents=True, exist_ok=True)
