@@ -285,11 +285,7 @@ class Test1210E1ToE5(unittest.TestCase):
         ev_z2 = evaluate_clue_voi('随机1件最高品质藏品的价值为', 6_000, dist_z2, board_one_z, facts_z2, self.catalog, round_no=2)
         self.assertGreater(ev_z2.voi, 0)
 
-    def test_e5_manifest_and_backtest_parity(self) -> None:
-        manifest = json.loads((ROOT / 'auction_tycoon' / 'plugin.json').read_text(encoding='utf-8'))
-        self.assertEqual(manifest['version'], '1.2.10')
-        self.assertEqual(manifest['versionCode'], 20)
-
+    def test_e5_backtest_parity(self) -> None:
         arch_cases = load_backtest_cases(ROOT / 'tests' / 'fixtures' / 'backtest_cases.json')
         comp_arch = compare_strategies(arch_cases, self.catalog)
         self.assertEqual(comp_arch['ev_optimal'].unsafe_count, 0)

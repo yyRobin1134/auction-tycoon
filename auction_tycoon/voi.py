@@ -8,12 +8,14 @@ from itertools import combinations
 import re
 
 from .board import BoardItem
-from .facts import (COMPLEMENT, Fact, clue_scope, clue_title_key, is_highest_complete_clue, is_highest_grade_question,
+from .facts import (COMPLEMENT, Fact, clue_scope, clue_title_key, highest_value_reveal_fields,
+                    is_highest_complete_clue, is_highest_grade_question,
                     is_highest_shape_clue, is_highest_value_reveal_clue, match_max_cells_clue, parse_fact_detail,
-                    question_metric)
+                    question_metric, scoped_reveal)
 from .strategy import BID_STEP, Clue, ENTRY_FEE, STARTING_BID, clue_reveal_count
 from .screen import CATEGORIES
-from .valuation import ARCHIVED_GRADE_COUNTS, GRADE_ORDER, SCENARIOS, Collectible, ScenarioDistribution, complete_scope_dimensions
+from .valuation import (GRADE_ORDER, GRADE_PRIOR_COUNTS, SCENARIOS, Collectible, ScenarioDistribution,
+                        complete_scope_dimensions, final_bid_tail_limit, matches, weighted_percentile)
 
 # 18 局去重结算样本的对手获拍支出分位与 对手支出/盲盒实值 比例分位（兼顾溢价陷阱风险）。
 RIVAL_SPEND_QUANTILES: tuple[float, ...] = (
@@ -52,6 +54,9 @@ class VoiContext:
     total_val_weight: float
     cat_grade_vals: Mapping[str, tuple[float, ...]]
     reveal_noises: tuple[np.ndarray, ...]
+    cost: int
+    profit_floor: int
+    bid_ceiling: int
 
 
 def _is_highest_grade_query(line: str) -> bool:
@@ -65,6 +70,7 @@ def _unclipped_values(dist: ScenarioDistribution) -> np.ndarray:
     """计算未做早盘覆盖率折减的场景全盘价值，准确反映首轮揭示线索消减的不确定度。"""
     if dist.whole_value is not None or not dist.priced or ('count' in dist.whole or 'cells' in dist.whole):
         return np.maximum(dist.floor, dist.projected)
+    # accounted_value includes the selected axis's visible-only corrections.
     existing = np.maximum(dist.extra - dist.accounted_value, 0.0)
     unseen = np.maximum(dist.non_z_missing * dist.non_z_density + dist.unseen_z_price - existing, 0.0)
     return np.maximum(dist.floor, dist.modeled + unseen)
@@ -122,7 +128,7 @@ def _non_z_composition(
         avg_p = sum(row.price for row in rows) / len(rows)
         g_avg_cells[grade] = avg_c
         g_density[grade] = avg_p / avg_c
-        g_weight = float(ARCHIVED_GRADE_COUNTS[grade])
+        g_weight = GRADE_PRIOR_COUNTS[grade]
         g_cell_w[grade] = g_weight * avg_c
         for row in rows:
             rw = g_weight / len(rows)
@@ -151,7 +157,8 @@ def _non_z_composition(
 
 
 def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ...],
-                      cost: int = ENTRY_FEE + 12_000) -> VoiContext:
+                      cost: int = ENTRY_FEE + 12_000, *, profit_floor: int = 500_000,
+                      bid_ceiling: int = int(VOI_BID_GRID[-1])) -> VoiContext:
     """构建本轮复用的 VOI 上下文，将多张线索的并行评估压缩到毫秒级。"""
     nz_cells, avg_cells, densities, cat_cells, tot_cw, cat_vals, tot_vw, cat_grade_vals, delta_v, nz_grade_values = _non_z_composition(dist, catalog)
     base_values = _unclipped_values(dist)
@@ -174,10 +181,16 @@ def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ..
         total_val_weight=tot_vw,
         cat_grade_vals=cat_grade_vals,
         reveal_noises=reveal_noises,
+        cost=cost,
+        profit_floor=profit_floor,
+        bid_ceiling=bid_ceiling,
     )
 
 
-def _eval_partition_cv(context: VoiContext, keys: list[object], n_folds: int = 4) -> int:
+def _eval_partition_cv(
+    context: VoiContext, keys: list[object], n_folds: int = 4,
+    *, full_outline: ScenarioDistribution | None = None, bid_ceiling: int | None = None,
+) -> int:
     """采用分层 K 折交叉验证评估分组决策增益，消除小样本桶选档位造成的过拟合虚高。"""
     weights = context.weights
     total_w = float(weights.sum())
@@ -186,11 +199,25 @@ def _eval_partition_cv(context: VoiContext, keys: list[object], n_folds: int = 4
     buckets: dict[object, list[int]] = defaultdict(list)
     for idx, key in enumerate(keys):
         buckets[key].append(idx)
-    if len(buckets) <= 1:
+    if len(buckets) <= 1 and full_outline is None:
         return 0
     pnl = context.pnl
     folds = np.arange(len(context.values)) % n_folds
     base_cv = after_cv = 0.0
+    ceiling_choices = (len(VOI_BID_GRID) if bid_ceiling is None
+                       else int(np.searchsorted(VOI_BID_GRID, max(0, bid_ceiling), side='right')))
+    if full_outline is not None:
+        occupied = (np.maximum(full_outline.used_cells, full_outline.cells) + full_outline.accounted_cells
+                    + full_outline.non_z_missing + full_outline.unseen_z_cells)
+        projected = np.maximum(float(full_outline.floor), full_outline.projected)
+
+    def bid_choices(train_weights: np.ndarray, coverage: int) -> int:
+        if full_outline is None:
+            return ceiling_choices
+        cap = final_bid_tail_limit(full_outline, train_weights, projected, context.cost, context.bid_ceiling,
+                                   context.profit_floor, 0, coverage_cells=coverage)
+        return int(np.searchsorted(VOI_BID_GRID, cap, side='right'))
+
     for fold in range(n_folds):
         val_mask = folds == fold
         tr_mask = ~val_mask
@@ -199,7 +226,8 @@ def _eval_partition_cv(context: VoiContext, keys: list[object], n_folds: int = 4
         tr_sum = float(w_tr.sum())
         if tr_sum <= 0 or float(w_val.sum()) <= 0:
             continue
-        b0 = int(np.argmax(w_tr @ pnl))
+        before_choices = bid_choices(w_tr, full_outline.cells if full_outline is not None else 0)
+        b0 = int(np.argmax(w_tr @ pnl[:, :before_choices]))
         base_cv += float(w_val @ pnl[:, b0])
         for idxs in buckets.values():
             arr = np.asarray(idxs, dtype=int)
@@ -207,9 +235,27 @@ def _eval_partition_cv(context: VoiContext, keys: list[object], n_folds: int = 4
             g_val = w_val[arr]
             if float(g_val.sum()) <= 0:
                 continue
-            bg = int(np.argmax(g_tr @ pnl[arr])) if float(g_tr.sum()) >= tr_sum * 0.015 else b0
+            bg = b0
+            if float(g_tr.sum()) >= tr_sum * 0.015:
+                after_choices = before_choices
+                if full_outline is not None:
+                    post_weights = np.zeros_like(w_tr)
+                    post_weights[arr] = g_tr
+                    coverage = weighted_percentile(occupied, post_weights, 0.50)
+                    # The hypothetical coverage changes while the supporting board stays frozen.
+                    after_choices = max(before_choices, bid_choices(post_weights, coverage))
+                bg = int(np.argmax(g_tr @ pnl[arr, :after_choices]))
             after_cv += float(g_val @ pnl[arr, bg])
     return round(max(0.0, (after_cv - base_cv) / total_w))
+
+
+def _eval_reveal_partition(
+    context: VoiContext, keys: list[object], whole_box: ScenarioDistribution | None, *, outline: bool,
+) -> int:
+    base_voi = _eval_partition_cv(context, keys, bid_ceiling=context.bid_ceiling if whole_box is not None else None)
+    if whole_box is None or not outline:
+        return base_voi
+    return max(base_voi, _eval_partition_cv(context, keys, full_outline=whole_box))
 
 
 def _quantile_bins(vals: np.ndarray, weights: np.ndarray, max_bins: int = 8) -> list[int]:
@@ -246,6 +292,17 @@ def _quantile_bins_masked(vals: np.ndarray, weights: np.ndarray, mask: np.ndarra
     return out
 
 
+def _adaptive_value_bins(vals: np.ndarray, weights: np.ndarray, *, total: bool = False) -> list[int]:
+    """Partition materially different supported values without inflating low-value noise."""
+    vals = np.asarray(vals, dtype=float)
+    supported = np.isfinite(vals) & np.isfinite(weights) & (weights > 0)
+    if not np.any(supported) or float(np.ptp(vals[supported])) < 15_000.0:
+        return [0] * len(vals)
+    if total and float(np.ptp(vals[supported])) >= 3 * 450_000:
+        return [round(float(v) / 450_000) for v in vals]
+    return _quantile_bins_masked(vals, weights, supported, 5)
+
+
 def _best_reveal_keys(
     sigs: list[tuple[int, str, str]], target_prices: np.ndarray, is_z_mask: np.ndarray,
     context: VoiContext, need_o: bool, need_g: bool, need_c: bool, complete: bool,
@@ -279,9 +336,9 @@ def _best_reveal_keys(
                 bz = _quantile_bins_masked(cond_vals, weights, is_z_mask, z_b)
                 cands.append([(bool(is_z_mask[i]), bz[i] if is_z_mask[i] else bnz[i]) for i in range(n)])
 
-    for uo in ((False, True) if (need_o or complete) else (False,)):
-        for ug in ((False, True) if (need_g or complete) else (False,)):
-            for uc in ((False, True) if (need_c or complete) else (False,)):
+    for uo in ((False, True) if need_o else (False,)):
+        for ug in ((False, True) if need_g else (False,)):
+            for uc in ((False, True) if need_c else (False,)):
                 if uo or ug or uc:
                     _add_subset(uo, ug, uc)
 
@@ -355,9 +412,106 @@ def _synth_value_draws(
     return draws
 
 
+def _scoped_reveal_keys(
+    axis: str, group: str, fields: frozenset[str], dist: ScenarioDistribution,
+    board: tuple[BoardItem, ...], facts: tuple[Fact, ...], context: VoiContext,
+) -> list[object] | None:
+    metrics = {f.metric: f.value for f in facts if (f.scope, f.group) == (axis, group)}
+    mask = np.ones_like(dist.item_cells, dtype=bool)
+    z_slots = np.arange(dist.unseen_z_cats.shape[1]) < dist.unseen_z_count[:, None]
+    z_average_size = np.rint(dist.unseen_z_cells / np.maximum(1, dist.unseen_z_count))
+    category_complete = axis == 'category' and group in dist.complete_categories
+    if axis == 'category':
+        mask = dist.categories == group
+        if category_complete:
+            mask &= np.array([item.category == group for item in dist.sampled], dtype=bool)
+        z_slots &= dist.unseen_z_cats == group
+    elif axis == 'grade':
+        mask = dist.qualities == group
+        z_slots &= group == 'Z'
+    elif axis == 'size':
+        mask = dist.item_cells == int(group)
+        z_slots &= (z_average_size == int(group))[:, None]
+
+    z_count = z_slots.sum(axis=1)
+    z_cells = z_count * z_average_size
+    z_values = z_count * dist.unseen_z_price / np.maximum(1, dist.unseen_z_count)
+    nz_cells = np.zeros_like(context.nz_cells_grade)
+    nz_values = np.zeros_like(context.nz_grade_values)
+    nz_counts = np.zeros_like(nz_cells)
+    nz_large_cells = np.zeros_like(nz_cells)
+    for gi, grade in enumerate(_NON_Z_GRADES):
+        rows = [row for row in dist.non_z_catalog if row.grade == grade]
+        cohort = [row for row in rows if matches(row, axis, group)]
+        if not cohort:
+            continue
+        area = sum(row.cells for row in rows)
+        nz_cells[:, gi] = context.nz_cells_grade[:, gi] * sum(row.cells for row in cohort) / area
+        nz_counts[:, gi] = context.nz_cells_grade[:, gi] * len(cohort) / area
+        nz_large_cells[:, gi] = context.nz_cells_grade[:, gi] * sum(row.cells for row in cohort if row.cells >= 6) / area
+        nz_values[:, gi] = context.nz_grade_values[:, gi] * sum(row.price for row in cohort) / sum(row.price for row in rows)
+
+    missing_cells = nz_cells.sum(axis=1) + z_cells
+    if axis == 'all':
+        missing_cells += dist.accounted_cells
+    scope_complete = (
+        bool(complete_scope_dimensions(board, axis, group, metrics, dist.top_grades))
+        or category_complete
+    )
+    if scope_complete:
+        missing_cells.fill(0)
+        nz_counts.fill(0)
+        nz_large_cells.fill(0)
+        nz_values.fill(0)
+        nz_cells.fill(0)
+        z_count.fill(0)
+        z_cells.fill(0)
+        z_values.fill(0)
+
+    relevant = board if axis == 'all' else [item for i, item in enumerate(dist.sampled) if mask[:, i].any()]
+    missing = bool(np.any((missing_cells > 0.5) & (context.weights > 0)))
+    if not missing and all(
+        ('outline' not in fields or item.outline_confirmed)
+        and ('grade' not in fields or item.grade is not None or 'attrs_revealed' in metrics)
+        and ('category' not in fields or item.category is not None or 'attrs_revealed' in metrics)
+        and ('price' not in fields or item.exact_price is not None)
+        for item in relevant
+    ):
+        return None
+
+    # Keep the observed summaries compact enough for held-out VOI evaluation.
+    # An outline observes occupied area and size mix. It doesn't identify the item's value or grade.
+    partitions: list[list[object]] = []
+    if 'outline' in fields:
+        cells = (dist.item_cells * mask).sum(axis=1) + missing_cells
+        counts = mask.sum(axis=1) + nz_counts.sum(axis=1) + z_count
+        large_cells = (dist.item_cells * mask * (dist.item_cells >= 6)).sum(axis=1)
+        large_cells = large_cells + nz_large_cells.sum(axis=1) + z_cells * (z_average_size >= 6)
+        partitions.extend(_quantile_bins(signal, context.weights, 5) for signal in (cells, counts, large_cells))
+        partitions.append(list(zip(_quantile_bins(cells, context.weights, 4),
+                                   _quantile_bins(large_cells, context.weights, 3))))
+    if 'grade' in fields:
+        grade_cells = (dist.item_cells * mask * (dist.qualities == 'S')).sum(axis=1) + nz_cells[:, -1]
+        total_z = (mask & (dist.qualities == 'Z')).sum(axis=1) + z_count
+        partitions.append(list(zip(np.minimum(total_z, 2), _quantile_bins(grade_cells, context.weights, 4))))
+    if 'category' in fields:
+        for category in CATEGORIES:
+            cat_cells = (dist.item_cells * mask * (dist.categories == category)).sum(axis=1)
+            if axis == 'category' and category == group:
+                cat_cells = cat_cells + missing_cells
+            elif axis != 'category':
+                cat_cells = cat_cells + missing_cells * context.cat_cell_shares.get(category, 0.0) / max(1.0, context.total_cell_weight)
+            partitions.append(_quantile_bins(cat_cells, context.weights, 4))
+    if 'price' in fields:
+        value = (dist.corrected * mask).sum(axis=1) + z_values + nz_values.sum(axis=1)
+        partitions.append(_quantile_bins(value, context.weights, 7))
+    whole_box = dist if axis == 'all' else None
+    return max(partitions, key=lambda keys: _eval_reveal_partition(context, keys, whole_box, outline='outline' in fields))
+
+
 def _partition_keys_for_clue(
     title: str, dist: ScenarioDistribution, board: tuple[BoardItem, ...],
-    known_facts: tuple[Fact, ...], context: VoiContext,
+    known_facts: tuple[Fact, ...], context: VoiContext, revealed_hv_fields: frozenset[str] = frozenset(),
 ) -> tuple[list[object] | None, str, bool]:
     line = clue_title_key(title)
     scope = clue_scope(line)
@@ -387,12 +541,13 @@ def _partition_keys_for_clue(
         return ans, 'max_cells', True
 
     if is_highest_value_reveal_clue(line):
-        if dist.max_price is not None or any(item.highest_value and item.exact_price is not None for item in board):
+        fields = highest_value_reveal_fields(line) - revealed_hv_fields
+        if not fields or dist.max_price is not None or any(item.highest_value and item.exact_price is not None for item in board):
             return None, 'highest_value_known', True
-        complete = '完整' in line
-        need_g = '品质' in line or complete
-        need_c = '品类' in line or complete
-        need_o = '轮廓' in line or complete
+        complete = 'price' in fields
+        need_g = 'grade' in fields
+        need_c = 'category' in fields
+        need_o = 'outline' in fields
         hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
         if hidden_z > 0 and float(dist.unseen_z_price.sum()) == 0.0:
             attr_factor = (
@@ -436,6 +591,7 @@ def _partition_keys_for_clue(
 
     if is_highest_shape_clue(title) or is_highest_complete_clue(line):
         complete = is_highest_complete_clue(line)
+        need_category = '品类' in line
         top_g = dist.top_grades[0] if len(dist.top_grades) == 1 else None
         hidden_top = _hidden_grade_count(board, known_facts, dist, top_g) if top_g else 1
         top_metrics = {f.metric: f.value for f in known_facts if top_g and (f.scope, f.group) == ('grade', top_g)}
@@ -444,7 +600,8 @@ def _partition_keys_for_clue(
         if top_g is not None and top_g in dist.accounted_grades and dims_done and hidden_top == 0 and seen_top:
             if complete and all(item.exact_price is not None for item in seen_top):
                 return None, 'highest_complete_known', True
-            if not complete and all(item.outline_confirmed and item.cells is not None for item in seen_top):
+            if not complete and all(item.outline_confirmed and item.cells is not None
+                                    and (not need_category or item.category is not None) for item in seen_top):
                 return None, 'highest_shape_known', True
         hidden_z = _hidden_grade_count(board, known_facts, dist, 'Z')
         if (top_g == 'Z' or 'Z' in dist.top_grades) and hidden_z > 0 and float(dist.unseen_z_count.sum()) == 0.0:
@@ -499,6 +656,11 @@ def _partition_keys_for_clue(
                 extra_partitions=(shape_keys,),
             )
             return best_hc, 'highest_complete', True
+        if need_category:
+            shape_keys = _best_reveal_keys(
+                sigs_hc, target_prices, is_z_mask, context, True, True, True, False,
+                extra_partitions=(shape_keys,),
+            )
         return shape_keys, 'highest_shape', True
 
     if m_hgc := re.search(r'(?:最高品质|品质最高|最高稀有度|稀有度最高).*占格数(?:为)?(\d+|\?)?', line):
@@ -532,6 +694,20 @@ def _partition_keys_for_clue(
                 c_v = int(dist.item_cells[s, int(idxs[0])]) if idxs.size else 4
             keys.append(0 if c_v <= 2 else (1 if c_v <= 4 else 2))
         return keys, 'highest_grade_cells', True
+
+    if reveal := scoped_reveal(line):
+        (axis, group), fields = reveal
+        # Retain the established single-attribute outline models for grade and category cards.
+        if axis not in ('grade', 'category') or fields != {'outline'}:
+            suffix = 'complete' if 'price' in fields else '_'.join(sorted(fields))
+            kind = '_'.join(part for part in (axis, group, suffix) if part)
+            if ((axis == 'category' and group in dist.closed_categories)
+                    or (axis == 'grade' and group in dist.absent_grades)
+                    or (axis == 'size' and not 0 < int(group) <= dist.max_cells)):
+                return None, f'{kind}_known', True
+            keys = _scoped_reveal_keys(axis, group, fields, dist, board, known_facts, context)
+            return keys, kind if keys is not None else f'{kind}_known', True
+        scope = axis, group
 
     if scope is not None and '随机' not in line:
         axis, group = scope
@@ -669,12 +845,11 @@ def _partition_keys_for_clue(
                     return [int((dist.item_cells[s] * mask[s]).sum() + round(float(context.nz_cells_grade[s, gi]))) // 6
                             for s in range(SCENARIOS)], f'grade_{group}_cells', True
                 if metric == 'total' or is_paired:
-                    return [round(float(((dist.corrected[s] * mask[s]).sum() + context.nz_grade_values[s, gi]) / 450_000))
-                            for s in range(SCENARIOS)], f'grade_{group}_{metric}', True
+                    totals = (dist.corrected * mask).sum(axis=1) + context.nz_grade_values[:, gi]
+                    return _adaptive_value_bins(totals, context.weights, total=True), f'grade_{group}_{metric}', True
                 if metric in ('per_item', 'per_cell'):
-                    step = 220_000 if metric == 'per_item' else 70_000
                     avg_c = max(1.0, float(context.nz_avg_cells[gi]))
-                    keys = []
+                    rates = []
                     for s in range(SCENARIOS):
                         b_v = float((dist.corrected[s] * mask[s]).sum()) if mask.shape[1] else 0.0
                         b_c = float(mask[s].sum()) if mask.shape[1] else 0.0
@@ -683,8 +858,8 @@ def _partition_keys_for_clue(
                         tot_v = b_v + float(context.nz_grade_values[s, gi])
                         denom = (b_c + uz_cells / avg_c) if metric == 'per_item' else (b_cells + uz_cells)
                         rate = (tot_v / denom) if denom > 0.1 else 0.0
-                        keys.append(round(rate / step))
-                    return keys, f'grade_{group}_{metric}', True
+                        rates.append(rate)
+                    return _adaptive_value_bins(np.asarray(rates), context.weights), f'grade_{group}_{metric}', True
         elif axis == 'category':
             if group in dist.closed_categories:
                 return None, f'category_{group}_closed', True
@@ -757,14 +932,14 @@ def _partition_keys_for_clue(
                 base_nz = 0.75 * (dist.non_z_missing * dist.non_z_density) + 0.25 * context.nz_grade_values.sum(axis=1)
                 open_count = sum(1 for c in CATEGORIES if c not in dist.complete_categories and c not in dist.closed_categories)
                 if open_count <= 1 or v_frac >= 0.99:
-                    return [round(float(board_g[s] + z_g[s] + base_nz[s]) / 450_000) for s in range(SCENARIOS)], f'category_{group}_{metric}', True
+                    return _adaptive_value_bins(board_g + z_g + base_nz, context.weights, total=True), f'category_{group}_{metric}', True
                 rng = np.random.default_rng(9400 + (CATEGORIES.index(group) if group in CATEGORIES else 0))
                 alpha_g = max(0.5, v_frac * 10.0)
                 alpha_rest = max(0.5, (1.0 - v_frac) * 10.0)
                 draws = []
                 for _ in range(4):
                     share = rng.dirichlet((alpha_g, alpha_rest), size=SCENARIOS)[:, 0]
-                    draws.append([round(float(board_g[s] + z_g[s] + base_nz[s] * share[s]) / 450_000) for s in range(SCENARIOS)])
+                    draws.append(_adaptive_value_bins(board_g + z_g + base_nz * share, context.weights, total=True))
                 return draws, f'category_{group}_{metric}', True
             if metric in ('per_item', 'per_cell'):
                 board_g = np.array([float((dist.corrected[s] * mask[s]).sum()) if mask.shape[1] else 0.0 for s in range(SCENARIOS)], dtype=float)
@@ -797,7 +972,6 @@ def _partition_keys_for_clue(
                 if dist.cells < 40:
                     # C2: 未配对且未全亮裸均价在低覆盖率下软封顶未见 Z 单件均值，抑制极端样本膨胀。
                     z_g = np.minimum(z_g, 1_500_000.0 * z_c)
-                step = 450_000 if metric == 'per_item' else 140_000
                 rng = np.random.default_rng(9500 + (CATEGORIES.index(group) if group in CATEGORIES else 0))
                 alpha_gv = max(0.5, v_frac * 5.0)
                 alpha_rv = max(0.5, (1.0 - v_frac) * 5.0)
@@ -812,7 +986,7 @@ def _partition_keys_for_clue(
                     else:
                         vs = rng.dirichlet((alpha_gv, alpha_rv), size=SCENARIOS)[:, 0]
                         cs = rng.dirichlet((alpha_gc, alpha_rc), size=SCENARIOS)[:, 0]
-                    row_keys = []
+                    rates = []
                     for s in range(SCENARIOS):
                         tot_v = float(board_g[s] + z_g[s] + base_nz[s] * vs[s])
                         nz_cells_s = float(dist.non_z_missing[s] * cs[s])
@@ -820,8 +994,8 @@ def _partition_keys_for_clue(
                             float(board_cells[s] + z_cells[s]) + nz_cells_s
                         )
                         rate = (tot_v / denom) if denom > 0.1 else 0.0
-                        row_keys.append(round(rate / step))
-                    draws.append(row_keys)
+                        rates.append(rate)
+                    draws.append(_adaptive_value_bins(np.asarray(rates), context.weights))
                 return draws if len(draws) > 1 else draws[0], f'category_{group}_{metric}', True
             if metric in ('count', 'cells'):
                 return [round(float((dist.item_cells[s] * mask[s]).sum() + dist.non_z_missing[s] * c_frac)) // 5
@@ -1151,12 +1325,13 @@ def evaluate_clue_voi(
     title: str, price: int, dist: ScenarioDistribution, board: tuple[BoardItem, ...],
     known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
     cost: int = ENTRY_FEE + 12_000, context: VoiContext | None = None, *, round_no: int | None = None,
+    revealed_hv_fields: frozenset[str] = frozenset(),
 ) -> VoiEvaluation:
     """估算单张候选线索对终拍决策的期望信息价值（金币）。"""
     if dist.whole_value is not None or not dist.priced:
         return VoiEvaluation(title, 'unready', 0, -price, '盘面未具备线索估值前提', supported=False)
     ctx = context or build_voi_context(dist, catalog, cost)
-    keys, kind, supported = _partition_keys_for_clue(title, dist, board, known_facts, ctx)
+    keys, kind, supported = _partition_keys_for_clue(title, dist, board, known_facts, ctx, revealed_hv_fields)
     if not supported:
         return VoiEvaluation(title, kind, 0, -price, '暂未纳入 VOI 模型，沿用规则兜底', supported=False)
     if keys is None:
@@ -1164,7 +1339,11 @@ def evaluate_clue_voi(
     if isinstance(keys[0], list):
         voi = round(sum(_eval_partition_cv(ctx, draw) for draw in keys) / len(keys))
     else:
-        voi = _eval_partition_cv(ctx, keys)
+        reveal = scoped_reveal(clue_title_key(title))
+        if reveal and reveal[0] == ('all', ''):
+            voi = _eval_reveal_partition(ctx, keys, dist, outline='outline' in reveal[1])
+        else:
+            voi = _eval_partition_cv(ctx, keys)
     bonus = _pairing_option_bonus(title, voi, dist, known_facts, ctx, round_no)
     voi += bonus
     net = voi - price
@@ -1175,7 +1354,8 @@ def evaluate_clue_voi(
 def rank_clues_by_voi(
     clues: tuple[Clue, ...], dist: ScenarioDistribution, board: tuple[BoardItem, ...],
     known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
-    cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None,
+    cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None, revealed_hv_fields: frozenset[str] = frozenset(),
+    profit_floor: int = 500_000, bid_ceiling: int = int(VOI_BID_GRID[-1]),
 ) -> dict[int, VoiEvaluation]:
     """批量评估一轮候选线索的 VOI 与净值，返回按 slot 索引的结果。"""
     if not clues or dist.whole_value is not None or not dist.priced:
@@ -1183,8 +1363,9 @@ def rank_clues_by_voi(
             c.slot: VoiEvaluation(c.text, 'unready', 0, -c.price, '盘面未具备线索估值前提', supported=False)
             for c in clues
         }
-    ctx = build_voi_context(dist, catalog, cost)
+    ctx = build_voi_context(dist, catalog, cost, profit_floor=profit_floor, bid_ceiling=bid_ceiling)
     return {
-        c.slot: evaluate_clue_voi(c.text, c.price, dist, board, known_facts, catalog, cost, ctx, round_no=round_no)
+        c.slot: evaluate_clue_voi(c.text, c.price, dist, board, known_facts, catalog, cost, ctx, round_no=round_no,
+                                 revealed_hv_fields=revealed_hv_fields)
         for c in clues
     }

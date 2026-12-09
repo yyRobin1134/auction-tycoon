@@ -55,8 +55,11 @@ WHOLE_SUBJECT = re.compile(r'^(?:(?:本局|全场|整盒|盲盒内|盲盒中)(?:
 
 
 def is_highest_shape_clue(raw: str) -> bool:
-    line = clean(raw)
-    return bool(re.search(r'显示(?:随机)?(?:1|一)件(?:最高品质|品质最高)(?:的)?藏品的轮廓', line))
+    line = clue_title_key(raw)
+    return bool(re.search(
+        r'(?:显示|揭示)(?:随机)?(?:1|一)件(?:最高品质|品质最高|最高稀有度|稀有度最高)(?:的)?藏品(?:的)?'
+        r'(?:轮廓(?:[和与及]?(?:品质|品类))?|(?:品质|品类)[和与及]?轮廓)$', line,
+    ))
 
 
 def is_highest_complete_clue(raw: str) -> bool:
@@ -70,6 +73,19 @@ def is_highest_value_reveal_clue(raw: str) -> bool:
     line = clean(raw)
     return ('藏品' in line and '最高价值' in line
             and any(key in line for key in ('轮廓', '品质', '品类', '完整信息', '完整情报')))
+
+
+REVEAL_FIELDS = {'轮廓': 'outline', '品质': 'grade', '品类': 'category'}
+ALL_REVEAL_FIELDS = frozenset((*REVEAL_FIELDS.values(), 'price'))
+
+
+def highest_value_reveal_fields(raw: str) -> frozenset[str]:
+    if not is_highest_value_reveal_clue(raw):
+        return frozenset()
+    fields = clean(raw).partition('藏品')[2]
+    if '完整信息' in fields or '完整情报' in fields:
+        return ALL_REVEAL_FIELDS
+    return frozenset(field for label, field in REVEAL_FIELDS.items() if label in fields)
 
 
 def is_highest_grade_question(raw: str) -> bool:
@@ -122,6 +138,23 @@ def clue_scope(line: str) -> tuple[str, str] | None:
     if whole and not any(qualifier in subject[whole.end():] for qualifier in ('品类', '类藏品', '品质', '级藏品')):
         return 'all', ''
     return None
+
+
+def scoped_reveal(line: str) -> tuple[tuple[str, str], frozenset[str]] | None:
+    """识别确定作用域内全部藏品的属性揭示。"""
+    match = re.fullmatch(
+        r'(?:显示|揭示)(.+?藏品)(?:的)?(完整信息|完整情报|(?:轮廓|品质|品类)(?:[和与及]?(?:轮廓|品质|品类))*)',
+        line,
+    )
+    if match is None or '随机' in match[1]:
+        return None
+    scope = clue_scope(match[1])
+    if scope is None:
+        return None
+    fields = ALL_REVEAL_FIELDS if match[2].startswith('完整') else frozenset(
+        field for label, field in REVEAL_FIELDS.items() if label in match[2]
+    )
+    return scope, fields
 
 
 def parse_fact_details(raw: str) -> tuple[ParsedFact, ...]:

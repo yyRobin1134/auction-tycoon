@@ -199,7 +199,7 @@ class Test110U1ToU4(unittest.TestCase):
     def test_u4_extended_z_prior_0_to_4_and_grade_frequencies(self) -> None:
         self.assertGreaterEqual(len(Z_COUNT_PRIOR), 4)
         self.assertAlmostEqual(sum(Z_COUNT_PRIOR), 1.0, places=5)
-        self.assertEqual(sum(ARCHIVED_GRADE_COUNTS.values()), 1294)
+        self.assertEqual(sum(ARCHIVED_GRADE_COUNTS.values()), 2290)
 
         z_cat = tuple(r for r in self.catalog if r.grade == 'Z')
         free = np.ones((10, 12), dtype=bool)

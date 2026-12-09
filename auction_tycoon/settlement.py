@@ -133,13 +133,21 @@ def segment_settlement_items(
 
     def has_v_seam(r: int, c: int) -> bool:
         sx = round(GRID_X0 + (c + 1) * GRID_DX) - 2
+        top = round(GRID_Y0 + r * GRID_DY)
         y1, y2 = round(GRID_Y0 + r * GRID_DY) + 5, round(GRID_Y0 + (r + 1) * GRID_DY) - 8
-        return float((gray[y1:y2, sx - 2:sx + 3].min(axis=1) < 45).mean()) > 0.80
+        # A dark icon can span the middle of a single tile and look like a
+        # seam. A real vertical divider also reaches the top tile border.
+        top_edge = gray[top + 2:top + 7, sx - 2:sx + 3].min(axis=1) < 45
+        return (float(top_edge.mean()) >= 0.80
+                and float((gray[y1:y2, sx - 2:sx + 3].min(axis=1) < 45).mean()) > 0.80)
 
     def has_h_seam(r: int, c: int) -> bool:
         sy = round(GRID_Y0 + (r + 1) * GRID_DY) - 2
+        left = round(GRID_X0 + c * GRID_DX)
         x1, x2 = round(GRID_X0 + c * GRID_DX) + 5, round(GRID_X0 + (c + 1) * GRID_DX) - 8
-        return float((gray[sy - 2:sy + 3, x1:x2].min(axis=0) < 45).mean()) > 0.80
+        left_edge = gray[sy - 2:sy + 3, left + 2:left + 7].min(axis=0) < 45
+        return (float(left_edge.mean()) >= 0.80
+                and float((gray[sy - 2:sy + 3, x1:x2].min(axis=0) < 45).mean()) > 0.80)
 
     def item_outer_patches(r0: int, c0: int, w: int, h: int) -> tuple[np.ndarray, np.ndarray]:
         """合并整件包围盒后只采样外圈 3px 边框与四角，避免多格藏品内部子格边框切到物体颜色。"""
@@ -199,14 +207,26 @@ def segment_settlement_items(
                     interpolation=cv2.INTER_CUBIC,
                 )
                 scores: dict[tuple[str, int], tuple[int, int]] = {}
+                exact_scores: dict[tuple[str, int], tuple[int, int]] = {}
                 for cand_w, cand_h in ((w, h),) if w == h else ((w, h), (h, w)):
                     for cat, p_val, sup, tot in _atlas_matches(crop, grade, cand_w, cand_h, min_features=6, min_matches=3):
                         key = (cat, p_val)
                         cand = (sup, tot)
                         if cand > scores.get(key, (0, 0)):
                             scores[key] = cand
+                        if (cand_w, cand_h) == (w, h) and cand > exact_scores.get(key, (0, 0)):
+                            exact_scores[key] = cand
                 if scores:
-                    ordered = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
+                    exact_ordered = sorted(exact_scores.items(), key=lambda pair: pair[1], reverse=True)
+                    if exact_ordered:
+                        _, (exact_support, exact_total) = exact_ordered[0]
+                        exact_rival = exact_ordered[1][1][0] if len(exact_ordered) > 1 else 0
+                        exact_trusted = (exact_support >= 8 and exact_total > 0
+                                         and exact_support / exact_total >= 0.60
+                                         and exact_support >= 1.8 * exact_rival and exact_support - exact_rival >= 4)
+                    else:
+                        exact_trusted = False
+                    ordered = exact_ordered if exact_trusted else sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
                     (category, price), (support, total) = ordered[0]
                     rival = ordered[1][1][0] if len(ordered) > 1 else 0
                     confidence = support / total if total else 0.0

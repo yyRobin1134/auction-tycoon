@@ -2,14 +2,16 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .board import BoardItem
-from .facts import (COMPLEMENT, METRIC_NAMES, Fact, assessed_clue, clue_scope, clue_title_key, is_all_grade_outlines,
+from .facts import (COMPLEMENT, METRIC_NAMES, Fact, assessed_clue, clue_scope, clue_title_key,
+                    highest_value_reveal_fields, is_all_grade_outlines,
                     is_highest_complete_clue, is_highest_grade_question, is_highest_shape_clue,
-                    is_highest_value_reveal_clue, match_highest_item_cells, match_max_cells_clue, question_metric)
+                    is_highest_value_reveal_clue, match_highest_item_cells, match_max_cells_clue, question_metric,
+                    scoped_reveal)
 from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, Clue, Phase, choose_clue, clue_reveal_count, clue_sort_key
 from .valuation import (BoardValue, Collectible, ScenarioDistribution, catalog_rates, complete_scope_dimensions,
                         highest_outline_candidates, highest_outline_information, highest_value_information,
                         known_scope_amount, max_price_limit, possible_highest_grades, weighted_percentile)
-from .voi import VoiEvaluation, rank_clues_by_voi
+from .voi import VOI_BID_GRID, VoiEvaluation, rank_clues_by_voi
 
 
 SINGLE_HIGHEST_CELLS_LIMIT = 5_000
@@ -155,6 +157,7 @@ def assess_random_reveal(
 def assess_clue(
     title: str, visible: int, board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...],
     board_value: BoardValue | None, catalog: tuple[Collectible, ...], clue_budget: int,
+    *, revealed_hv_fields: frozenset[str] = frozenset(),
 ) -> tuple[int, str, int | None]:
     line = clue_title_key(title)
     scope = clue_scope(line)
@@ -178,6 +181,13 @@ def assess_clue(
     priority, reason = assessed_clue(title, all_facts, visible)
     if not priority:
         return priority, reason, None
+    highest_fields = highest_value_reveal_fields(line)
+    if highest_fields and highest_fields <= revealed_hv_fields:
+        return 0, '最高价值藏品的这些属性已揭示', None
+    reveal = scoped_reveal(line)
+    if reveal is not None and reveal[0] == whole:
+        fields = reveal[1]
+        return (5 if 'price' in fields or len(fields) > 1 else 4), '揭示整盒藏品属性', None
     if is_highest_grade_question(line):
         grades = possible_highest_grades(board, all_facts)
         if len(grades) == 1:
@@ -260,8 +270,8 @@ def _is_opening_map_clue(title: str, priority: int, ev: VoiEvaluation | None) ->
     line = clue_title_key(title)
     if '随机显示' in line:
         return clue_reveal_count(line) >= 3
-    scope = clue_scope(line)
-    return scope is not None and question_metric(line) is None and '轮廓' in line and '最高' not in line
+    reveal = scoped_reveal(line)
+    return reveal is not None and 'outline' in reveal[1]
 
 
 def select_clue_plan(
@@ -270,10 +280,13 @@ def select_clue_plan(
     scenario_dist: ScenarioDistribution | None, catalog: tuple[Collectible, ...],
     remaining: int, clue_budget: int, tracked_slot: int | None = None, reserved: int = 0,
     decision_cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None, phase: Phase | None = None,
+    revealed_hv_fields: frozenset[str] = frozenset(),
+    profit_floor: int = 500_000, bid_ceiling: int = int(VOI_BID_GRID[-1]),
 ) -> ClueSelectionPlan:
     """同时生成 VOI 排序与旧规则排序；优先采用 VOI > 报价 并按净值排序，缺失情景时回退旧规则。"""
     assessments = {
-        row.text: assess_clue(row.text, visible, board, known_facts, board_value, catalog, clue_budget)
+        row.text: assess_clue(row.text, visible, board, known_facts, board_value, catalog, clue_budget,
+                              revealed_hv_fields=revealed_hv_fields)
         for row in clues
     }
     legacy_ordered = sorted(clues, key=lambda row: clue_sort_key(row, assessments[row.text][0]), reverse=True)
@@ -289,7 +302,8 @@ def select_clue_plan(
         for row in legacy_ordered
     )
     voi_evals = (
-        rank_clues_by_voi(clues, scenario_dist, board, known_facts, catalog, cost=decision_cost, round_no=round_no)
+        rank_clues_by_voi(clues, scenario_dist, board, known_facts, catalog, cost=decision_cost, round_no=round_no,
+                         revealed_hv_fields=revealed_hv_fields, profit_floor=profit_floor, bid_ceiling=bid_ceiling)
         if scenario_dist is not None and scenario_dist.priced and scenario_dist.whole_value is None
         else {}
     )

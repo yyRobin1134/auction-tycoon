@@ -12,8 +12,8 @@ FINAL_BID_BUFFER = 150_000
 
 
 def final_bid_window(remaining: int) -> int:
-    """Seconds left at which to submit with this many bids still available."""
-    return 2 * remaining + 2
+    """Seconds left at which to submit an available bid."""
+    return 3 if remaining > 0 else 0
 
 Phase = Literal['buy', 'public', 'clue', 'final', 'settlement', 'unknown']
 

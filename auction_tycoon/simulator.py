@@ -10,7 +10,7 @@ from .clue_policy import qualifies_for_final_bid_buffer
 from .facts import Fact
 from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, FINAL_BID_BUFFER, STARTING_BID, Evidence
 from .valuation import (
-    BoardValue, Collectible, ScenarioDistribution, rival_bid_likelihood, simulate_board_scenarios,
+    BoardValue, Collectible, ScenarioDistribution, final_bid_tail_limit, rival_bid_likelihood, simulate_board_scenarios,
     summarize_distribution, weighted_percentile,
 )
 from .voi import RIVAL_RATIO_QUANTILES, RIVAL_SPEND_QUANTILES, VOI_BID_GRID
@@ -276,53 +276,8 @@ def ev_optimal_bid_cap(
     if estimate_ceiling is not None:
         values = np.minimum(values, float(estimate_ceiling))
 
-    single_spread = dist.premium_range[3] - dist.premium_range[2] if dist.premium_range else 0
-    joint_spread = dist.premium_joint_range[1] - dist.premium_joint_range[0] if dist.premium_joint_range else 0
-    has_large_spread = max(single_spread, joint_spread) >= BID_STEP * 2
-    sup_pct = 0.25
-    if has_large_spread:
-        coverage = min(1.0, dist.cells / max(1, dist.whole.get('cells', BOARD_CAPACITY)))
-        sup_pct = max(0.05, sup_pct - 0.10 * coverage)
-
-    supported = np.maximum(float(dist.floor), dist.supported)
-    p10_sup = weighted_percentile(supported, weights, 0.10)
-    p_sup = weighted_percentile(supported, weights, sup_pct)
-    p10_val = weighted_percentile(values, weights, 0.10)
-    p50_val = weighted_percentile(values, weights, 0.50)
-
-    eff_p10_sup = p10_sup
-    eff_p_sup = p_sup
-    if dist.cells < 75 and dist.priced:
-        # 48–75 格平滑衰减至纯支持集，消除 60 格台阶突降；<=48 格按覆盖率解绑 p10_sup 死锁。
-        cov_t = float(np.clip((dist.cells - 25) / 22.0, 0.0, 1.0))
-        low_cov_factor = 0.65 + (0.88 - 0.65) * cov_t
-        decay = 1.0 if dist.cells <= 48 else (75 - dist.cells) / 27.0
-        total_w = float(weights.sum()) or 1.0
-        unseen_z_exp = float((dist.unseen_z_price * weights).sum() / total_w)
-        proj_p10_target = round(max(0.0, p10_val - 0.5 * unseen_z_exp) * low_cov_factor)
-        proj_psup_target = round(max(0.0, p10_val - 0.35 * unseen_z_exp) * low_cov_factor)
-        eff_p10_sup = max(eff_p10_sup, p10_sup + round(decay * max(0, proj_p10_target - p10_sup)))
-        eff_p_sup = max(eff_p_sup, p_sup + round(decay * max(0, proj_psup_target - p_sup)))
-    if not has_large_spread and dist.cells >= 60 and dist.priced:
-        # C1: 无大价差高覆盖确定性箱（>=60 格）温和纳入确定性非 Z 残差，解除纯 p10_sup 过保守压顶；
-        # 大价差陷阱箱（如 23:18:20）仍严格锁死在纯支持集。
-        xs = (60, 75, 90, 95, 102)
-        nz_share = float(np.interp(dist.cells, xs, (0.70, 0.78, 0.85, 0.85, 0.96)))
-        lo_pct = float(np.interp(dist.cells, xs, (0.10, 0.12, 0.13, 0.13, 0.18)))
-        safe_nz = np.maximum(supported, values - dist.unseen_z_price)
-        blended = supported + nz_share * (safe_nz - supported)
-        b_lo = weighted_percentile(blended, weights, lo_pct)
-        eff_p10_sup = max(eff_p10_sup, b_lo)
-        eff_p_sup = max(eff_p_sup, b_lo + max(0, p_sup - p10_sup))
-
-    hard_tail_limit = max(
-        0,
-        min(
-            balance,
-            eff_p10_sup - cost - profit_floor // 2 + max_tail_loss,
-            eff_p_sup - cost - profit_floor + max(0, max_tail_loss),
-            p50_val - cost - profit_floor,
-        ),
+    hard_tail_limit = final_bid_tail_limit(
+        dist, weights, values, cost, balance, profit_floor, max_tail_loss, coverage_cells=dist.cells,
     )
 
     if early_final and early_ratio_quantiles:
@@ -374,14 +329,14 @@ def ev_optimal_bid_cap(
             best_cap = c
     if best_cap == 0 and (rival_highest is None or rival_highest <= 0):
         # 无人叫价的冷场局面保留起拍价试探捡漏，防止过早弃拍错失 60 万底价拍得。
-        if balance >= STARTING_BID and p10_val - cost - profit_floor >= STARTING_BID:
+        if balance >= STARTING_BID and weighted_percentile(values, weights, 0.10) - cost - profit_floor >= STARTING_BID:
             return STARTING_BID
     elif best_cap == 0 and rival_highest is not None and STARTING_BID <= rival_highest < hard_tail_limit:
         # 低位未超尾险封顶且 p10 显著盈余时，保留安全格点封顶防过早退场（33 局+15 局回测 unsafe=0）。
         next_bid_price = int(_grid_floor(rival_highest) + BID_STEP)
         c_safe = int(_grid_floor(min(balance, int(hard_tail_limit))))
         if (next_bid_price <= c_safe and balance >= next_bid_price
-                and p10_val - c_safe - cost - profit_floor >= STARTING_BID):
+                and weighted_percentile(values, weights, 0.10) - c_safe - cost - profit_floor >= STARTING_BID):
             return c_safe
     return best_cap
 

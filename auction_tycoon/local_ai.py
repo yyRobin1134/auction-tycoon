@@ -1,18 +1,20 @@
 """轻量化本地小 AI 运行时推理器（纯 onnxruntime + numpy + cv2，支持 CUDA/DirectML GPU 与 CPU 自动回退）。"""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
 
-from .strategy import BOARD_CAPACITY
+from .strategy import BOARD_CAPACITY, Evidence
 
 if TYPE_CHECKING:
     from .board import BoardItem
+    from .facts import Fact
     from .valuation import BoardValue, ScenarioDistribution
 
 try:
@@ -253,6 +255,8 @@ class LocalAiBundle:
     residual_calibrator: OnnxTabularRegressor | None = None
     rival_predictor: OnnxTabularRegressor | None = None
     meta: dict | None = None
+    # Loaded from the same directory as the R2 model, independent of train_report selection.
+    r2_meta: dict | None = None
 
     @classmethod
     def load(cls, data_dir: Path | None, *, allow_bundled: bool = True) -> 'LocalAiBundle':
@@ -284,6 +288,7 @@ class LocalAiBundle:
                 embedder = OnnxItemEmbedder(sess, prov, emb_dir / 'item_embeddings.npz')
 
         calibrator = None
+        r2_meta: dict | None = None
         if (cal_dir := _pick('residual_calibrator.onnx', 'residual_calibrator_meta.json')) is not None:
             try:
                 cmeta = json.loads((cal_dir / 'residual_calibrator_meta.json').read_text(encoding='utf-8'))
@@ -295,6 +300,7 @@ class LocalAiBundle:
                     np.asarray(cmeta['std'], dtype=np.float32),
                     (-0.22, 0.22),
                 )
+                r2_meta = cmeta
             except Exception:
                 calibrator = None
 
@@ -312,4 +318,48 @@ class LocalAiBundle:
             except Exception:
                 rival_pred = None
 
-        return cls(embedder, calibrator, rival_pred, meta)
+        return cls(embedder, calibrator, rival_pred, meta, r2_meta)
+
+
+def calibrated_display_prediction(
+    evidence: Evidence, board: BoardValue, dist: ScenarioDistribution | None,
+    known_facts: tuple[Fact, ...], local_ai: LocalAiBundle | None,
+    *, risk_evidence: Evidence | None = None,
+) -> tuple[int | None, bool]:
+    """Apply gated R2 only to a temporary reporting estimate; decision evidence stays untouched."""
+    estimate = evidence.estimate()
+    if estimate is None:
+        return None, False
+    risk_estimate = risk_evidence.estimate() if risk_evidence is not None else None
+    risk_floor = max(risk_estimate[0], risk_evidence.bid_value() or 0) if risk_estimate else 0
+    raw = max(estimate[1], risk_floor)
+    model = getattr(local_ai, 'residual_calibrator', None)
+    # A loaded model carries its own metadata; legacy/mocked bundles may only
+    # provide the aggregate report and retain the old gate contract.
+    gate = getattr(local_ai, 'r2_meta', None)
+    if gate is None:
+        metadata = getattr(local_ai, 'meta', None)
+        gate = metadata.get('r2_calibrator') if isinstance(metadata, dict) else None
+    if (model is None or not isinstance(gate, dict) or gate.get('live_switch_ready') is not True
+            or dist is None or dist.whole_value is not None or board.whole_total is not None
+            or evidence.whole_total is not None or any(f.scope == 'all' and f.metric == 'total' for f in known_facts)
+            or board.prediction is None or board.prediction <= 0
+            or board.upper is None):
+        return raw, False
+    lower = max(estimate[0], board.low, board.bid_value or 0, evidence.bid_value() or 0, risk_floor)
+    if lower > board.upper:
+        return max(risk_estimate[1], risk_floor) if risk_estimate else raw, False
+    try:
+        features = extract_board_features(dist, board, evidence.display_range, len(known_facts))
+        delta = float(model.predict(features))
+        if not np.isfinite(delta):
+            return raw, False
+        multiplier = min(1.30, max(0.75, 1.0 + delta))
+        reporting_evidence = replace(evidence, board_prediction=round(board.prediction * multiplier))
+        adjusted = reporting_evidence.estimate()
+        if adjusted is None:
+            return raw, False
+        return min(board.upper, max(lower, adjusted[1])), True
+    except Exception:
+        logging.getLogger(__name__).warning('R2 估值显示校准失败，保留原始预测', exc_info=True)
+        return raw, False

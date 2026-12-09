@@ -1,0 +1,137 @@
+"""Export item counts and evaluate them with match-level held-out folds."""
+import argparse
+import json
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from auction_tycoon.item_priors import ItemPriors, count_items
+from auction_tycoon.clue_policy import qualifies_for_final_bid_buffer
+from auction_tycoon.local_ai import LocalAiBundle, calibrated_display_prediction
+from auction_tycoon.simulator import load_recorded_matches
+from auction_tycoon.strategy import Evidence
+from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution, weighted_percentile
+
+
+def load_settlements(data_dir: Path) -> dict[str, dict]:
+    path = data_dir / 'settlements' / 'dataset.jsonl'
+    records = {}
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if line.strip():
+            row = json.loads(line)
+            items = row.get('items') or []
+            if (items and row.get('reconciled') and row.get('residual') == 0
+                    and sum(item.get('price') or 0 for item in items) == row.get('blind_box_value')):
+                records[row['stamp']] = row
+    return records
+
+
+def archive_settlements() -> list[dict]:
+    rows = json.loads((ROOT / 'tests' / 'fixtures' / 'matches_corpus.json').read_text(encoding='utf-8'))
+    return [row for row in rows if row.get('items')
+            and all(item.get('price') and item.get('category') and not item.get('ambiguous') for item in row['items'])
+            and sum(item['price'] for item in row['items']) == row.get('blind_box_value')]
+
+
+def folds(matches: tuple, n_folds: int = 5):
+    for idx in range(n_folds):
+        yield matches[idx::n_folds]
+
+
+def estimate(case, catalog, priors: ItemPriors | None, settlement: dict,
+             calibrator: LocalAiBundle | None = None) -> dict:
+    dist = simulate_board_scenarios(case.board, case.facts, catalog, item_priors=priors)
+    board = summarize_distribution(dist)
+    estimated_cells = np.maximum(dist.used_cells, dist.cells) + dist.accounted_cells + dist.non_z_missing + dist.unseen_z_cells
+    prediction = board.prediction or board.low
+    result = {'name': case.name, 'actual': case.actual, 'actual_cells': settlement['total_cells'],
+              'prediction': prediction, 'visible_cells': dist.cells,
+              'predicted_cells': dist.whole.get('cells') or weighted_percentile(estimated_cells, dist.weights, .50),
+              'non_z_density': round(dist.non_z_density),
+              'unseen_z_mean': round(float(np.average(dist.unseen_z_price, weights=dist.weights)))}
+    if calibrator is not None:
+        def evidence_from(value):
+            return Evidence(display_range=case.display_range, board_low=value.low, board_prediction=value.prediction,
+                            board_bid_value=value.bid_value, board_supported_prediction=value.supported_prediction,
+                            whole_total=value.whole_total, board_cells=value.cells,
+                            final_bid_buffer_allowed=qualifies_for_final_bid_buffer(value))
+
+        evidence = evidence_from(board)
+        risk_evidence = evidence_from(summarize_distribution(simulate_board_scenarios(case.board, case.facts, catalog)))
+        raw_display, _ = calibrated_display_prediction(evidence, board, dist, case.facts, None, risk_evidence=risk_evidence)
+        calibrated, used = calibrated_display_prediction(evidence, board, dist, case.facts, calibrator,
+                                                          risk_evidence=risk_evidence)
+        result.update(raw_display=prediction if raw_display is None else raw_display,
+                      calibrated_display=prediction if calibrated is None else calibrated, r2_used=used)
+    return result
+
+
+def metrics(rows: list[dict]) -> dict:
+    ratio = np.array([(row['prediction'] - row['actual']) / row['actual'] for row in rows])
+    high = np.array([row['predicted_cells'] - row['actual_cells'] for row in rows if row['visible_cells'] >= 65])
+    return {'cases': len(rows), 'mape': float(np.abs(ratio).mean()), 'bias': float(ratio.mean()),
+            'density_gt_90000': sum(row['non_z_density'] > 90_000 for row in rows),
+            'density_gt_65000': sum(row['non_z_density'] > 65_000 for row in rows),
+            'high_coverage_cases': len(high), 'high_coverage_cell_bias': float(high.mean()) if len(high) else None,
+            'high_coverage_cell_mae': float(np.abs(high).mean()) if len(high) else None}
+
+
+def evaluate(data_dir: Path, *, calibrate: bool = False) -> dict:
+    settlements = load_settlements(data_dir)
+    archive = archive_settlements()
+    matches = tuple(case for case in load_recorded_matches(data_dir / 'matches') if case.name in settlements)
+    catalog = load_catalog()
+    plain, held_out = [], []
+    uniform = count_items(())
+    for fold in folds(matches):
+        held = frozenset(case.name for case in fold)
+        priors = count_items([row for stamp, row in settlements.items() if stamp not in held] + archive)
+        plain.extend(estimate(case, catalog, uniform, settlements[case.name]) for case in fold)
+        if calibrate:
+            from train_local_ai import _build_tabular_datasets, train_r2_calibrator
+
+            with TemporaryDirectory() as temp:
+                directory = Path(temp)
+                model_dir = directory / 'ml'
+                model_dir.mkdir()
+                datasets, _ = _build_tabular_datasets(data_dir, item_priors=priors, excluded_matches=held)
+                train_r2_calibrator(datasets, model_dir)
+                bundle = LocalAiBundle.load(directory, allow_bundled=False)
+                held_out.extend(estimate(case, catalog, priors, settlements[case.name], bundle) for case in fold)
+        else:
+            held_out.extend(estimate(case, catalog, priors, settlements[case.name]) for case in fold)
+    report = {'uniform': metrics(plain), 'oof': metrics(held_out), 'predictions': held_out}
+    if calibrate:
+        for key in ('raw_display', 'calibrated_display'):
+            report[key] = metrics([{**row, 'prediction': row[key]} for row in held_out])
+        report['calibrated_cases'] = sum(row['r2_used'] for row in held_out)
+    return report
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--data-dir', type=Path, default=ROOT.parent / 'auto' / 'plugin_data' / 'auction_tycoon')
+    parser.add_argument('--write-priors', type=Path)
+    parser.add_argument('--report', type=Path)
+    parser.add_argument('--calibrate', action='store_true', help='Retrain R2 for each held-out fold')
+    args = parser.parse_args()
+    settlements = load_settlements(args.data_dir)
+    archive = archive_settlements()
+    if args.write_priors:
+        counts = count_items([*settlements.values(), *archive]).counts
+        out = {'reconciled_live': len(settlements), 'reconciled_archive': len(archive),
+               'counts': [[*key, count] for key, count in sorted(counts.items())]}
+        args.write_priors.write_text(json.dumps(out, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    report = evaluate(args.data_dir, calibrate=args.calibrate)
+    if args.report:
+        args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2) + '\n', encoding='utf-8')
+    print(json.dumps({key: value for key, value in report.items() if key != 'predictions'}, ensure_ascii=False, indent=2))
+
+
+if __name__ == '__main__':
+    main()

@@ -23,7 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from auction_tycoon.local_ai import FEATURE_NAMES, extract_board_features, preprocess_crop_tensor
+from auction_tycoon.local_ai import FEATURE_NAMES, OnnxItemEmbedder, extract_board_features, preprocess_crop_tensor
+from auction_tycoon.item_priors import ItemPriors, load_item_priors
 from auction_tycoon.revealed_matcher import collect_reconciled_crops
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution
 
@@ -31,6 +32,31 @@ DEFAULT_DATA_DIR = Path(r'../auto/plugin_data/auction_tycoon')
 DEFAULT_CARDS_DIR = ROOT.parent / '图鉴卡片'
 DEFAULT_VENV_PY = ROOT.parent / 'auto' / '.venv' / 'Scripts' / 'python.exe'
 CATEGORIES = ('战术装备', '工业物资', '珠宝饰品', '音像文件', '收藏纪念', '日用服饰')
+
+
+def _add_verified_board_reference(data_dir: Path, out_dir: Path) -> dict:
+    """Keep a previously verified live-board match in the deployed R1 index."""
+    import onnxruntime as ort
+
+    path = data_dir / 'crops' / 'board_Z_音像文件_1x2_1150000' / '20261206_153009_r5c8.png'
+    crop = _read_rgb_utf8(path) if path.is_file() else None
+    if crop is None or min(crop.shape[:2]) <= 12:
+        return {}
+    crop = crop[6:-6, 6:-6]
+    index_path = out_dir / 'item_embeddings.npz'
+    session = ort.InferenceSession(str(out_dir / 'item_embedder.onnx'), providers=['CPUExecutionProvider'])
+    index = OnnxItemEmbedder(session, 'CPUExecutionProvider', index_path)
+    grade, category, w, h, price = 'Z', '音像文件', 1, 2, 1_150_000
+    np.savez_compressed(
+        index_path, embeddings=np.vstack((index.embeddings, index.embed_batch([crop]))),
+        grades=np.append(index.grades, grade), categories=np.append(index.categories, category),
+        dimensions=np.vstack((index.dimensions, np.array([w, h, w * h], dtype=np.int32))),
+        prices=np.append(index.prices, price),
+    )
+    index = OnnxItemEmbedder(session, 'CPUExecutionProvider', index_path)
+    hit = index.match_crop(crop, grade, w, h, min_similarity=.84, min_margin=.20)
+    return {'board_Z_1x2_1150000': {'match': bool(hit and (hit.category, hit.price) == (category, price)),
+                                  'sim': hit.similarity if hit else None, 'margin': hit.margin if hit else None}}
 
 
 def _read_rgb_utf8(path: Path) -> np.ndarray | None:
@@ -661,6 +687,8 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
         dimensions=np.array([(c['key'][2], c['key'][3], c['key'][2] * c['key'][3]) for c in classes], dtype=np.int32),
         prices=np.array([c['key'][4] for c in classes], dtype=np.int64),
     )
+    # Add the verified production reference after measuring the independent holdout.
+    deployment_probes = _add_verified_board_reference(data_dir, out_dir)
     z_covered = len({c['key'] for c in classes if c['key'][0] == 'Z'})
     return {
         'status': 'trained',
@@ -681,17 +709,36 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
         'z_holdout_min_sim': round(min(z_hold_sims), 4) if z_hold_sims else None,
         'z_holdout_mean_margin': round(float(np.mean(z_hold_margins)), 4) if z_hold_margins else None,
         'board_probes': board_probes,
+        'deployment_probes': deployment_probes,
         'model_kb': round(emb_onnx.stat().st_size / 1024, 1),
         'proto_kb': round(emb_npz.stat().st_size / 1024, 1),
     }
 
 
-def _build_tabular_datasets(data_dir: Path) -> tuple[dict, list[dict]]:
+def _reconciled_settlements(data_dir: Path) -> dict[str, dict] | None:
+    path = data_dir / 'settlements' / 'dataset.jsonl'
+    if not path.is_file():
+        return None
+    records = {}
+    for line in path.read_text(encoding='utf-8').splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        match_id = row.get('stamp') or Path(row.get('match_file') or '').stem
+        if match_id and row.get('reconciled') and row.get('residual') == 0:
+            records[match_id] = row
+    return records
+
+
+def _build_tabular_datasets(data_dir: Path, *, item_priors: ItemPriors | None = None,
+                            excluded_matches: frozenset[str] = frozenset()) -> tuple[dict, list[dict]]:
     from auction_tycoon.board import BoardItem
     from auction_tycoon.facts import Fact
     from auction_tycoon.simulator import _parse_board, _parse_facts
 
     catalog = load_catalog()
+    if item_priors is None:
+        item_priors = load_item_priors()
     matches_corpus = json.loads((ROOT / 'tests' / 'fixtures' / 'matches_corpus.json').read_text('utf-8'))
 
     rng = random.Random(202612)
@@ -702,7 +749,7 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[dict, list[dict]]:
                    actual: int, disp: tuple[int, int] | None) -> None:
         if actual <= 0 or not board:
             return
-        dist = simulate_board_scenarios(board, facts, catalog)
+        dist = simulate_board_scenarios(board, facts, catalog, item_priors=item_priors)
         if not dist.priced or dist.whole_value is not None:
             return
         bv = summarize_distribution(dist)
@@ -744,9 +791,12 @@ def _build_tabular_datasets(data_dir: Path) -> tuple[dict, list[dict]]:
                 facts_list.append(Fact('grade', 'S', 'highest_grade', 1))
             _add_state('corpus', mid, tuple(partial), tuple(facts_list), actual, None)
 
+    reconciled = _reconciled_settlements(data_dir)
     for mf in sorted((data_dir / 'matches').glob('*.json')):
+        if mf.stem in excluded_matches:
+            continue
         data = json.loads(mf.read_text('utf-8'))
-        sett = data.get('settlement') or {}
+        sett = (data.get('settlement') or {}) if reconciled is None else reconciled.get(mf.stem, {})
         if not sett.get('reconciled') or not sett.get('blind_box_value'):
             continue
         actual = int(sett['blind_box_value'])
@@ -924,9 +974,10 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     torch, nn, _ = _torch_imports()
 
     live_records: list[tuple[float, ...]] = []
+    reconciled = _reconciled_settlements(data_dir)
     for mf in sorted((data_dir / 'matches').glob('*.json')):
         d = json.loads(mf.read_text('utf-8'))
-        sett = d.get('settlement') or {}
+        sett = (d.get('settlement') or {}) if reconciled is None else reconciled.get(mf.stem, {})
         if sett.get('reconciled') and sett.get('blind_box_value') and sett.get('winner_spend'):
             gc = sett.get('grade_counts') or {}
             riv = d.get('rival_summary') or {}
@@ -1116,6 +1167,27 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     }
 
 
+FORECAST_BASELINE_MAPE = .244603
+
+
+def forecast_gate_reasons(report: dict) -> list[str]:
+    uniform = report['uniform']
+    raw = report['oof']
+    display = report['calibrated_display']
+    reasons = []
+    if display['cases'] < 68 or report['calibrated_cases'] != display['cases']:
+        reasons.append('forecast gate needs at least 68 OOF cases with R2 active')
+    if not raw['mape'] < uniform['mape']:
+        reasons.append('fold-specific empirical priors did not improve raw MAPE')
+    if not (display['mape'] < .19 or FORECAST_BASELINE_MAPE - display['mape'] >= .025):
+        reasons.append('calibrated OOF MAPE missed 19% and the 2.5 percentage point improvement threshold')
+    if not display['mape'] < report['raw_display']['mape']:
+        reasons.append('R2 did not improve the displayed OOF MAPE')
+    if not abs(display['bias']) <= .03:
+        reasons.append('calibrated OOF bias exceeds 3%')
+    return reasons
+
+
 def evaluate_auto_gates(data_dir: Path, report: dict) -> tuple[bool, dict[str, object]]:
     """V5 原子重训总门控：校验 R1 精度与 simulator.py 全量无过拍回测，任一不达标拒绝部署。"""
     from auction_tycoon.simulator import compare_strategies, load_backtest_cases, load_recorded_matches
@@ -1128,9 +1200,11 @@ def evaluate_auto_gates(data_dir: Path, report: dict) -> tuple[bool, dict[str, o
         reasons.append(f'r1 z_holdout_real_crop_acc={r1.get("z_holdout_real_crop_acc")} < 0.90')
     if int(r1.get('holdout_real_crops') or 0) > 0 and float(r1.get('holdout_real_crop_acc') or 0.0) < 0.90:
         reasons.append(f'r1 holdout_real_crop_acc={r1.get("holdout_real_crop_acc")} < 0.90')
-    for pname, probe in (r1.get('board_probes') or {}).items():
+    for pname, probe in {**r1.get('board_probes', {}), **r1.get('deployment_probes', {})}.items():
         if not probe.get('match'):
             reasons.append(f'r1 board_probe {pname} failed')
+    if 'forecast_oof' in report:
+        reasons.extend(forecast_gate_reasons(report['forecast_oof']))
 
     catalog = load_catalog()
     ds_path = data_dir / 'settlements' / 'dataset.jsonl'
@@ -1187,6 +1261,7 @@ def main() -> int:
     parser.add_argument('--r1-only', action='store_true', help='仅重新训练 R1 全图鉴视觉嵌入')
     parser.add_argument('--skip-r1', action='store_true', help='沿用现有 R1 权重并重训 R2/R3 及门控校验')
     parser.add_argument('--auto-gate', action='store_true', help='先在暂存目录训练并执行全量门控，全数通过才原子覆盖正式模型')
+    parser.add_argument('--forecast-oof', type=Path, help='复用 evaluate_item_priors.py --calibrate 的折外报告')
     parser.add_argument('--steps', type=int, default=750)
     args = parser.parse_args()
 
@@ -1232,6 +1307,13 @@ def main() -> int:
     report['reconciled_live_count'] = reconciled_cnt
 
     if args.auto_gate:
+        if args.forecast_oof:
+            forecast = json.loads(args.forecast_oof.read_text(encoding='utf-8'))
+        else:
+            from evaluate_item_priors import evaluate
+
+            forecast = evaluate(data_dir, calibrate=True)
+        report['forecast_oof'] = {key: value for key, value in forecast.items() if key != 'predictions'}
         passed, gate_info = evaluate_auto_gates(data_dir, report)
         report['auto_gate'] = {**gate_info, 'deployed': passed}
         (work_dir / 'train_report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')

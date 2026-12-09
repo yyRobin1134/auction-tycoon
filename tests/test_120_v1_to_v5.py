@@ -223,12 +223,12 @@ class Test120V1ToV5(unittest.TestCase):
             self.assertGreaterEqual(unified_cap, 6_600_000)
 
             prev_hi = View(
-                'final', ev_hi, round_no=4, seconds=6, spend=spend_ui, balance=20_000_000,
+                'final', ev_hi, round_no=4, seconds=2, spend=spend_ui, balance=20_000_000,
                 highest=6_100_000, starting=STARTING_BID, draft=6_600_000, remaining=4, leader_is_self=False,
                 add=(100, 100), subtract=(101, 101), confirm=(300, 300),
             )
             cur_hi = View(
-                'final', ev_hi, round_no=4, seconds=6, spend=spend_ui, balance=20_000_000,
+                'final', ev_hi, round_no=4, seconds=2, spend=spend_ui, balance=20_000_000,
                 highest=6_100_000, starting=STARTING_BID, draft=6_600_000, remaining=4, leader_is_self=False,
                 add=(100, 100), subtract=(101, 101), confirm=(300, 300),
             )
@@ -262,12 +262,12 @@ class Test120V1ToV5(unittest.TestCase):
             self.assertGreaterEqual(app._final_bid_cap(ev_cold, ENTRY_FEE, 10_000_000), STARTING_BID)
 
             prev_cold = View(
-                'final', ev_cold, round_no=4, seconds=8, spend=0, balance=10_000_000,
+                'final', ev_cold, round_no=4, seconds=3, spend=0, balance=10_000_000,
                 highest=0, starting=STARTING_BID, draft=STARTING_BID, remaining=5, leader_is_self=None,
                 add=(100, 100), subtract=(101, 101), confirm=(300, 300),
             )
             cur_cold = View(
-                'final', ev_cold, round_no=4, seconds=8, spend=0, balance=10_000_000,
+                'final', ev_cold, round_no=4, seconds=3, spend=0, balance=10_000_000,
                 highest=0, starting=STARTING_BID, draft=STARTING_BID, remaining=5, leader_is_self=None,
                 add=(100, 100), subtract=(101, 101), confirm=(300, 300),
             )
@@ -302,12 +302,12 @@ class Test120V1ToV5(unittest.TestCase):
                 self.assertLess(lcap, 6_600_000)
                 self.assertGreaterEqual(ucap, 6_600_000)
                 prev_live = View(
-                    'final', ev1244, round_no=4, seconds=6, spend=c1244.spend - ENTRY_FEE, balance=c1244.balance,
+                    'final', ev1244, round_no=4, seconds=2, spend=c1244.spend - ENTRY_FEE, balance=c1244.balance,
                     highest=6_100_000, starting=STARTING_BID, draft=6_600_000, remaining=4, leader_is_self=False,
                     add=(100, 100), subtract=(101, 101), confirm=(300, 300),
                 )
                 cur_live = View(
-                    'final', ev1244, round_no=4, seconds=6, spend=c1244.spend - ENTRY_FEE, balance=c1244.balance,
+                    'final', ev1244, round_no=4, seconds=2, spend=c1244.spend - ENTRY_FEE, balance=c1244.balance,
                     highest=6_100_000, starting=STARTING_BID, draft=6_600_000, remaining=4, leader_is_self=False,
                     add=(100, 100), subtract=(101, 101), confirm=(300, 300),
                 )

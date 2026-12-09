@@ -211,6 +211,7 @@ class Test2309ReplayAndIntelligence(unittest.TestCase):
 
             # 测试轻量运行时快照 runtime_state.json 保存与 5 分钟内恢复。
             app.update_board = lambda cur: tuple(cur)
+            app.revealed_hv_fields = frozenset({'outline', 'category'})
             app._save_runtime_state(6_000)
             app3 = AuctionApp.__new__(AuctionApp)
             app3.known_facts = ()
@@ -223,6 +224,7 @@ class Test2309ReplayAndIntelligence(unittest.TestCase):
             app3._try_restore_runtime_state(view, self.board_34)
             self.assertTrue(any(f[2] == 'per_item' and 557_500 in cnt for f, cnt in app3.fact_history.items()))
             self.assertEqual(len(app3.board), 10)
+            self.assertEqual(app3.revealed_hv_fields, {'outline', 'category'})
 
     def test_j2_no_contradictory_voi_wording_and_exact_review_metrics(self) -> None:
         r1_board = (_item(0, 9, 1, 2, 'B', '音像文件'), _item(2, 7, 2, 1, 'S', '音像文件'))

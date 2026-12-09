@@ -266,8 +266,8 @@ class Test0818AndNextGen(unittest.TestCase):
 
     def test_p2_final_prestep_and_large_step_acceleration(self) -> None:
         # 大步预调规则：正常步 +2*BID_STEP；余次<=2或对手大跳价且 headroom >= 4*BID_STEP 时直接预调 +4*BID_STEP。
-        self.assertEqual(final_prestep_target(5_600_000, 8_100_000, 5_600_000, 3, 12, False, True), 6_600_000)
-        self.assertEqual(final_prestep_target(5_600_000, 8_100_000, 5_600_000, 2, 11, True, True), 7_600_000)
+        self.assertEqual(final_prestep_target(5_600_000, 8_100_000, 5_600_000, 3, 10, False, True), 6_600_000)
+        self.assertEqual(final_prestep_target(5_600_000, 8_100_000, 5_600_000, 2, 10, True, True), 7_600_000)
         self.assertIsNone(final_prestep_target(5_600_000, 8_100_000, 5_600_000, 3, 2, False, True))
 
         with tempfile.TemporaryDirectory() as tmp:

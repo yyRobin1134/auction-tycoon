@@ -131,7 +131,7 @@ class Test123X1ToX5(unittest.TestCase):
 
     def test_x2_prestep_defaults_to_two_steps_unless_recent_triple_jump_low_rem(self) -> None:
         # Pure helper boundary checks
-        self.assertEqual(final_prestep_target(2_600_000, 6_600_000, 2_600_000, 4, 12, True, True), 3_600_000)
+        self.assertEqual(final_prestep_target(2_600_000, 6_600_000, 2_600_000, 4, 10, True, True), 3_600_000)
         self.assertEqual(final_prestep_target(2_600_000, 6_600_000, 2_600_000, 2, 8, False, True), 3_600_000)
         self.assertEqual(final_prestep_target(3_600_000, 6_600_000, 3_600_000, 2, 8, True, True), 5_600_000)
 
@@ -146,7 +146,7 @@ class Test123X1ToX5(unittest.TestCase):
                 {'at': '14:41:51.000', 'seconds': 12, 'amount': 2_600_000},
             ])
             view = View(
-                'final', ev, round_no=4, seconds=11, spend=34_000, balance=20_000_000,
+                'final', ev, round_no=4, seconds=10, spend=34_000, balance=20_000_000,
                 highest=2_600_000, starting=STARTING_BID, draft=2_600_000, remaining=4,
                 own_offer=2_600_000, leader_is_self=True,
                 add=(100, 100), subtract=(101, 101), add_large=(200, 200), confirm=(300, 300),
