@@ -189,6 +189,7 @@ _ARCHIVE_EARLY_RATIOS: tuple[float, ...] = (0.64, 0.74, 0.84)
 def fit_rival_distribution(
     cases: tuple[BacktestCase, ...],
     dataset_path: Path | None = None,
+    *, excluded_matches: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
     """统计实盘及回测样本的对手终拍出价分位与分阶段条件出价比例 P(B_rival | V)，并检查实盘切换门槛 (>= 15)。"""
     spends: list[int] = []
@@ -196,6 +197,8 @@ def fit_rival_distribution(
     normal_ratios: list[float] = list(_ARCHIVE_NORMAL_RATIOS)
     early_ratios: list[float] = list(_ARCHIVE_EARLY_RATIOS)
     for case in cases:
+        if case.name in excluded_matches:
+            continue
         rival = _infer_rival_bid(case, ENTRY_FEE + case.spend)
         if rival and rival >= STARTING_BID:
             spends.append(int(rival))
@@ -209,7 +212,7 @@ def fit_rival_distribution(
             if not line.strip():
                 continue
             row = json.loads(line)
-            if not row.get('reconciled', False):
+            if not row.get('reconciled', False) or row.get('stamp') in excluded_matches:
                 continue
             reconciled_live += 1
             actual = row.get('blind_box_value') or 0

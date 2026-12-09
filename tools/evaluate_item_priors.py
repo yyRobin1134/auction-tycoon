@@ -52,6 +52,7 @@ def estimate(case, catalog, priors: ItemPriors | None, settlement: dict,
     prediction = board.prediction or board.low
     result = {'name': case.name, 'actual': case.actual, 'actual_cells': settlement['total_cells'],
               'prediction': prediction, 'visible_cells': dist.cells,
+              'seen_z': sum(item.grade == 'Z' for item in case.board),
               'predicted_cells': dist.whole.get('cells') or weighted_percentile(estimated_cells, dist.weights, .50),
               'non_z_density': round(dist.non_z_density),
               'unseen_z_mean': round(float(np.average(dist.unseen_z_price, weights=dist.weights)))}
@@ -75,11 +76,22 @@ def estimate(case, catalog, priors: ItemPriors | None, settlement: dict,
 def metrics(rows: list[dict]) -> dict:
     ratio = np.array([(row['prediction'] - row['actual']) / row['actual'] for row in rows])
     high = np.array([row['predicted_cells'] - row['actual_cells'] for row in rows if row['visible_cells'] >= 65])
+    groups = {
+        'low_coverage': [i for i, row in enumerate(rows) if row['visible_cells'] < 40],
+        'mid_coverage': [i for i, row in enumerate(rows) if 60 <= row['visible_cells'] <= 79],
+        'one_seen_z': [i for i, row in enumerate(rows) if row['seen_z'] == 1],
+    }
     return {'cases': len(rows), 'mape': float(np.abs(ratio).mean()), 'bias': float(ratio.mean()),
             'density_gt_90000': sum(row['non_z_density'] > 90_000 for row in rows),
             'density_gt_65000': sum(row['non_z_density'] > 65_000 for row in rows),
             'high_coverage_cases': len(high), 'high_coverage_cell_bias': float(high.mean()) if len(high) else None,
-            'high_coverage_cell_mae': float(np.abs(high).mean()) if len(high) else None}
+            'high_coverage_cell_mae': float(np.abs(high).mean()) if len(high) else None,
+            'cohorts': {
+                name: {'cases': len(indices), 'mape': float(np.abs(ratio[indices]).mean()),
+                       'bias': float(ratio[indices].mean()),
+                       'max_density': max(rows[i]['non_z_density'] for i in indices)}
+                for name, indices in groups.items() if indices
+            }}
 
 
 def evaluate(data_dir: Path, *, calibrate: bool = False) -> dict:

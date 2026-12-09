@@ -718,14 +718,18 @@ def _apply_observed_means(
 
 def _unseen_prices(
     feasible: tuple[Collectible, ...], weights: np.ndarray, observed_means: tuple[tuple[str, str, str, int], ...],
-    shrink: float, item_priors: ItemPriors | None,
+    shrink: float, item_priors: ItemPriors | None, limit_density: bool,
 ) -> np.ndarray:
     prices = _apply_observed_means(feasible, weights, observed_means, shrink)
-    if item_priors is None or any(mean > 0 for _, _, _, mean in observed_means) or not feasible:
+    if item_priors is None or not feasible:
         return prices
     area = sum(row.cells * weight for row, weight in zip(feasible, weights))
     density = float(prices @ weights) / area if area > 0 else 0.0
-    if density > GEOMETRY_DENSITY_SOFT_LIMIT:
+    if limit_density and density > 68_000:
+        excess = density - 68_000
+        limited = 68_000 + 7_000 * excess / (7_000 + excess)
+        return prices * (limited / density)
+    if density > GEOMETRY_DENSITY_SOFT_LIMIT and not any(mean > 0 for _, _, _, mean in observed_means):
         # Sparse geometry alone is weak evidence for an unusually expensive remaining mix.
         limited = GEOMETRY_DENSITY_SOFT_LIMIT + 0.30 * (density - GEOMETRY_DENSITY_SOFT_LIMIT)
         return prices * (limited / density)
@@ -739,13 +743,14 @@ def remaining_density(
     observed_means: tuple[tuple[str, str, str, int], ...] = (),
     shrink: float = 0.0,
     *, seen_grade_cells: tuple[tuple[str, int], ...] = (), item_priors: ItemPriors | None = None,
+    limit_density: bool = False,
 ) -> float:
     """只在尚能放下该轮廓的位置上补值，用已确认品质与品质/品类均价作贝叶斯修正。"""
     feasible, weights = _non_z_placement_weights(catalog, occupied, grade_counts, seen_grade_cells, item_priors)
     if not feasible:
         return 0.0
     cells = np.array([row.cells for row in feasible], dtype=float)
-    prices = _unseen_prices(feasible, weights, observed_means, shrink, item_priors)
+    prices = _unseen_prices(feasible, weights, observed_means, shrink, item_priors, limit_density)
     area = float((cells * weights).sum())
     return float((prices * weights).sum()) / area if area else 0.0
 
@@ -756,6 +761,7 @@ def sample_unseen_non_z_items(
     hard_room: np.ndarray, target_cells: int | None = None, used_plus_accounted_z: np.ndarray | None = None,
     observed_means: tuple[tuple[str, str, str, int], ...] = (), shrink: float = 0.0,
     *, seen_grade_cells: tuple[tuple[str, int], ...] = (), item_priors: ItemPriors | None = None,
+    limit_density: bool = False,
 ) -> tuple[np.ndarray, np.ndarray]:
     """已知整盒总件数时，按经验品质频率与盘面可放形状抽取未见非 Z 藏品。"""
     out_price = np.zeros(SCENARIOS)
@@ -765,7 +771,7 @@ def sample_unseen_non_z_items(
         return out_price, out_cells
 
     probs = raw_weights / raw_weights.sum()
-    cat_prices = _unseen_prices(feasible, raw_weights, observed_means, shrink, item_priors)
+    cat_prices = _unseen_prices(feasible, raw_weights, observed_means, shrink, item_priors, limit_density)
     cat_cells = np.array([row.cells for row in feasible], dtype=int)
     min_cell = int(cat_cells.min())
     rng = np.random.default_rng(9103)
@@ -1477,8 +1483,9 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
             )
         )
         mean_shrink = min(0.85, 0.55 + 0.30 * min(1.0, visible_cells / BOARD_CAPACITY)) if observed_means else 0.0
+        limit_density = 60 <= visible_cells <= 79 or grade_counts.get('Z') == 1
         non_z_density = remaining_density(non_z_catalog, visible_footprint, non_z_counts, observed_means, mean_shrink,
-                                          seen_grade_cells=grades, item_priors=item_priors)
+                                          seen_grade_cells=grades, item_priors=item_priors, limit_density=limit_density)
         if 'Z' not in excluded_grades:
             z_catalog = tuple(row for row in remaining_catalog if row.grade == 'Z')
             unseen_z_price, unseen_z_cells, unseen_z_count, unseen_z_cats = sample_unseen_z(
@@ -1515,10 +1522,13 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 target_cells=capacity_limit if whole_cells is not None else None,
                 used_plus_accounted_z=used_with_acct_z,
                 observed_means=observed_means, shrink=mean_shrink,
-                seen_grade_cells=grades, item_priors=item_priors,
+                seen_grade_cells=grades, item_priors=item_priors, limit_density=limit_density,
             )
             if float(non_z_missing.sum()) > 0:
                 non_z_density = float(unseen_non_z_price.sum() / non_z_missing.sum())
+                if item_priors is not None and limit_density and non_z_density > 75_000:
+                    unseen_non_z_price *= 75_000 / non_z_density
+                    non_z_density = 75_000.0
             projected = modeled + np.maximum(unseen_non_z_price + unseen_z_price - existing, 0) * coverage_weight
         else:
             rem_for_geom = remaining_catalog or tuple(row for row in catalog if row.cells <= max_cells)

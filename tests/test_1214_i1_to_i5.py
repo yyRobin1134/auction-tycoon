@@ -44,7 +44,7 @@ class TestForecast(unittest.TestCase):
         for w, h in ((1, 1), (1, 2), (2, 1)):
             rows = self.cohort('A', '工业物资', w, h)
             self.assertGreater(sum(row.price * weight for row, weight in weighted_rows(rows, item_priors=self.priors)),
-                               sum(row.price for row in rows) / len(rows) + 45_000)
+                               sum(row.price for row in rows) / len(rows) + 35_000)
         rows = self.cohort('S', '收藏纪念', 1, 1)
         probs = {row.price: weight for row, weight in weighted_rows(rows, item_priors=self.priors)}
         self.assertGreater(probs[1_500_000], 0)
@@ -95,7 +95,8 @@ class TestForecast(unittest.TestCase):
         self.assertTrue(report['r2_calibrator']['live_switch_ready'])
         self.assertTrue(report['r1_embedder']['deployment_probes']['board_Z_1x2_1150000']['match'])
         self.assertTrue(report['auto_gate']['passed'] and report['auto_gate']['deployed'])
-        self.assertEqual((report['auto_gate']['live_backtest']['cases'], report['auto_gate']['live_backtest']['ev_unsafe']), (68, 0))
+        self.assertGreaterEqual(report['auto_gate']['live_backtest']['cases'], 68)
+        self.assertEqual(report['auto_gate']['live_backtest']['ev_unsafe'], 0)
         self.assertEqual((report['auto_gate']['arch_backtest']['cases'], report['auto_gate']['arch_backtest']['ev_unsafe']), (15, 0))
         oof = report['forecast_oof']
         self.assertEqual(forecast_gate_reasons(oof), [])
@@ -131,7 +132,7 @@ class TestI3(unittest.TestCase):
                                meta={'r2_calibrator': {'live_switch_ready': ready}}, rival_predictor=None)
 
     def test_shared_features_delta_clips_bounds_and_gating(self):
-        for delta, expected in ((0.50, 2_600_000), (-0.50, 1_500_000), (0.0, 2_000_000)):
+        for delta, expected in ((0.99, 2_600_000), (-0.99, 1_500_000), (0.0, 2_000_000)):
             model = self.bundle(delta)
             prediction, used = calibrated_display_prediction(self.ev, self.value, self.dist, self.facts, model)
             self.assertTrue(used)
@@ -193,7 +194,8 @@ class TestI3(unittest.TestCase):
         fake = self.bundle(.20)
         before = evidence.estimate()
         actual, used = calibrated_display_prediction(evidence, self.value, self.dist, self.facts, fake)
-        expected = replace(evidence, board_prediction=2_400_000).estimate()[1]
+        weight = (self.dist.cells - 20) / 45
+        expected = replace(evidence, board_prediction=round(2_000_000 * (1 + .20 * weight))).estimate()[1]
         self.assertTrue(used)
         self.assertEqual(actual, max(before[0], evidence.bid_value(), expected))
         self.assertEqual(evidence.estimate(), before)

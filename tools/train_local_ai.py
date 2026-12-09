@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from dataclasses import replace
 import json
 import os
 from pathlib import Path
@@ -23,9 +24,12 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from auction_tycoon.local_ai import FEATURE_NAMES, OnnxItemEmbedder, extract_board_features, preprocess_crop_tensor
+from auction_tycoon.clue_policy import qualifies_for_final_bid_buffer
+from auction_tycoon.local_ai import (FEATURE_NAMES, R2_DELTA_LIMIT, OnnxItemEmbedder, extract_board_features,
+                                    preprocess_crop_tensor, residual_trust)
 from auction_tycoon.item_priors import ItemPriors, load_item_priors
 from auction_tycoon.revealed_matcher import collect_reconciled_crops
+from auction_tycoon.strategy import Evidence
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution
 from tools.data_paths import default_data_dir
 
@@ -35,28 +39,38 @@ CATEGORIES = ('战术装备', '工业物资', '珠宝饰品', '音像文件', '�
 
 
 def _add_verified_board_reference(data_dir: Path, out_dir: Path) -> dict:
-    """Keep a previously verified live-board match in the deployed R1 index."""
+    """Keep previously verified references in the deployed R1 index."""
     import onnxruntime as ort
 
-    path = data_dir / 'crops' / 'board_Z_音像文件_1x2_1150000' / '20261206_153009_r5c8.png'
-    crop = _read_rgb_utf8(path) if path.is_file() else None
-    if crop is None or min(crop.shape[:2]) <= 12:
+    crops = data_dir / 'crops'
+    references = []
+    board_path = crops / 'board_Z_音像文件_1x2_1150000' / '20261206_153009_r5c8.png'
+    if board_path.is_file() and (rgb := _read_rgb_utf8(board_path)) is not None and min(rgb.shape[:2]) > 12:
+        references.append(('board_Z_1x2_1150000', rgb[6:-6, 6:-6], ('Z', '音像文件', 1, 2, 1_150_000)))
+    settlement_path = crops / 'Z_战术装备_2x1_1250000' / '20261209_182317_r7c9.png'
+    settlement_label = next((row[1:] for row in collect_reconciled_crops(data_dir) if row[0] == settlement_path), None)
+    if settlement_label is not None and (rgb := _read_rgb_utf8(settlement_path)) is not None:
+        references.append(('settlement_Z_2x1_1250000', rgb, settlement_label))
+    if not references:
         return {}
-    crop = crop[6:-6, 6:-6]
     index_path = out_dir / 'item_embeddings.npz'
     session = ort.InferenceSession(str(out_dir / 'item_embedder.onnx'), providers=['CPUExecutionProvider'])
     index = OnnxItemEmbedder(session, 'CPUExecutionProvider', index_path)
-    grade, category, w, h, price = 'Z', '音像文件', 1, 2, 1_150_000
+    labels = [label for _, _, label in references]
     np.savez_compressed(
-        index_path, embeddings=np.vstack((index.embeddings, index.embed_batch([crop]))),
-        grades=np.append(index.grades, grade), categories=np.append(index.categories, category),
-        dimensions=np.vstack((index.dimensions, np.array([w, h, w * h], dtype=np.int32))),
-        prices=np.append(index.prices, price),
+        index_path, embeddings=np.vstack((index.embeddings, index.embed_batch([crop for _, crop, _ in references]))),
+        grades=np.append(index.grades, [label[0] for label in labels]),
+        categories=np.append(index.categories, [label[1] for label in labels]),
+        dimensions=np.vstack((index.dimensions, np.array([(w, h, w * h) for _, _, w, h, _ in labels], dtype=np.int32))),
+        prices=np.append(index.prices, [label[4] for label in labels]),
     )
     index = OnnxItemEmbedder(session, 'CPUExecutionProvider', index_path)
-    hit = index.match_crop(crop, grade, w, h, min_similarity=.84, min_margin=.20)
-    return {'board_Z_1x2_1150000': {'match': bool(hit and (hit.category, hit.price) == (category, price)),
-                                  'sim': hit.similarity if hit else None, 'margin': hit.margin if hit else None}}
+    probes = {}
+    for name, crop, (grade, category, w, h, price) in references:
+        hit = index.match_crop(crop, grade, w, h, min_similarity=.84, min_margin=.20)
+        probes[name] = {'match': bool(hit and (hit.category, hit.price) == (category, price)),
+                        'sim': hit.similarity if hit else None, 'margin': hit.margin if hit else None}
+    return probes
 
 
 def _read_rgb_utf8(path: Path) -> np.ndarray | None:
@@ -742,8 +756,7 @@ def _build_tabular_datasets(data_dir: Path, *, item_priors: ItemPriors | None = 
     matches_corpus = json.loads((ROOT / 'tests' / 'fixtures' / 'matches_corpus.json').read_text('utf-8'))
 
     rng = random.Random(202612)
-    x_corp, y_corp, p50_corp, act_corp, grp_corp = [], [], [], [], []
-    x_live, y_live, p50_live, act_live, grp_live = [], [], [], [], []
+    rows: dict[str, list] = {'corpus': [], 'live': []}
 
     def _add_state(target: str, match_id: str, board: tuple[BoardItem, ...], facts: tuple[Fact, ...],
                    actual: int, disp: tuple[int, int] | None) -> None:
@@ -755,14 +768,27 @@ def _build_tabular_datasets(data_dir: Path, *, item_priors: ItemPriors | None = 
         bv = summarize_distribution(dist)
         if not bv.prediction or bv.prediction <= 0:
             return
-        feat = extract_board_features(dist, bv, disp, len(facts))
-        rel = max(-0.35, min(0.35, (actual - bv.prediction) / max(100_000.0, float(bv.prediction))))
-        if target == 'live':
-            x_live.append(feat); y_live.append(rel); p50_live.append(float(bv.prediction))
-            act_live.append(float(actual)); grp_live.append(match_id)
-        else:
-            x_corp.append(feat); y_corp.append(rel); p50_corp.append(float(bv.prediction))
-            act_corp.append(float(actual)); grp_corp.append(match_id)
+        def evidence(value):
+            return Evidence(display_range=disp, board_low=value.low, board_prediction=value.prediction,
+                            board_bid_value=value.bid_value, board_supported_prediction=value.supported_prediction,
+                            board_cells=value.cells, whole_total=value.whole_total,
+                            final_bid_buffer_allowed=qualifies_for_final_bid_buffer(value))
+
+        forecast = evidence(bv)
+        risk = evidence(summarize_distribution(simulate_board_scenarios(board, facts, catalog)))
+        estimate = forecast.estimate()
+        risk_estimate = risk.estimate()
+        if estimate is None or bv.upper is None:
+            return
+        risk_floor = max(risk_estimate[0], risk.bid_value() or 0) if risk_estimate else 0
+        lower = max(risk_floor, estimate[0], forecast.bid_value() or 0)
+        if lower > bv.upper:
+            return
+        pos_trust, neg_trust = residual_trust(dist)
+        guide, ratio = forecast.display_guidance()
+        response = (actual, bv.prediction, lower, bv.upper, pos_trust, neg_trust, guide, ratio,
+                    max(estimate[1], risk_floor))
+        rows[target].append((extract_board_features(dist, bv, disp, len(facts)), response, match_id))
 
     for row in matches_corpus:
         mid = row['name']
@@ -803,169 +829,116 @@ def _build_tabular_datasets(data_dir: Path, *, item_priors: ItemPriors | None = 
         snaps = data.get('final_snapshots') or []
         if not snaps:
             continue
-        # 均匀抽取每局至多 4 个典型终拍快照，避免单局多帧重复主导回归权重
-        stride = max(1, len(snaps) // 3)
-        chosen_snaps = list(snaps[::stride])
-        if snaps[-1] is not chosen_snaps[-1]:
-            chosen_snaps.append(snaps[-1])
-        for snap in chosen_snaps[:4]:
-            b = _parse_board(snap.get('board', []))
-            f = _parse_facts(snap.get('facts', []))
-            disp = tuple(snap['display_range']) if snap.get('display_range') else None
-            _add_state('live', f'live_{mf.stem}', b, f, actual, disp)
+        # Match the release gate: one final estimate per match, regardless of the number of captured frames.
+        snap = snaps[-1]
+        b = _parse_board(snap.get('board', []))
+        f = _parse_facts(snap.get('facts', []))
+        disp = tuple(snap['display_range']) if snap.get('display_range') else None
+        _add_state('live', f'live_{mf.stem}', b, f, actual, disp)
 
-    def _pack(xs, ys, p50s, acts, grps):
-        return (
-            np.stack(xs), np.asarray(ys, dtype=np.float32),
-            np.asarray(p50s, dtype=np.float64), np.asarray(acts, dtype=np.float64),
-            np.asarray(grps, dtype=object),
-        )
+    def _pack(entries):
+        features, responses, groups = zip(*entries)
+        return np.stack(features), np.asarray(responses, dtype=np.float64), np.asarray(groups, dtype=object)
 
     return {
-        'live': _pack(x_live, y_live, p50_live, act_live, grp_live) if x_live else None,
-        'combined': _pack(x_corp + x_live, y_corp + y_live, p50_corp + p50_live, act_corp + act_live, grp_corp + grp_live),
+        'live': _pack(rows['live']) if rows['live'] else None,
+        'combined': _pack(rows['corpus'] + rows['live']),
     }, matches_corpus
 
 
+def _r2_display(response: np.ndarray, delta: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    _, prediction, lower, upper, pos_trust, neg_trust, guide, ratio, _ = response.T
+    strength = np.where(delta < 0, neg_trust, pos_trust)
+    adjusted = prediction * (1.0 + np.clip(delta, -R2_DELTA_LIMIT, R2_DELTA_LIMIT) * strength)
+    guided = adjusted - ratio * np.maximum(adjusted - guide, 0.0)
+    slope = prediction * strength * np.where(adjusted > guide, 1.0 - ratio, 1.0)
+    slope *= (guided > lower) & (guided < upper) & (abs(delta) <= R2_DELTA_LIMIT)
+    return np.clip(guided, lower, upper), slope
+
+
+def _fit_r2_display(x: np.ndarray, response: np.ndarray, regularization: float):
+    from scipy.optimize import minimize
+
+    mean = x.mean(axis=0)
+    scale = np.maximum(.001, x.std(axis=0))
+    design = np.column_stack((np.ones(len(x)), (x - mean) / scale))
+    actual = response[:, 0]
+
+    def loss(coefficients):
+        predicted, slope = _r2_display(response, design @ coefficients)
+        error = (predicted - actual) / actual
+        # Smooth absolute percentage error, followed by shrinkage of the fit coefficients.
+        smooth = np.sqrt(error ** 2 + .03 ** 2)
+        bias = error.mean()
+        penalty = regularization * np.dot(coefficients[1:], coefficients[1:]) + .015 * coefficients[0] ** 2 + 4 * bias ** 2
+        gradient = design.T @ ((error / smooth + 8 * bias) * slope / actual) / len(actual)
+        gradient[0] += .03 * coefficients[0]
+        gradient[1:] += 2 * regularization * coefficients[1:]
+        return smooth.mean() + penalty, gradient
+
+    fit = minimize(loss, np.zeros(design.shape[1]), jac=True, method='L-BFGS-B', options={'maxiter': 100, 'ftol': 1e-10})
+    return fit.x, mean, scale
+
+
 def train_r2_calibrator(datasets: dict, out_dir: Path) -> dict:
-    from sklearn.linear_model import RidgeCV
     from sklearn.model_selection import GroupKFold
-    torch, nn, F = _torch_imports()
-
-    class TinyTabularMLP(nn.Module):
-        def __init__(self, in_dim: int, hidden: int = 12) -> None:
-            super().__init__()
-            self.fc1 = nn.Linear(in_dim, hidden)
-            self.fc2 = nn.Linear(hidden, 16)
-            self.out = nn.Linear(16, 1)
-
-        def forward(self, inp: torch.Tensor) -> torch.Tensor:
-            return self.out(F.silu(self.fc2(F.silu(self.fc1(inp)))))
 
     t0 = perf_counter()
-    alphas = np.logspace(1.0, 4.5, 22)
+    live = datasets['live']
+    pure_live = live is not None and len(set(live[2])) >= 10
+    x, response, groups = live if pure_live else datasets['combined']
+    actual, raw_display = response[:, 0], response[:, -1]
+    base_mape = float(np.mean(abs(raw_display / actual - 1)))
+    cv = GroupKFold(n_splits=min(5, len(set(groups))))
+    trials = []
+    for penalty in (.01, .05, .20):
+        estimates = np.empty(len(x))
+        for train, test in cv.split(x, groups=groups):
+            coefficients, mean, scale = _fit_r2_display(x[train], response[train], penalty)
+            delta = coefficients[0] + ((x[test] - mean) / scale) @ coefficients[1:]
+            estimates[test], _ = _r2_display(response[test], delta)
+        ratios = estimates / actual - 1
+        mape, bias = float(np.mean(abs(ratios))), float(np.mean(ratios))
+        trials.append((mape + max(0.0, abs(bias) - .025), penalty, mape, bias))
+    _, penalty, calibrated_mape, bias = min(trials)
+    ready = bool(pure_live and calibrated_mape < base_mape - .002 and abs(bias) <= .03)
 
-    def _cv_eval(packed):
-        x, y, p50, actual, groups = packed
-        gkf = GroupKFold(n_splits=min(5, len(set(groups))))
-        in_dim = x.shape[1]
-        oof_ridge = np.zeros_like(y)
-        for tr_idx, val_idx in gkf.split(x, y, groups):
-            mu = x[tr_idx].mean(axis=0)
-            sd = np.maximum(1e-3, x[tr_idx].std(axis=0))
-            reg = RidgeCV(alphas=alphas).fit((x[tr_idx] - mu) / sd, y[tr_idx])
-            oof_ridge[val_idx] = np.clip(reg.predict((x[val_idx] - mu) / sd), -0.22, 0.22)
-
-        def _fit_mlp(x_tr: np.ndarray, y_tr: np.ndarray):
-            mu = x_tr.mean(axis=0)
-            sd = np.maximum(1e-3, x_tr.std(axis=0))
-            xn = torch.from_numpy(((x_tr - mu) / sd).astype(np.float32))
-            yt = torch.from_numpy(y_tr[:, None].astype(np.float32))
-            torch.manual_seed(7)
-            net = TinyTabularMLP(in_dim, hidden=12)
-            opt = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=0.15)
-            for _ in range(120):
-                pred = net(xn)
-                loss = F.smooth_l1_loss(pred, yt, beta=0.08)
-                opt.zero_grad()
-                loss.backward()
-                opt.step()
-            net.eval()
-            return net, mu, sd
-
-        oof_mlp = np.zeros_like(y)
-        for tr_idx, val_idx in gkf.split(x, y, groups):
-            net, mu, sd = _fit_mlp(x[tr_idx], y[tr_idx])
-            with torch.no_grad():
-                xv = torch.from_numpy(((x[val_idx] - mu) / sd).astype(np.float32))
-                oof_mlp[val_idx] = np.clip(net(xv).numpy().reshape(-1), -0.22, 0.22)
-
-        base_m = float(np.mean(np.abs(p50 - actual) / actual))
-        ridge_m = float(np.mean(np.abs(p50 * (1.0 + oof_ridge) - actual) / actual))
-        mlp_m = float(np.mean(np.abs(p50 * (1.0 + oof_mlp) - actual) / actual))
-        return base_m, ridge_m, mlp_m, _fit_mlp
-
-    live_pack = datasets.get('live')
-    comb_pack = datasets['combined']
-    c_base, c_ridge, c_mlp, _fit_mlp = _cv_eval(comb_pack)
-    live_metrics = {}
-    pure_live_passed = False
-    if live_pack is not None and len(set(live_pack[4])) >= 10:
-        l_base, l_ridge, l_mlp, _ = _cv_eval(live_pack)
-        l_best = min(l_ridge, l_mlp)
-        pure_live_passed = l_best < l_base - 0.002
-        live_metrics = {
-            'pure_live_snapshots': int(len(live_pack[1])),
-            'pure_live_matches': int(len(set(live_pack[4]))),
-            'pure_live_base_mape': round(l_base, 4),
-            'pure_live_ridge_mape': round(l_ridge, 4),
-            'pure_live_mlp_mape': round(l_mlp, 4),
-            'pure_live_cv_passed': pure_live_passed,
-        }
-
-    # 仅在纯实盘 5 折 GroupKFold 显著优于基线时才允许实盘切换；否则保持离线对照权重。
-    train_pack = live_pack if (live_pack is not None and pure_live_passed) else comb_pack
-    x, y, p50, actual, groups = train_pack
-    in_dim = x.shape[1]
-    base_mape = live_metrics.get('pure_live_base_mape', c_base) if train_pack is live_pack else c_base
-    ridge_mape = live_metrics.get('pure_live_ridge_mape', c_ridge) if train_pack is live_pack else c_ridge
-    mlp_mape = live_metrics.get('pure_live_mlp_mape', c_mlp) if train_pack is live_pack else c_mlp
-
-    full_mu = x.mean(axis=0)
-    full_sd = np.maximum(1e-3, x.std(axis=0))
-    if ridge_mape <= mlp_mape:
-        best_kind = 'ridge'
-        best_mape = ridge_mape
-        reg_full = RidgeCV(alphas=alphas).fit((x - full_mu) / full_sd, y)
-        export_net = nn.Linear(in_dim, 1)
-        with torch.no_grad():
-            export_net.weight.copy_(torch.from_numpy(reg_full.coef_.astype(np.float32)[None, :]))
-            export_net.bias.fill_(float(reg_full.intercept_))
-        export_net.eval()
-    else:
-        best_kind = 'tiny_mlp'
-        best_mape = mlp_mape
-        export_net, full_mu, full_sd = _fit_mlp(x, y)
-
-    cv_passed = bool(pure_live_passed and best_mape < base_mape - 0.002)
+    coefficients, mean, scale = _fit_r2_display(x, response, penalty)
+    torch, nn, _ = _torch_imports()
+    export_net = nn.Linear(x.shape[1], 1)
+    with torch.no_grad():
+        export_net.weight.copy_(torch.from_numpy(coefficients[None, 1:].astype(np.float32)))
+        export_net.bias.fill_(float(coefficients[0]))
+    export_net.eval()
     onnx_path = out_dir / 'residual_calibrator.onnx'
     torch.onnx.export(
-        export_net, torch.randn(1, in_dim, dtype=torch.float32), str(onnx_path),
+        export_net, torch.randn(1, x.shape[1], dtype=torch.float32), str(onnx_path),
         input_names=['features'], output_names=['delta_ratio'],
         dynamic_axes={'features': {0: 'batch'}, 'delta_ratio': {0: 'batch'}},
         opset_version=14,
     )
-    (out_dir / 'residual_calibrator_meta.json').write_text(json.dumps({
-        'features': list(FEATURE_NAMES),
-        'model_kind': best_kind,
-        'train_scope': 'pure_live' if train_pack is live_pack else 'combined_offline',
-        'cv_passed': cv_passed,
-        'live_switch_ready': cv_passed,
-        'mean': full_mu.tolist(),
-        'std': full_sd.tolist(),
-        'oof_base_mape': round(base_mape, 4),
-        'oof_cal_mape': round(best_mape, 4),
-        **live_metrics,
-    }, ensure_ascii=False, indent=2), encoding='utf-8')
-    return {
+    report = {
         'status': 'trained',
-        'model_kind': best_kind,
-        'train_scope': 'pure_live' if train_pack is live_pack else 'combined_offline',
-        'cv_passed': cv_passed,
-        'live_switch_ready': cv_passed,
-        'snapshots': int(len(y)),
-        'unique_matches': int(len(set(groups))),
+        'model_kind': 'regularized_display_linear',
+        'train_scope': 'pure_live' if pure_live else 'combined_offline',
+        'cv_passed': ready,
+        'live_switch_ready': ready,
+        'snapshots': len(x),
+        'unique_matches': len(set(groups)),
+        'pure_live_snapshots': len(live[0]) if live is not None else 0,
+        'pure_live_matches': len(set(live[2])) if live is not None else 0,
         'oof_base_mape': round(base_mape, 4),
-        'oof_ridge_mape': round(ridge_mape, 4),
-        'oof_mlp_mape': round(mlp_mape, 4),
-        'oof_cal_mape': round(best_mape, 4),
-        'mape_delta': round(best_mape - base_mape, 4),
-        'combined_oof_base_mape': round(c_base, 4),
-        'combined_oof_cal_mape': round(min(c_ridge, c_mlp), 4),
-        **live_metrics,
+        'oof_cal_mape': round(calibrated_mape, 4),
+        'oof_bias': round(bias, 4),
+        'mape_delta': round(calibrated_mape - base_mape, 4),
+        'regularization': penalty,
         'train_seconds': round(perf_counter() - t0, 2),
         'model_kb': round(onnx_path.stat().st_size / 1024, 1),
     }
+    (out_dir / 'residual_calibrator_meta.json').write_text(json.dumps({
+        **report, 'features': list(FEATURE_NAMES), 'mean': mean.tolist(), 'std': scale.tolist(),
+    }, ensure_ascii=False, indent=2), encoding='utf-8')
+    return report
 
 
 def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Path) -> dict:
@@ -1043,14 +1016,13 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     bid_base_mae: float | None = None
     try:
         from auction_tycoon.simulator import (
-            SimulationParams, fit_rival_distribution, load_recorded_matches, run_backtest, simulate_case,
+            SimulationParams, fit_rival_distribution, load_recorded_matches, simulate_case,
         )
         from auction_tycoon.valuation import weighted_percentile
         live_cases = load_recorded_matches(data_dir / 'matches')
         ds_path = data_dir / 'settlements' / 'dataset.jsonl'
         if len(live_cases) >= 15 and ds_path.is_file():
             catalog = load_catalog()
-            fit = fit_rival_distribution(live_cases, ds_path)
             dists = {c.name: simulate_board_scenarios(c.board, c.facts, catalog) for c in live_cases}
             bx_rows, by_rows = [], []
             for c in live_cases:
@@ -1068,37 +1040,37 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
             by = np.asarray(by_rows, dtype=np.float32)
             b_oof = np.zeros_like(by)
             bgkf = GroupKFold(n_splits=min(5, len(by)))
+            base_results, oof_results = [], []
             for tr_i, va_i in bgkf.split(bx, by, np.arange(len(by))):
                 mk = bx[tr_i].mean(axis=0)
                 sk = np.maximum(1e-3, bx[tr_i].std(axis=0))
                 rk = RidgeCV(alphas=alphas).fit((bx[tr_i] - mk) / sk, by[tr_i])
                 b_oof[va_i] = np.clip(rk.predict((bx[va_i] - mk) / sk), 0.65, 1.35)
-            pe_base = SimulationParams(
-                use_rival_signal=True, use_ev_cap=True,
-                normal_ratio_quantiles=fit['normal_ratio_quantiles'],
-                early_ratio_quantiles=fit['early_ratio_quantiles'],
-            )
-            rep_base = run_backtest(live_cases, catalog, pe_base, dists)
-            oof_results = []
-            for c, r_hat in zip(live_cases, b_oof):
-                bqs = fit['early_ratio_quantiles'] if c.early_final else fit['normal_ratio_quantiles']
-                mq = float(np.median(bqs))
-                sc = 0.5 + 0.5 * (float(r_hat) / max(0.35, mq))
-                sqs = tuple(round(float(np.clip(q * sc, 0.55, 1.48)), 4) for q in bqs)
-                pc = SimulationParams(
+                held_names = frozenset(live_cases[i].name for i in va_i)
+                fit = fit_rival_distribution((), ds_path, excluded_matches=held_names)
+                pe_base = SimulationParams(
                     use_rival_signal=True, use_ev_cap=True,
-                    normal_ratio_quantiles=fit['normal_ratio_quantiles'] if c.early_final else sqs,
-                    early_ratio_quantiles=sqs if c.early_final else fit['early_ratio_quantiles'],
+                    normal_ratio_quantiles=fit['normal_ratio_quantiles'],
+                    early_ratio_quantiles=fit['early_ratio_quantiles'],
                 )
-                oof_results.append(simulate_case(c, catalog, pc, dists[c.name]))
+                for i in va_i:
+                    c = live_cases[i]
+                    phase = 'early_ratio_quantiles' if c.early_final else 'normal_ratio_quantiles'
+                    ratios = fit[phase]
+                    scale = 0.5 + 0.5 * (float(b_oof[i]) / max(0.35, float(np.median(ratios))))
+                    shifted = tuple(float(np.clip(q * scale, 0.55, 1.48)) for q in ratios)
+                    base_results.append(simulate_case(c, catalog, pe_base, dists[c.name]))
+                    oof_results.append(simulate_case(c, catalog, replace(pe_base, **{phase: shifted}), dists[c.name]))
+            base_prof = sum(r.pnl or 0 for r in base_results)
+            base_maxl = max((max(0, -(r.pnl or 0)) for r in base_results), default=0)
             oof_prof = sum(r.pnl or 0 for r in oof_results)
             oof_uns = sum(1 for r in oof_results if r.unsafe_overbid)
             oof_maxl = max((max(0, -(r.pnl or 0)) for r in oof_results), default=0)
             bid_mae = float(np.mean(np.abs(b_oof - by)))
             bid_bmae = float(np.mean(np.abs(float(np.mean(by)) - by)))
             live_switch_ready = bool(
-                bid_mae < bid_bmae and oof_prof > rep_base.total_profit
-                and oof_uns == 0 and oof_maxl <= rep_base.max_loss
+                bid_mae < bid_bmae and oof_prof - base_prof >= max(50_000, 0.01 * base_prof)
+                and oof_uns == 0 and oof_maxl <= base_maxl
             )
             bx_fit, by_fit = bx, by
             bid_oof_mae, bid_base_mae = bid_mae, bid_bmae
@@ -1106,11 +1078,11 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
                 'evaluated': True,
                 'bidtime_base_mae': round(bid_bmae, 4),
                 'bidtime_oof_mae': round(bid_mae, 4),
-                'base_profit': int(rep_base.total_profit),
+                'base_profit': int(base_prof),
                 'oof_profit': int(oof_prof),
                 'oof_unsafe': int(oof_uns),
                 'oof_max_loss': int(oof_maxl),
-                'base_max_loss': int(rep_base.max_loss),
+                'base_max_loss': int(base_maxl),
             }
     except Exception:
         pass
@@ -1168,6 +1140,7 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
 
 
 FORECAST_BASELINE_MAPE = .244603
+FORECAST_90_MATCH_TARGET = .2161
 
 
 def forecast_gate_reasons(report: dict) -> list[str]:
@@ -1205,6 +1178,18 @@ def evaluate_auto_gates(data_dir: Path, report: dict) -> tuple[bool, dict[str, o
             reasons.append(f'r1 board_probe {pname} failed')
     if 'forecast_oof' in report:
         reasons.extend(forecast_gate_reasons(report['forecast_oof']))
+    if report.get('reconciled_live_count', 0) >= 90:
+        display = report.get('forecast_oof', {}).get('calibrated_display', {})
+        if display.get('cases', 0) < 89 or not display.get('mape', 1.0) < FORECAST_90_MATCH_TARGET:
+            reasons.append('90-settlement forecast gate needs >=89 eligible snapshots and MAPE below 21.61%')
+        if not report.get('r2_calibrator', {}).get('live_switch_ready'):
+            reasons.append('R2 display calibration did not pass the live switch gate')
+        for key, floor in (('holdout_real_crop_acc', .9965), ('z_holdout_real_crop_acc', 1.0), ('z_holdout_sim080_acc', .9048)):
+            if r1.get(key, 0.0) < floor:
+                reasons.append(f'R1 {key} fell below the prior release ({floor})')
+        for key in ('board_Z_1x2_1150000', 'settlement_Z_2x1_1250000'):
+            if not r1.get('deployment_probes', {}).get(key, {}).get('match'):
+                reasons.append(f'R1 verified reference {key} did not pass')
 
     catalog = load_catalog()
     ds_path = data_dir / 'settlements' / 'dataset.jsonl'
@@ -1264,11 +1249,12 @@ def main() -> int:
     parser.add_argument('--auto-gate', action='store_true', help='先在暂存目录训练并执行全量门控，全数通过才原子覆盖正式模型')
     parser.add_argument('--forecast-oof', type=Path, help='复用 evaluate_item_priors.py --calibrate 的折外报告')
     parser.add_argument('--steps', type=int, default=750)
+    parser.add_argument('--output-dir', type=Path, help='模型输出目录，默认为数据目录下的 ml')
     args = parser.parse_args()
 
     data_dir = args.data_dir
     cards_dir = Path(args.cards_dir)
-    out_dir = data_dir / 'ml'
+    out_dir = args.output_dir or data_dir / 'ml'
     out_dir.mkdir(parents=True, exist_ok=True)
 
     if args.extract_cards:
@@ -1291,13 +1277,9 @@ def main() -> int:
     else:
         r1 = train_r1_embedder(data_dir, work_dir, cards_dir, Path(args.venv_python), steps=args.steps)
 
-    ds_path = data_dir / 'settlements' / 'dataset.jsonl'
-    reconciled_cnt = sum(
-        1 for line in ds_path.read_text(encoding='utf-8').splitlines()
-        if line.strip() and '"reconciled": true' in line
-    ) if ds_path.is_file() else 0
+    reconciled_cnt = len(_reconciled_settlements(data_dir) or {})
 
-    if args.r1_only and prior_report:
+    if args.r1_only:
         report = dict(prior_report)
         report['r1_embedder'] = r1
     else:

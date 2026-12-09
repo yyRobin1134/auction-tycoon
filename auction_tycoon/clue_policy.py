@@ -409,6 +409,16 @@ def select_clue_plan(
                     delta = boosted - lim
                     lim = boosted
                     reason_txt = f'{reason_txt}｜第{round_no}轮核心竞拍防抢 +{delta:,}（限价 {lim:,}）'
+            if (phase == 'clue' and round_no in (3, 4) and not low_value_late_stop
+                    and not r4_rational_cap and not confirmed_no_z and p80_val >= 6_000_000
+                    and ev.kind in ('grade_Z_count', 'grade_Z_cells', 'grade_Z_total')
+                    and ev.voi >= 15_000 and remaining >= row.price + 15_000):
+                margin = min(6_000, ev.voi // 4)
+                boosted = min(clue_budget, ev.voi + margin)
+                if boosted > lim:
+                    delta = boosted - lim
+                    lim = boosted
+                    reason_txt = f'{reason_txt}｜第{round_no}轮决胜核心防抢 +{delta:,}（限价 {lim:,}）'
             if opening_eligible:
                 floor_lim = min(l_limit, opening_floor_cap) if l_limit is not None else opening_floor_cap
                 if floor_lim > lim:

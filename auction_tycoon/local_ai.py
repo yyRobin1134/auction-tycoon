@@ -48,6 +48,14 @@ FEATURE_NAMES: tuple[str, ...] = (
     'disp_low_ratio',
     'disp_high_ratio',
 )
+R2_DELTA_LIMIT = 0.22
+
+
+def residual_trust(dist: ScenarioDistribution) -> tuple[float, float]:
+    """Return positive and negative residual weights from the visible board."""
+    coverage = min(1.0, max(0.35, (dist.cells - 20) / 45.0))
+    multiple_z = sum(item.grade == 'Z' for item in dist.sampled) >= 2
+    return coverage, coverage * (0.65 if multiple_z else 1.0)
 
 
 def select_ort_providers() -> list[str]:
@@ -298,7 +306,7 @@ class LocalAiBundle:
                     sess, 'CPUExecutionProvider',
                     np.asarray(cmeta['mean'], dtype=np.float32),
                     np.asarray(cmeta['std'], dtype=np.float32),
-                    (-0.22, 0.22),
+                    (-R2_DELTA_LIMIT, R2_DELTA_LIMIT),
                 )
                 r2_meta = cmeta
             except Exception:
@@ -355,6 +363,8 @@ def calibrated_display_prediction(
         # 超出正常模型范围的残差不参与校准。
         if not np.isfinite(delta) or abs(delta) > 1.0:
             return raw, False
+        positive_trust, negative_trust = residual_trust(dist)
+        delta *= negative_trust if delta < 0 else positive_trust
         multiplier = min(1.30, max(0.75, 1.0 + delta))
         reporting_evidence = replace(evidence, board_prediction=round(board.prediction * multiplier))
         adjusted = reporting_evidence.estimate()

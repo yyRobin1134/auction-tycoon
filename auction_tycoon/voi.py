@@ -489,6 +489,26 @@ def _scoped_reveal_keys(
         counts = mask.sum(axis=1) + nz_counts.sum(axis=1) + z_count
         large_cells = (dist.item_cells * mask * (dist.item_cells >= 6)).sum(axis=1)
         large_cells = large_cells + nz_large_cells.sum(axis=1) + z_cells * (z_average_size >= 6)
+        if axis == 'category' and fields == frozenset({'outline'}) and not scope_complete:
+            # A category is a random subset of the hidden non-Z population;
+            # its area cannot reveal the total hidden area without sampling error.
+            nz_total = np.maximum(0.0, dist.non_z_missing)
+            cat_cells = nz_cells.sum(axis=1)
+            share = np.divide(cat_cells, nz_total, out=np.zeros_like(cat_cells), where=nz_total > 0)
+            sigma = 3.2 * np.sqrt(np.maximum(0.0, nz_total / 3.2 * share * (1.0 - share)))
+            draws = []
+            for noise in context.reveal_noises:
+                sampled_cells = np.clip(cat_cells + sigma * noise, 0.0, nz_total)
+                ratio = np.divide(sampled_cells, cat_cells, out=np.zeros_like(cat_cells), where=cat_cells > 0)
+                sampled_counts = counts - nz_counts.sum(axis=1) + nz_counts.sum(axis=1) * ratio
+                sampled_large = large_cells - nz_large_cells.sum(axis=1) + nz_large_cells.sum(axis=1) * ratio
+                sampled_area = cells - cat_cells + sampled_cells
+                candidates = [_quantile_bins(signal, context.weights, 5)
+                              for signal in (sampled_area, sampled_counts, sampled_large)]
+                candidates.append(list(zip(_quantile_bins(sampled_area, context.weights, 4),
+                                           _quantile_bins(sampled_large, context.weights, 3))))
+                draws.append(max(candidates, key=lambda keys: _eval_partition_cv(context, keys)))
+            return draws
         partitions.extend(_quantile_bins(signal, context.weights, 5) for signal in (cells, counts, large_cells))
         partitions.append(list(zip(_quantile_bins(cells, context.weights, 4),
                                    _quantile_bins(large_cells, context.weights, 3))))
@@ -700,8 +720,8 @@ def _partition_keys_for_clue(
 
     if reveal := scoped_reveal(line):
         (axis, group), fields = reveal
-        # Retain the established single-attribute outline models for grade and category cards.
-        if axis not in ('grade', 'category') or fields != {'outline'}:
+        # Retain the established single-attribute grade outline model.
+        if axis != 'grade' or fields != {'outline'}:
             suffix = 'complete' if 'price' in fields else '_'.join(sorted(fields))
             kind = '_'.join(part for part in (axis, group, suffix) if part)
             if ((axis == 'category' and group in dist.closed_categories)
@@ -1149,7 +1169,7 @@ def _partition_keys_for_clue(
         total_vw = max(context.total_val_weight, 1.0)
         cat_masks = {cat: (dist.categories == cat) for cat in open_cats}
         draws: list[list[object]] = []
-        step = 300_000 if complete else (450_000 if need_g else 600_000)
+        step = 450_000 if need_g else 600_000
         for combo in combos:
             combo_set = set(combo)
             v_frac = sum(context.cat_val_shares.get(c, 0.0) for c in combo_set) / total_vw
@@ -1157,6 +1177,8 @@ def _partition_keys_for_clue(
             for c in combo_set:
                 mask |= cat_masks[c]
             row_keys: list[object] = []
+            values = np.zeros(SCENARIOS, dtype=float)
+            z_counts = np.zeros(SCENARIOS, dtype=int)
             for s in range(SCENARIOS):
                 z_hits = int((dist.qualities[s][mask[s]] == 'Z').sum()) if mask.shape[1] else 0
                 zv = 0.0
@@ -1166,8 +1188,15 @@ def _partition_keys_for_clue(
                         zv += float(dist.unseen_z_price[s] / max(1, dist.unseen_z_count[s]))
                 board_v = float((dist.corrected[s] * mask[s]).sum()) if mask.shape[1] else 0.0
                 unseen_v = float(dist.non_z_missing[s] * dist.non_z_density * v_frac)
-                row_keys.append((min(2, z_hits), round((board_v + zv + unseen_v) / step)))
-            draws.append(row_keys)
+                values[s] = board_v + zv + unseen_v
+                z_counts[s] = min(2, z_hits)
+                if not complete:
+                    row_keys.append((min(2, z_hits), round(values[s] / step)))
+            if complete:
+                candidates = (_quantile_bins(values, context.weights, 4), list(z_counts))
+                draws.append(max(candidates, key=lambda keys: _eval_partition_cv(context, keys)))
+            else:
+                draws.append(row_keys)
         return draws, f'select_{k_cats}_cat_{"complete" if complete else ("grades" if need_g else "outlines")}', True
 
     if '随机显示' in line or ('轮廓' in line and '最高' not in line):
@@ -1265,6 +1294,32 @@ def _reveal_key_groups(
     if pool_n <= 0:
         return None
     hit = min(n, pool_n)
+    # Preserve the calibrated early-opening model; use actual subsets once the
+    # board is sufficiently revealed for synthetic total-value noise to dominate.
+    if need_p and dist.cells >= 55:
+        # Sample the actual unknown items rather than adding noise to the total.
+        # Each scenario can have a different number of hidden Z items.
+        groups = []
+        for draw in range(len(context.reveal_noises)):
+            rng = np.random.default_rng(9600 + draw)
+            observed = np.zeros(SCENARIOS, dtype=float)
+            selected = rng.choice(pool_n, size=hit, replace=False)
+            for s in range(SCENARIOS):
+                hidden_z = min(est_unseen_items, int(dist.unseen_z_count[s]))
+                hidden_nz = est_unseen_items - hidden_z
+                unseen_nz_price = (float(dist.non_z_missing[s]) * dist.non_z_density / hidden_nz
+                                   if hidden_nz else 0.0)
+                unseen_z_price = (float(dist.unseen_z_price[s]) / hidden_z if hidden_z else 0.0)
+                for index in selected:
+                    index = int(index)
+                    if index < len(unpriced_board):
+                        observed[s] += float(dist.corrected[s, unpriced_board[index]])
+                    elif index - len(unpriced_board) < hidden_z:
+                        observed[s] += unseen_z_price
+                    else:
+                        observed[s] += unseen_nz_price
+            groups.append(_quantile_bins(observed, context.weights, 5))
+        return groups
     board_var = float(np.var(dist.corrected.sum(axis=1))) if dist.corrected.shape[1] else 0.0
     unseen_var = float(np.var(np.maximum(0.0, context.values - dist.corrected.sum(axis=1))))
     tot_var = board_var + unseen_var
@@ -1300,7 +1355,15 @@ def _is_unrestricted_batch_reveal(line: str) -> bool:
 
 def _early_coverage_option_bonus(title: str, kind: str, dist: ScenarioDistribution,
                                  context: VoiContext, round_no: int | None) -> int:
-    """Bounded early option value for unrestricted multi-item outline reveals."""
+    """Bounded option value from coverage gained early in a match."""
+    if (round_no == 1 and dist.cells < 20 and context.bid_ceiling >= STARTING_BID
+            and kind.startswith('category_') and kind.endswith('_outline')):
+        # An early category map also makes later clues useful. Value only the
+        # expected coverage of that category, independently of total-value inference.
+        category = kind.removeprefix('category_').removesuffix('_outline')
+        share = context.cat_cell_shares.get(category, 0.0) / max(1.0, context.total_cell_weight)
+        new_cells = float(dist.non_z_missing.mean()) * share
+        return min(12_000, round(600 * new_cells))
     match = re.fullmatch(r'reveal_(\d+)_(P?O[G]?[C]?)', kind)
     if (match is None or not _is_unrestricted_batch_reveal(clue_title_key(title))
             or round_no not in (1, 2) or dist.cells >= 55

@@ -238,6 +238,7 @@ class AuctionApp(ZApplication):
         self.final_hud_cap: int | None = None
         self.final_hud_reason = ''
         self.hud_valuation = HudSnapshot()
+        self.hud_rival_signal = False
         self.last_clue_options: tuple | None = None
         self.pending_clue_options: tuple | None = None
         self.clue_scan: tuple[float, int] | None = None
@@ -320,6 +321,8 @@ class AuctionApp(ZApplication):
                 remaining = self.final_remaining
                 if final and view.remaining is not None:
                     remaining = min(remaining, view.remaining)
+                if final and self.hud_rival_signal:
+                    status = f'含对手信号 · {status}' if status else '含对手信号'
                 if not self.limits.auto_actions and view.phase != 'settlement':
                     status = f'只分析 · {status}' if status else '只分析'
                 hud.update(replace(
@@ -517,6 +520,13 @@ class AuctionApp(ZApplication):
                     self.final_anchors = replace(self.final_anchors, evidence=updated_ev)
                     fast_view = replace(fast_view, evidence=updated_ev)
                     self.previous = fast_view
+                    if (posterior := self._rival_display_prediction(fast_view)) is not None:
+                        self.hud_rival_signal = True
+                        low = updated_ev.estimate()[0]
+                        self.hud_valuation = replace(
+                            self.hud_valuation, prediction=posterior, raw_prediction=None, r2_used=False,
+                            low=low, upper=max(posterior, self.board_value.upper or 0),
+                        )
                 self.handle_final(fast_view, previous, captured_at)
                 return self.round_wait(wait_round_time=0.035)
 
@@ -964,17 +974,29 @@ class AuctionApp(ZApplication):
         self.revealed_observations = checked
         return tuple(updated)
 
+    def _rival_display_prediction(self, view: View) -> int | None:
+        dist, board = getattr(self, 'scenario_dist', None), self.board_value
+        if (view.phase == 'final' and getattr(self, 'reweighted_rival_highest', None)
+                and dist is not None and board is not None and board.prediction is not None
+                and board.prediction != summarize_distribution(dist).prediction):
+            estimate = view.evidence.estimate()
+            return max(board.prediction, estimate[0]) if estimate is not None else board.prediction
+        return None
+
     def report_valuation(self, view: View) -> None:
         board = self.board_value
         estimate = view.evidence.estimate()
         if board is None or estimate is None:
             self.hud_valuation = HudSnapshot()
+            self.hud_rival_signal = False
             if view.phase != 'final':
                 self._publish_hud(view, '等待读取估值')
             return
         raw_dist = getattr(self, 'scenario_dist', None)
+        posterior = self._rival_display_prediction(view)
+        self.hud_rival_signal = posterior is not None
         forecast, forecast_board, forecast_evidence = raw_dist, board, view.evidence
-        if raw_dist is not None and raw_dist.priced and raw_dist.whole_value is None and board.whole_total is None:
+        if posterior is None and raw_dist is not None and raw_dist.priced and raw_dist.whole_value is None and board.whole_total is None:
             cached = getattr(self, 'report_forecast', None)
             if cached is None or cached[0] is not raw_dist:
                 forecast = simulate_board_scenarios(self.board, self.known_facts, self.catalog,
@@ -988,7 +1010,7 @@ class AuctionApp(ZApplication):
                 board_bid_value=forecast_board.bid_value, board_supported_prediction=forecast_board.supported_prediction,
                 final_bid_buffer_allowed=qualifies_for_final_bid_buffer(forecast_board),
             )
-        display_prediction, calibrated = calibrated_display_prediction(
+        display_prediction, calibrated = (posterior, False) if posterior is not None else calibrated_display_prediction(
             forecast_evidence, forecast_board, forecast, self.known_facts,
             getattr(self, 'local_ai', None), risk_evidence=view.evidence,
         )
@@ -1647,7 +1669,8 @@ class AuctionApp(ZApplication):
         prediction = self.hud_valuation.prediction
         if prediction is None and (estimate := view.evidence.estimate()) is not None:
             prediction = estimate[1]
-        return f'[估 {format_hud_amount(prediction)}｜限 {format_hud_amount(self.final_hud_cap)}]'
+        signal = ' 含对手信号' if self.hud_rival_signal else ''
+        return f'[估 {format_hud_amount(prediction)}{signal}｜限 {format_hud_amount(self.final_hud_cap)}]'
 
     def report_final_wait(self, reason: str, view: View, target: int | None) -> None:
         self._publish_hud(view, reason)
