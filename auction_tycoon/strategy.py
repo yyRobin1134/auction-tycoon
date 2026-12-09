@@ -91,6 +91,7 @@ class Limits:
     clue_budget: int = 100_000
     bid_limit: int = 0
     profit: int = 500_000
+    show_hud: bool = True
 
     def cap(self, evidence: Evidence, spend: int | None, balance: int | None) -> int | None:
         usable = evidence.bid_value()

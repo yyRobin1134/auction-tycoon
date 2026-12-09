@@ -1,6 +1,8 @@
 from collections import Counter
 from dataclasses import asdict, dataclass, replace
 import json
+import logging
+from threading import Lock
 from time import monotonic, sleep, time
 
 from typing import Literal
@@ -20,6 +22,7 @@ from .const import APP_ID, APP_NAME
 from .facts import (ALL_REVEAL_FIELDS, METRIC_NAMES, Fact, ParsedFact, clue_title_key, highest_value_reveal_fields,
                     is_highest_complete_clue, is_highest_shape_clue, is_highest_value_reveal_clue,
                     read_fact_details, read_facts, validate_fact)
+from .hud import HudSnapshot, NullHud, create_hud, format_hud_amount
 from .item_priors import load_item_priors
 from .local_ai import LocalAiBundle, calibrated_display_prediction
 from .recorder import MatchRecorder
@@ -32,6 +35,21 @@ from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, STARTING_BID, Clue, 
 from .valuation import (EARLY_RIVAL_SIGNAL_MIN_BID, RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution,
                         estimate_board, highest_outline_candidates, highest_value_candidates, load_catalog,
                         possible_highest_grades, simulate_board_scenarios, summarize_distribution)
+
+
+def _log_valuation_detail(message: str, *args) -> None:
+    # OneDragon's log file and overlay share a logger. Send these DEBUG records only to its file handlers.
+    handlers = [handler for handler in log.handlers if isinstance(handler, logging.FileHandler)]
+    if not handlers:
+        log.debug(message, *args)
+        return
+    path, line, function, _ = log.findCaller(stacklevel=2)
+    record = log.makeRecord(log.name, logging.DEBUG, path, line, message, args, None, function)
+    for handler in handlers:
+        try:
+            handler.handle(record)
+        except OSError:
+            continue
 
 
 @dataclass(frozen=True)
@@ -135,6 +153,9 @@ class AuctionApp(ZApplication):
         super().__init__(ctx, app_id=APP_ID, op_name=APP_NAME, timeout_seconds=420,
                          need_check_game_win=False)
         self.auction_config = config
+        self._hud_lock = Lock()
+        self._hud_paused = False
+        self.hud = NullHud()
 
     def handle_init(self) -> None:
         super().handle_init()
@@ -202,6 +223,10 @@ class AuctionApp(ZApplication):
         self.last_valuation_report: tuple | None = None
         self.last_bid_breakdown: tuple | None = None
         self.last_final_wait: tuple | None = None
+        self.last_final_wait_at = 0.0
+        self.final_hud_cap: int | None = None
+        self.final_hud_reason = ''
+        self.hud_valuation = HudSnapshot()
         self.last_clue_options: tuple | None = None
         self.pending_clue_options: tuple | None = None
         self.clue_scan: tuple[float, int] | None = None
@@ -214,7 +239,78 @@ class AuctionApp(ZApplication):
         self.settlement_last: tuple[SettlementSummary, list[Text], object] | None = None
         self.settlement_stable_sig: tuple | None = None
         self.final_anchors: FinalRoiAnchors | None = None
+        with self._hud_lock:
+            self.hud.close()
+            self.hud = create_hud(self.limits.show_hud)
+            self._hud_paused = False
         log.info('%s：%s', APP_NAME, '自动购买和出价' if self.limits.auto_actions else '只分析')
+
+    def handle_pause(self) -> None:
+        with self._hud_lock:
+            self._hud_paused = True
+            self.hud.hide()
+        super().handle_pause()
+
+    def handle_resume(self) -> None:
+        super().handle_resume()
+        with self._hud_lock:
+            self._hud_paused = False
+
+    def after_operation_done(self, result) -> None:
+        self._close_hud()
+        super().after_operation_done(result)
+
+    def _close_hud(self) -> None:
+        if not hasattr(self, 'hud'):
+            return
+        with self._hud_lock:
+            self._hud_paused = True
+            self.hud.close()
+
+    def _hide_hud(self) -> None:
+        if (hud := getattr(self, 'hud', None)) is not None:
+            hud.hide()
+
+    def _publish_hud(self, view: View, status: str = '') -> None:
+        hud = getattr(self, 'hud', None)
+        if hud is None or isinstance(hud, NullHud):
+            return
+        try:
+            with self._hud_lock:
+                if self._hud_paused:
+                    return
+                game_win = self.ctx.controller.game_win
+                hwnd = game_win.get_hwnd()
+                if not hwnd:
+                    hud.hide()
+                    return
+                valuation = self.hud_valuation
+                if valuation.prediction is None and (estimate := view.evidence.estimate()) is not None:
+                    valuation = replace(valuation, low=estimate[0], prediction=estimate[1])
+                final = view.phase == 'final'
+                if final:
+                    label = f'终拍 {view.seconds}s' if view.seconds is not None else '终拍'
+                elif view.phase == 'settlement':
+                    label = '结算'
+                else:
+                    round_no = view.round_no or self.last_round_no
+                    label = f'线索 R{round_no}' if round_no is not None else '线索'
+                clue_budget = None
+                if view.phase in ('buy', 'clue', 'public'):
+                    committed = max(view.spend or 0, (self.base_spend or 0) + self.clue_reserved)
+                    clue_budget = max(0, self.limits.clue_budget - committed)
+                remaining = self.final_remaining
+                if final and view.remaining is not None:
+                    remaining = min(remaining, view.remaining)
+                if not self.limits.auto_actions and view.phase != 'settlement':
+                    status = f'只分析 · {status}' if status else '只分析'
+                hud.update(replace(
+                    valuation, phase_label=label, status_hint=status,
+                    bid_cap=self.final_hud_cap if final else None, cap_reason=self.final_hud_reason if final else '',
+                    remaining_bids=remaining if final else None, clue_budget_left=clue_budget,
+                ), hwnd)
+        except Exception:
+            log.debug('拍卖看板刷新失败', exc_info=True)
 
     def _count_reconciled_matches(self) -> int:
         data_dir = self._data_dir()
@@ -307,6 +403,7 @@ class AuctionApp(ZApplication):
         return visible
 
     def _finalize_settlement(self, words: list[Text], screenshot, fast_summary: SettlementSummary) -> None:
+        self._close_hud()
         self._clear_runtime_state()
         embedder = getattr(getattr(self, 'local_ai', None), 'embedder', None)
         final_summary = (parse_settlement_summary(words, screenshot, match_items=True, embedder=embedder)
@@ -346,8 +443,10 @@ class AuctionApp(ZApplication):
     def read_auction(self) -> OperationRoundResult:
         controller = self.ctx.controller
         if not controller.is_game_window_ready:
+            self._hide_hud()
             return self.round_fail('请先进入绝区零富豪场对局')
         if not controller.game_win.is_win_active:
+            self._hide_hud()
             self.previous = None
             self.final_anchors = None
             self.revealed_observations.clear()
@@ -409,6 +508,7 @@ class AuctionApp(ZApplication):
         previous, self.previous = self.previous, view
         if view.phase == 'settlement':
             self.final_anchors = None
+            self._publish_hud(view, '等待结算画面完全揭晓')
             now = monotonic()
             self.last_seen = now
             summary = parse_settlement_summary(words, screenshot, match_items=False)
@@ -439,10 +539,13 @@ class AuctionApp(ZApplication):
         if view.bid_rejected:
             self.final_anchors = None
             self.handle_bid_rejection(view, previous, captured_at)
+            self._publish_hud(view, '出价被拒，等待最新报价')
             return self.round_wait(wait_round_time=0.08)
         if view.clue_panel:
             self.last_seen = monotonic()
             self.collect_evidence(view.evidence, read_fact_details(words, clue_panel=True), ())
+            if previous is not None and previous.phase in ('buy', 'clue', 'public'):
+                self._publish_hud(previous, '读取已有线索')
             if self.clue_scan is not None and view.detail_close:
                 started, frames = self.clue_scan
                 if frames >= 1 and self.click(view.detail_close, captured_at):
@@ -457,6 +560,7 @@ class AuctionApp(ZApplication):
                 self.candidate_average = view.evidence.candidate_average
                 self.report(('candidate', view.evidence.candidate_average), '藏品候选均价 %s', view.evidence.candidate_average)
         if view.phase == 'unknown' or (self.final_started and view.phase != 'final'):
+            self._hide_hud()
             if monotonic() - self.last_seen > (50 if self.final_started else 35):
                 return self.round_fail('未识别到富豪场对局画面或结算')
             return self.round_wait('等待可识别的拍卖画面', wait=0.15)
@@ -818,6 +922,9 @@ class AuctionApp(ZApplication):
         board = self.board_value
         estimate = view.evidence.estimate()
         if board is None or estimate is None:
+            self.hud_valuation = HudSnapshot()
+            if view.phase != 'final':
+                self._publish_hud(view, '等待读取估值')
             return
         raw_dist = getattr(self, 'scenario_dist', None)
         forecast, forecast_board, forecast_evidence = raw_dist, board, view.evidence
@@ -840,6 +947,16 @@ class AuctionApp(ZApplication):
             getattr(self, 'local_ai', None), risk_evidence=view.evidence,
         )
         display_estimate = (estimate[0], display_prediction if display_prediction is not None else estimate[1])
+        upper = max(display_estimate[1], forecast_board.upper or 0)
+        raw_forecast = forecast_evidence.estimate() if calibrated else None
+        z_count = sum(item.grade == 'Z' for item in self.board)
+        facts = len(self.known_facts)
+        self.hud_valuation = HudSnapshot(
+            prediction=display_estimate[1], raw_prediction=raw_forecast[1] if raw_forecast else estimate[1],
+            r2_used=calibrated, low=estimate[0], upper=upper, cells=board.cells, z_count=z_count, facts_count=facts,
+        )
+        if view.phase != 'final':
+            self._publish_hud(view, '读取盘面与线索')
         revealed = sum(item.revealed for item in self.board)
         exact = sum(item.exact_price is not None for item in self.board)
         gray = sum(item.cells or 0 for item in self.board if item.grade is None)
@@ -859,28 +976,29 @@ class AuctionApp(ZApplication):
             exact_priced=exact, display_prediction=estimate[1],
         )
         grades = '，'.join(f'{grade}级{cells}格' for grade, cells in board.grade_cells) or '品质未揭示'
-        facts = len(self.known_facts)
         groups = '，'.join(f'{name}{count}件' for name, count in categories) or '暂无'
-        log.info('估价：%d 件完整轮廓、%d 格（其中品质未知 %d 格），具体藏品图案 %d 件，已定价 %d 件，图鉴匹配 %d 件，虚线推断 %d 件（%s），线索 %d 条，已归类 %s，品类未确认 %d 件',
+        raw_label = f'（原{format_hud_amount(self.hud_valuation.raw_prediction)} R2）' if calibrated else ''
+        log.info('【估价】预测 %s%s｜保守 %s｜较高 %s｜%d 格 %dZ（线索 %d 条）',
+                 format_hud_amount(display_estimate[1]), raw_label, format_hud_amount(estimate[0]),
+                 format_hud_amount(upper), board.cells, z_count, facts)
+        _log_valuation_detail('估价：%d 件完整轮廓、%d 格（其中品质未知 %d 格），具体藏品图案 %d 件，已定价 %d 件，图鉴匹配 %d 件，虚线推断 %d 件（%s），线索 %d 条，已归类 %s，品类未确认 %d 件',
                  board.items, board.cells, gray, revealed, exact, board.priced, board.inferred, grades, facts, groups, unknown_category)
-        upper = max(display_estimate[1], forecast_board.upper or 0)
-        log.info('估价：保守 %s，预测 %s，较高情形 %s，可计入报价 %s',
-                 f'{estimate[0]:,}', f'{display_estimate[1]:,}', f'{upper:,}', f'{bid_value:,}')
+        _log_valuation_detail('估价：保守 %s，预测 %s，较高情形 %s，可计入报价 %s',
+                              f'{estimate[0]:,}', f'{display_estimate[1]:,}', f'{upper:,}', f'{bid_value:,}')
         if calibrated:
-            raw_forecast = forecast_evidence.estimate()
-            log.info('估价 R2 显示校准：原始预测 %s → 校准预测 %s',
-                     f'{raw_forecast[1] if raw_forecast else estimate[1]:,}', f'{display_estimate[1]:,}')
+            _log_valuation_detail('估价 R2 显示校准：原始预测 %s → 校准预测 %s',
+                                  f'{self.hud_valuation.raw_prediction:,}', f'{display_estimate[1]:,}')
         if forecast_board.unseen_cell_value_median is not None and board.supported_prediction is not None:
-            log.info('估价构成：未见格补估的情景中位数 %s，有盘面或价格依据的估值中位数 %s',
+            _log_valuation_detail('估价构成：未见格补估的情景中位数 %s，有盘面或价格依据的估值中位数 %s',
                      f'{forecast_board.unseen_cell_value_median:,}', f'{board.supported_prediction:,}')
         if view.evidence.final_bid_buffer_allowed:
             base_bid = replace(view.evidence, final_bid_buffer_allowed=False).bid_value()
             if base_bid is not None and bid_value > base_bid:
-                log.info('终拍报价依据增加 %s，盘面已读 %d 格，已知品质至少占已读格的九成',
+                _log_valuation_detail('终拍报价依据增加 %s，盘面已读 %d 格，已知品质至少占已读格的九成',
                          f'{bid_value - base_bid:,}', board.cells)
         if old is not None:
             earlier, old_revealed, old_exact, _, old_categories, old_facts, old_estimate, old_bid = old
-            log.info('第%s回合 %s估价变化：完整轮廓 %+d 件，已读 %+d 格，已知品质 %+d 格，已归类 %+d 件，图案 %+d 件，'
+            _log_valuation_detail('第%s回合 %s估价变化：完整轮廓 %+d 件，已读 %+d 格，已知品质 %+d 格，已归类 %+d 件，图案 %+d 件，'
                      '已定价 %+d 件，确认线索 %+d 条，整盒预测 %s → %s，报价依据 %s → %s',
                      view.round_no or self.last_round_no or '未识别',
                      {'buy': '线索购买', 'clue': '线索竞拍', 'public': '公共线索', 'final': '终拍'}.get(view.phase, '盘面'),
@@ -891,11 +1009,11 @@ class AuctionApp(ZApplication):
                      f'{old_estimate[1]:,}', f'{display_estimate[1]:,}', f'{old_bid:,}', f'{bid_value:,}')
         if board.premium_range is not None and board.premium_range != previous_premium:
             row, col, lower, higher = board.premium_range
-            log.info('估价关键项：第 %d 行第 %d 列 Z 级候选 %s–%s，具体价格待揭示',
+            _log_valuation_detail('估价关键项：第 %d 行第 %d 列 Z 级候选 %s–%s，具体价格待揭示',
                      row + 1, col + 1, f'{lower:,}', f'{higher:,}')
         if board.premium_joint_range is not None and board.premium_joint_range != previous_joint:
             lower, higher = board.premium_joint_range
-            log.info('估价关键项：多件未定价 Z 级联合情景 %s–%s，价差 %s',
+            _log_valuation_detail('估价关键项：多件未定价 Z 级联合情景 %s–%s，价差 %s',
                      f'{lower:,}', f'{higher:,}', f'{higher - lower:,}')
 
     def maybe_open_clues(self, view: View, previous: View | None, captured_at: float) -> bool:
@@ -1080,7 +1198,7 @@ class AuctionApp(ZApplication):
             self.unconfirmed_clue_offer = None
         if not self.bid_dialog_closed and view.detail_close is not None and self.click(view.detail_close, captured_at):
             self.bid_dialog_closed = True
-            log.info('出价过低：已关闭提示，等待读取最新价格')
+            log.info('出价过低：已关闭提示，等待读取最新价格 %s', self._final_quote_tag(view))
 
     def report_clue_options(self, view: View, reasons: dict[int, str]) -> None:
         if not view.clue_cards:
@@ -1339,6 +1457,7 @@ class AuctionApp(ZApplication):
             earlier = tuple((row.slot, clue_title_key(row.text), row.price) for row in previous.clues)
             return view.spend == previous.spend and choices == earlier
         reason = assessments[clue.text][1]
+        self._publish_hud(view, f'推荐 {clue.text}')
         self.report((view.phase, clue.text, clue.price, reason), '线索建议：%s（%s），当前报价 %s',
                     clue.text, reason, f'{clue.price:,}')
         if (previous is None or previous.phase != view.phase or previous.round_no != view.round_no
@@ -1371,16 +1490,22 @@ class AuctionApp(ZApplication):
         log.info('已点击线索：%s，屏显报价 %s', clue.text, f'{clue.price:,}')
         return False
 
+    def _final_quote_tag(self, view: View) -> str:
+        prediction = self.hud_valuation.prediction
+        if prediction is None and (estimate := view.evidence.estimate()) is not None:
+            prediction = estimate[1]
+        return f'[估 {format_hud_amount(prediction)}｜限 {format_hud_amount(self.final_hud_cap)}]'
+
     def report_final_wait(self, reason: str, view: View, target: int | None) -> None:
-        state = (reason, target)
-        if self.last_final_wait != state:
+        self._publish_hud(view, reason)
+        state = (reason, view.highest, self.final_hud_cap)
+        now = monotonic()
+        if self.last_final_wait != state or now - self.last_final_wait_at >= 4.0:
             self.last_final_wait = state
-            log.info('终拍等待：%s；倒计时 %s，拟出价 %s，目标 %s，榜单本人 %s，屏显剩余 %s', reason,
-                     view.seconds if view.seconds is not None else '未读到',
-                     f'{view.draft:,}' if view.draft is not None else '未读到',
-                     f'{target:,}' if target is not None else '无',
-                     f'{view.own_offer:,}' if view.own_offer is not None else '未读到',
-                     view.remaining if view.remaining is not None else '未读到')
+            self.last_final_wait_at = now
+            log.info('终拍等待：%s %s', reason, self._final_quote_tag(view))
+            _log_valuation_detail('终拍等待明细：倒计时 %s，拟价 %s，目标 %s，榜单本人 %s，屏显剩余 %s',
+                                  view.seconds, view.draft, target, view.own_offer, view.remaining)
 
     def reconcile_final_bid(self, sent: PendingBid, view: View, previous: View | None, now: float) -> bool:
         earlier = previous if previous is not None and previous.phase == 'final' else None
@@ -1399,11 +1524,13 @@ class AuctionApp(ZApplication):
             if own_accepted or accepted_lead:
                 self.own_highest = sent.amount
                 self.recorder.record_bid_attempt(sent.amount, True)
-                log.info('终拍已确认出价 %s，凭%s，剩 %d 次', f'{sent.amount:,}',
-                         '本人榜单报价' if own_accepted else '领先报价与扣次', self.final_remaining)
+                log.info('终拍已确认出价 %s，凭%s，剩 %d 次 %s', f'{sent.amount:,}',
+                         '本人榜单报价' if own_accepted else '领先报价与扣次', self.final_remaining,
+                         self._final_quote_tag(view))
             else:
                 self.recorder.record_bid_attempt(sent.amount, True)
-                log.info('终拍已确认扣次，拟提交 %s，屏显剩 %d 次，继续核对最新领先价', f'{sent.amount:,}', remaining)
+                log.info('终拍已确认扣次，拟提交 %s，屏显剩 %d 次，继续核对最新领先价 %s',
+                         f'{sent.amount:,}', remaining, self._final_quote_tag(view))
             return True
 
         # Y3：独立累计 remaining 未变与 own_offer 未变命中数，抗单字段交替丢帧导致长期不重连。
@@ -1449,8 +1576,9 @@ class AuctionApp(ZApplication):
             self.final_remaining = min(sent.remaining, self.final_remaining + 1)
             self.rejected_final_price = max(self.rejected_final_price, sent.amount)
             self.recorder.record_bid_attempt(sent.amount, False)
-            log.info('终拍未生效：%s，%s，恢复本次预扣后剩 %d 次', f'{sent.amount:,}',
-                     '游戏提示出价过低' if sent.rejected else '榜单本人报价和屏显剩余次数均未变', self.final_remaining)
+            log.info('终拍未生效：%s，%s，恢复本次预扣后剩 %d 次 %s', f'{sent.amount:,}',
+                     '游戏提示出价过低' if sent.rejected else '榜单本人报价和屏显剩余次数均未变',
+                     self.final_remaining, self._final_quote_tag(view))
             return True
 
         reason = '回执暂不明确，保留本次预扣并继续复核' if elapsed > 0.85 else '等待读回榜单报价和剩余次数'
@@ -1517,20 +1645,22 @@ class AuctionApp(ZApplication):
         spend = ENTRY_FEE + view.spend if view.spend is not None else None
         estimate = view.evidence.estimate()
         cap = self._final_bid_cap(view.evidence, spend, view.balance)
+        self.final_hud_cap = cap
         basis = view.evidence.bid_value()
         breakdown = (cap, basis, spend)
-        if cap is not None and breakdown != self.last_bid_breakdown:
+        if breakdown != self.last_bid_breakdown:
             self.last_bid_breakdown = breakdown
-            ref_cap = self.limits.cap(view.evidence, spend, view.balance)
+            self.final_hud_reason = ''
+            ref_cap = self.limits.cap(view.evidence, spend, view.balance) if cap == 0 else None
             if cap == 0 and ref_cap is not None and ref_cap > 0:
+                self.final_hud_reason = '观望补偿'
                 recorder_rh = self.recorder.rival_max_bid() if hasattr(self, 'recorder') else None
                 rh_val = max(getattr(self, 'rival_highest', None) or 0, recorder_rh or 0)
                 rh_text = f'{rh_val:,}' if rh_val else '先验区'
-                log.info('自动限价 0（对手 %s 已超风控封顶 %s / EV 转观望吃补偿），计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
-                         rh_text, f'{ref_cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
-            else:
-                log.info('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，整盒预测 %s',
-                         f'{cap:,}', f'{basis:,}', f'{spend:,}', f'{self.limits.profit:,}', f'{estimate[1]:,}')
+                _log_valuation_detail('自动限价 0（对手 %s，风控封顶 %s，观望补偿）', rh_text, f'{ref_cap:,}')
+            if cap is not None:
+                _log_valuation_detail('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，风控预测 %s',
+                                      cap, basis, spend, self.limits.profit, estimate[1] if estimate else None)
         self.recorder.record_final_state(view, cap, basis, spend, self.board_value, self.board, self.known_facts,
                                          scenario_dist=getattr(self, 'scenario_dist', None),
                                          round_no=self.final_round_no or self.last_round_no)
@@ -1550,18 +1680,18 @@ class AuctionApp(ZApplication):
         next_price = (view.highest + BID_STEP if view.highest else view.starting)
         if target is not None and target <= self.rejected_final_price:
             target = None
-        report_state = (estimate, cap, target, view.highest, remaining, view.evidence.candidate_average)
+        idle_reason = None
         if remaining == 0:
-            self.report(report_state, '终拍：五次出价额度已用完，等待结算')
+            idle_reason = '出价次数已用完，等待结算'
+        elif self.final_hud_reason:
+            idle_reason = 'EV 转观望吃补偿'
         elif next_price and cap is not None and next_price > cap:
-            self.report(report_state, '终拍：下一口 %s 超过限价 %s，继续观望', f'{next_price:,}', f'{cap:,}')
+            idle_reason = f'下一口 {format_hud_amount(next_price)} 超过限价，继续观望'
         elif cap is None:
-            self.report(report_state, '终拍：等待读取估值、本局投入和余额')
+            idle_reason = '等待读取估值、本局投入和余额'
         elif target is not None:
-            self.report(report_state, '终拍：限价 %s，准备出价 %s，剩 %d 次，最后 %d 秒内提交',
-                        f'{cap:,}', f'{target:,}', remaining, final_bid_window(remaining))
-        elif view.leader_is_self and view.highest:
-            self.report(report_state, '终拍：当前领先，自动限价 %s', f'{cap:,}')
+            self.report(('final_target', cap, target, remaining), '终拍：准备出价 %s，剩 %d 次，最后 %d 秒内提交 %s',
+                        format_hud_amount(target), remaining, final_bid_window(remaining), self._final_quote_tag(view))
         preparation = None
         rival_history = getattr(self.recorder, 'rival_bids', ())
         has_large_jump = (
@@ -1589,20 +1719,22 @@ class AuctionApp(ZApplication):
             )
             if valid_draft and (view.draft == adjustment.expected or rebased):
                 self.pending_adjustment = None
-                log.info('拟出价调整已读回：%s → %s，倒计时 %s', f'{adjustment.before:,}', f'{view.draft:,}', view.seconds)
+                log.info('拟出价调整已读回：%s → %s，倒计时 %s %s',
+                         f'{adjustment.before:,}', f'{view.draft:,}', view.seconds, self._final_quote_tag(view))
             elif partial_resync:
                 self.pending_adjustment = None
-                log.info('拟出价多步调整部分生效：%s → %s（原目标 %s），按最新拟价继续对齐',
-                         f'{adjustment.before:,}', f'{view.draft:,}', f'{adjustment.expected:,}')
+                log.info('拟出价多步调整部分生效：%s → %s（原目标 %s），按最新拟价继续对齐 %s',
+                         f'{adjustment.before:,}', f'{view.draft:,}', f'{adjustment.expected:,}', self._final_quote_tag(view))
             elif adjustment.preparing and elapsed_adj > 1.5:
                 self.pending_adjustment = None
                 self.preparation_failed_at = adjustment.highest
-                log.info('领先时的拟价准备未读回，继续等最新报价')
+                self.report_final_wait('领先时的拟价准备未读回，继续等最新报价', view, aim)
                 return
             elif elapsed_adj > 2.5:
                 self.pending_adjustment = None
                 self.final_locked = True
-                log.warning('拟出价调整未能读回，本局停止自动出价')
+                self._publish_hud(view, '拟价未读回，停止自动出价')
+                log.warning('拟出价调整未能读回，本局停止自动出价 %s', self._final_quote_tag(view))
                 return
             else:
                 self.report_final_wait('等待调整后的金额', view, aim)
@@ -1612,7 +1744,8 @@ class AuctionApp(ZApplication):
             self.report_final_wait('本局自动出价已停止', view, target)
             return
         if aim is None:
-            self.report_final_wait('没有可提交的目标价格', view, target)
+            self.report_final_wait(idle_reason or ('当前领先' if view.leader_is_self else '没有可提交的目标价格'),
+                                   view, target)
             return
         if not valid_draft or view.add is None:
             self.report_final_wait('拟出价或加价按钮未确认', view, target)
@@ -1661,8 +1794,9 @@ class AuctionApp(ZApplication):
             if sent_clicks > 0:
                 expected = view.draft + sent_clicks * step_delta
                 self.pending_adjustment = PendingAdjustment(view.draft, expected, view.highest, monotonic(), target is None)
-                log.info('%s拟出价：%s → %s（连击 %d），倒计时 %s', '领先时准备' if target is None else '已调整',
-                         f'{view.draft:,}', f'{expected:,}', sent_clicks, view.seconds)
+                self._publish_hud(view, f'调整拟价至 {format_hud_amount(expected)}')
+                log.info('%s拟出价：%s → %s（连击 %d），倒计时 %s %s', '领先时准备' if target is None else '已调整',
+                         f'{view.draft:,}', f'{expected:,}', sent_clicks, view.seconds, self._final_quote_tag(view))
             else:
                 self.report_final_wait('调整按钮不可用或点击被拦截', view, target)
         elif view.seconds > final_bid_window(remaining):
@@ -1674,7 +1808,8 @@ class AuctionApp(ZApplication):
               and previous.draft == target and self.click(view.confirm, captured_at)):
             self.final_remaining = remaining - 1
             self.pending_bid = PendingBid(target, view.remaining, monotonic(), own_before=own)
-            log.info('已点击确认出价，拟出价 %s，倒计时 %d，剩余最多 %d 次',
-                     f'{target:,}', view.seconds, self.final_remaining)
+            self._publish_hud(view, f'已提交 {format_hud_amount(target)}，等待回执')
+            log.info('已点击确认出价，拟出价 %s，倒计时 %d，剩余最多 %d 次 %s',
+                     f'{target:,}', view.seconds, self.final_remaining, self._final_quote_tag(view))
         else:
             self.report_final_wait('等待连续两帧确认金额和按钮，或点击被拦截', view, target)

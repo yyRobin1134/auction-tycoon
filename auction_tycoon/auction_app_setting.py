@@ -12,6 +12,10 @@ class AuctionSettingsFlyout(AppSettingFlyout):
     def _setup_ui(self, layout):
         self.cards = {
             'auto_actions': SwitchSettingCard(icon='', title='自动购买和出价', margins=self.card_margins),
+            'show_hud': SwitchSettingCard(
+                icon='', title='显示悬浮估价看板', content='在游戏左上角显示估价、限价与剩余次数',
+                margins=self.card_margins,
+            ),
         }
         self.cards['clue_budget'] = SpinBoxSettingCard(
             icon='', title='每局线索预算', maximum=100_000_000, step=5_000, margins=self.card_margins,

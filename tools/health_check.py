@@ -19,7 +19,10 @@ LOG_ERROR = re.compile(r'\b(?:Traceback|NameError|ERROR)\b', re.IGNORECASE)
 
 
 def read_json(path: Path) -> dict:
-    return json.loads(path.read_text(encoding='utf-8'))
+    value = json.loads(path.read_text(encoding='utf-8'))
+    if not isinstance(value, dict):
+        raise ValueError('expected an object')
+    return value
 
 
 def summarize_accuracy(matches: list[tuple[str, dict]], field: str) -> tuple[int, float, float]:
@@ -79,8 +82,25 @@ def health_lines(data_dir: Path, recent: int, log_file: Path | None = None,
                  *, train_report: Path = TRAIN_REPORT) -> tuple[str, ...]:
     dataset = data_dir / 'settlements' / 'dataset.jsonl'
     rows = []
+    bad_rows = 0
     if dataset.is_file():
-        rows = [json.loads(line) for line in dataset.read_text(encoding='utf-8').splitlines() if line.strip()]
+        try:
+            with dataset.open('rb') as stream:
+                for line in stream:
+                    if not line.strip():
+                        continue
+                    try:
+                        row = json.loads(line)
+                        if not isinstance(row, dict) or not isinstance(row.get('stamp'), str) or not row['stamp']:
+                            raise ValueError('missing settlement stamp')
+                        if row.get('residual') is not None and type(row['residual']) is not int:
+                            raise ValueError('invalid settlement residual')
+                    except ValueError:
+                        bad_rows += 1
+                    else:
+                        rows.append(row)
+        except OSError:
+            bad_rows += 1
     # 同一对局的重复写入以最后一条为准。
     settlements = {row['stamp']: row for row in rows if row.get('stamp')}
     reconciled = sum(row.get('reconciled', row.get('residual') == 0) and row.get('residual') == 0
@@ -90,24 +110,36 @@ def health_lines(data_dir: Path, recent: int, log_file: Path | None = None,
     reconciliation = f'{match_count} 局，零差额率 {reconciled / match_count:.1%}' if match_count else '无结算数据'
     if residuals:
         reconciliation += '，差额 ' + '、'.join(residuals)
+    if bad_rows:
+        reconciliation += f'，跳过坏记录 {bad_rows} 条'
 
     matches = []
+    bad_matches = 0
     for path in sorted((data_dir / 'matches').glob('*.json')):
-        match = read_json(path)
-        if (match.get('settlement') or {}).get('ready'):
+        try:
+            match = read_json(path)
+            result = match.get('settlement')
+            if result is not None and not isinstance(result, dict):
+                raise ValueError('invalid match settlement')
+        except (OSError, ValueError):
+            bad_matches += 1
+            continue
+        if result and result.get('ready'):
             matches.append((path.stem, match))
     latest = matches[-recent:]
     raw_all = summarize_accuracy(matches, 'prediction')
     raw_recent = summarize_accuracy(latest, 'prediction')
     display_all = summarize_accuracy(matches, 'display_prediction')
     display_recent = summarize_accuracy(latest, 'display_prediction')
-    accuracy_warn = not raw_recent[0] or not display_recent[0] or any(
+    accuracy_warn = bad_matches or not raw_recent[0] or not display_recent[0] or any(
         stats[1] > .25 or abs(stats[2]) > .08 for stats in (raw_recent, display_recent)
     )
     accuracy = (
         f'原始全量 {format_accuracy(raw_all)}，近 {recent} 局 {format_accuracy(raw_recent)}'
         f'｜展示（含启用时的 R2）全量 {format_accuracy(display_all)}，近 {recent} 局 {format_accuracy(display_recent)}'
     )
+    if bad_matches:
+        accuracy += f'，跳过坏对局 {bad_matches} 个'
 
     won_all, net_all, losses = summarize_funds(matches)
     won_recent, net_recent, _ = summarize_funds(latest)
@@ -137,7 +169,7 @@ def health_lines(data_dir: Path, recent: int, log_file: Path | None = None,
         if added >= 20:
             training += '，可运行 tools/train_local_ai.py --auto-gate'
 
-    reconciliation_status = 'OK' if match_count and reconciled == match_count else 'WARN'
+    reconciliation_status = 'OK' if match_count and reconciled == match_count and not bad_rows else 'WARN'
     return (
         f'[{reconciliation_status}] 对账健康 {reconciliation}',
         f'[{"WARN" if accuracy_warn else "OK"}] 估值准度 {accuracy}',

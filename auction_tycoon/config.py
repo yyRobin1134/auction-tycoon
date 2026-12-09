@@ -27,6 +27,10 @@ class AuctionConfig(ApplicationConfig):
         return self.limits.profit
 
     @property
+    def show_hud(self) -> bool:
+        return self.limits.show_hud
+
+    @property
     def limits(self) -> Limits:
         defaults = Limits()
         values = {}
