@@ -30,8 +30,9 @@ from .revealed_matcher import load_incremental_atlas, recognize_revealed
 from .screen import FinalRoiAnchors, Text, View, read_final_fast_view, read_view, red_outline
 from .settlement import SettlementSummary, parse_settlement_summary, reconcile_settlement, save_settlement_sample
 from .simulator import ev_optimal_bid_cap, fit_rival_distribution
-from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, STARTING_BID, Clue, Evidence, Phase, choose_clue,
-                       clue_rejection, clue_sort_key, final_bid_window, next_bid)
+from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, SNIPE_MIN_PROFIT, STARTING_BID, Clue, Evidence, Phase, choose_clue,
+                       clue_priority, clue_rejection, clue_reveal_count, clue_sort_key, final_bid_window, next_bid,
+                       should_trigger_snipe)
 from .valuation import (EARLY_RIVAL_SIGNAL_MIN_BID, RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution,
                         estimate_board, highest_outline_candidates, highest_value_candidates, load_catalog,
                         possible_highest_grades, simulate_board_scenarios, summarize_distribution)
@@ -80,6 +81,16 @@ class PendingPurchase:
     sent_at: float
     round_no: int | None = None
     slot: int | None = None
+
+
+@dataclass(frozen=True)
+class PendingSnipe:
+    round_no: int
+    cost: int
+    cap: int
+    spend: int
+    balance: int
+    opened_at: float
 
 
 @dataclass(frozen=True)
@@ -239,6 +250,12 @@ class AuctionApp(ZApplication):
         self.settlement_last: tuple[SettlementSummary, list[Text], object] | None = None
         self.settlement_stable_sig: tuple | None = None
         self.final_anchors: FinalRoiAnchors | None = None
+        self.snipe_pending: PendingSnipe | None = None
+        self.snipe_attempted = False
+        self.snipe_spend_floor: int | None = None
+        self.snipe_bid_cap: int | None = None
+        self.last_snipe_advice: int | None = None
+        self.snipe_cancel_clicked = False
         with self._hud_lock:
             self.hud.close()
             self.hud = create_hud(self.limits.show_hud)
@@ -246,6 +263,7 @@ class AuctionApp(ZApplication):
         log.info('%s：%s', APP_NAME, '自动购买和出价' if self.limits.auto_actions else '只分析')
 
     def handle_pause(self) -> None:
+        self.snipe_pending = None
         with self._hud_lock:
             self._hud_paused = True
             self.hud.hide()
@@ -334,7 +352,9 @@ class AuctionApp(ZApplication):
         if data_dir is None or (not self.known_facts and not self.board):
             return
         cur_spend = spend if spend is not None else self.base_spend
-        sig = (cur_spend, self.known_facts, self.board, self.revealed_hv_fields)
+        snipe_floor = getattr(self, 'snipe_spend_floor', None)
+        snipe_cap = getattr(self, 'snipe_bid_cap', None)
+        sig = (cur_spend, self.known_facts, self.board, self.revealed_hv_fields, snipe_floor, snipe_cap)
         if sig == getattr(self, '_last_runtime_sig', None):
             return
         self._last_runtime_sig = sig
@@ -347,6 +367,9 @@ class AuctionApp(ZApplication):
                 'revealed_hv_fields': sorted(self.revealed_hv_fields),
                 'board': [asdict(i) for i in self.board],
             }
+            if snipe_floor is not None and snipe_cap is not None:
+                payload['snipe_spend_floor'] = snipe_floor
+                payload['snipe_bid_cap'] = snipe_cap
             (data_dir / 'runtime_state.json').write_text(json.dumps(payload, ensure_ascii=False), encoding='utf-8')
         except OSError:
             pass
@@ -392,6 +415,10 @@ class AuctionApp(ZApplication):
             return visible
         if saved_cells & vis_cells:
             self.revealed_hv_fields = ALL_REVEAL_FIELDS.intersection(raw.get('revealed_hv_fields', ()))
+            snipe_floor, snipe_cap = raw.get('snipe_spend_floor'), raw.get('snipe_bid_cap')
+            if type(snipe_floor) is int and 0 < snipe_floor <= 100_000_000 and type(snipe_cap) is int and 0 < snipe_cap <= 100_000_000:
+                self.snipe_spend_floor, self.snipe_bid_cap = snipe_floor, snipe_cap
+                self.snipe_attempted = True
         saved_facts = tuple(Fact(r['scope'], r['group'], r['metric'], int(r['value'])) for r in raw.get('facts', ()))
         for fact in saved_facts:
             group = (fact.scope, str(fact.value) if fact.metric == 'known_item' else fact.group, fact.metric)
@@ -451,6 +478,7 @@ class AuctionApp(ZApplication):
             self.final_anchors = None
             self.revealed_observations.clear()
             self.highest_outline_offer = None
+            self.snipe_pending = None
             if not getattr(self, 'inactive_reported', False):
                 self.inactive_reported = True
                 log.info('游戏窗口不在前台，暂停自动操作并保留当前 %d 条线索与 %d 件盘面记忆',
@@ -504,7 +532,8 @@ class AuctionApp(ZApplication):
         def read_spend() -> str:
             return self.ctx.ocr.run_ocr_single_line(screenshot[162:209, 1508:1670], threshold=0.75)
 
-        view = read_view(words, screenshot, read_highest, read_timer, read_spend)
+        view = read_view(words, screenshot, read_highest, read_timer, read_spend,
+                         expecting_snipe=getattr(self, 'snipe_pending', None) is not None)
         previous, self.previous = self.previous, view
         if view.phase == 'settlement':
             self.final_anchors = None
@@ -536,6 +565,17 @@ class AuctionApp(ZApplication):
             prev_summary, prev_words, prev_img = self.settlement_last
             self._finalize_settlement(prev_words, prev_img, prev_summary)
             return self.round_success('拍卖结束，请查看结算')
+        if view.snipe_modal:
+            self.last_seen = captured_at
+            self.final_anchors = None
+            self.handle_snipe_modal(view, previous, captured_at)
+            return self.round_wait(wait_round_time=0.24)
+        self.snipe_cancel_clicked = False
+        pending_snipe = getattr(self, 'snipe_pending', None)
+        if pending_snipe is not None:
+            if view.phase != 'final' and captured_at - pending_snipe.opened_at <= 5:
+                return self.round_wait(wait_round_time=0.24)
+            self.snipe_pending = None
         if view.bid_rejected:
             self.final_anchors = None
             self.handle_bid_rejection(view, previous, captured_at)
@@ -603,6 +643,10 @@ class AuctionApp(ZApplication):
             if self.maybe_open_pre_buy_clues(view, previous, captured_at):
                 return self.round_wait(wait_round_time=0.24)
             ready_to_continue = self.handle_clue(view, previous, captured_at)
+        if (view.phase != 'buy' or (ready_to_continue and self.pending_purchase is None)) and self.maybe_snipe(
+            view, previous, captured_at,
+        ):
+            return self.round_wait(wait_round_time=0.24)
         if self.maybe_open_clues(view, previous, captured_at):
             return self.round_wait(wait_round_time=0.24)
         if view.phase == 'final':
@@ -630,19 +674,21 @@ class AuctionApp(ZApplication):
         return self.round_wait(wait_round_time=0.04 if view.phase == 'final' else 0.24)
 
     def observe_highest_purchase(self, view: View, previous: View | None, now: float) -> None:
-        if (self.highest_outline_offer is not None or not self.stable_board or view.phase != 'buy'
+        if (self.highest_outline_offer is not None or view.phase != 'buy'
                 or previous is None or previous.phase != 'buy' or view.round_no != previous.round_no
-                or not view.purchases or previous.purchases or previous.spend is None or view.spend is None):
+                or not view.purchases or previous.purchases):
             return
         bought = tuple(card for card in view.clue_cards if card.status == 'purchased')
         if len(bought) != 1 or (kind := special_clue_kind(bought[0].text)) is None:
             return
-        paid = view.spend - previous.spend
-        if any(card.slot == bought[0].slot and special_clue_kind(card.text) == kind and card.price == paid
-               for card in previous.clue_cards):
-            self.highest_outline_offer = HighestOutlineOffer('buy', view.round_no or self.last_round_no, paid,
-                                                             previous.spend, self.stable_board, now, bought[0].slot,
-                                                             kind=kind)
+        earlier_card = next((card for card in previous.clue_cards if card.slot == bought[0].slot
+                             and card.price is not None and clue_title_key(card.text) == clue_title_key(bought[0].text)), None)
+        spend_before = previous.spend if previous.spend is not None else self.base_spend or 0
+        if earlier_card is None or (view.spend is not None and not spend_before <= view.spend <= spend_before + earlier_card.price):
+            return
+        self.highest_outline_offer = HighestOutlineOffer('buy', view.round_no or self.last_round_no, earlier_card.price,
+                                                         spend_before, self.stable_board or self.board, now,
+                                                         bought[0].slot, kind=kind)
 
     def bind_highest_outline(self, view: View, board: tuple[BoardItem, ...], now: float) -> tuple[BoardItem, ...]:
         offer = self.highest_outline_offer
@@ -1457,11 +1503,13 @@ class AuctionApp(ZApplication):
             earlier = tuple((row.slot, clue_title_key(row.text), row.price) for row in previous.clues)
             return view.spend == previous.spend and choices == earlier
         reason = assessments[clue.text][1]
+        kind = special_clue_kind(clue.text)
         self._publish_hud(view, f'推荐 {clue.text}')
         self.report((view.phase, clue.text, clue.price, reason), '线索建议：%s（%s），当前报价 %s',
                     clue.text, reason, f'{clue.price:,}')
         if (previous is None or previous.phase != view.phase or previous.round_no != view.round_no
-                or (clue.price > 0 and (view.spend is None or view.balance is None or view.balance < clue.price))
+                or (clue.price > 0 and (view.balance is None or view.balance < clue.price
+                                       or (view.spend is None and not (view.phase == 'buy' and kind is not None))))
                 or view.seconds is None or view.seconds <= 1):
             return False
         signature = (clue.slot, clue_title_key(clue.text), clue.price, clue.highest)
@@ -1469,16 +1517,20 @@ class AuctionApp(ZApplication):
             return False
         if not self.click(clue.button, captured_at):
             return False
-        if (kind := special_clue_kind(clue.text)) is not None and self.stable_board and view.spend is not None:
+        spend_before = view.spend if view.spend is not None else previous.spend
+        if spend_before is None:
+            spend_before = self.base_spend or 0
+        if kind is not None:
             self.highest_outline_offer = HighestOutlineOffer(view.phase, view.round_no or self.last_round_no,
-                                                             clue.price, view.spend, self.stable_board, captured_at,
-                                                             clue.slot, kind=kind)
+                                                             clue.price, spend_before, self.stable_board or self.board,
+                                                             captured_at, clue.slot, kind=kind)
         else:
             self.highest_outline_offer = None
         if view.phase == 'buy':
             self.bought = True
             self.pending_purchase = PendingPurchase(
-                clue.text, clue.price, view.spend, monotonic(), view.round_no or self.last_round_no, clue.slot,
+                clue.text, clue.price, spend_before if kind is not None else view.spend,
+                monotonic(), view.round_no or self.last_round_no, clue.slot,
             )
             self.clue_reserved += clue.price
         else:
@@ -1489,6 +1541,107 @@ class AuctionApp(ZApplication):
             self.clue_slot, self.clue_title, self.clue_offer = clue.slot, clue.text, clue.price
         log.info('已点击线索：%s，屏显报价 %s', clue.text, f'{clue.price:,}')
         return False
+
+    def maybe_snipe(self, view: View, previous: View | None, captured_at: float) -> bool:
+        if (view.phase not in ('buy', 'public', 'clue') or view.round_no not in (2, 3)
+                or view.snipe_button is None or view.snipe_cost is None or view.spend is None or view.balance is None
+                or view.seconds is None or view.seconds <= 1 or previous is None or self.snipe_attempted
+                or self.clue_settlement is not None or (view.phase == 'clue' and self.clue_offer)
+                or self.highest_outline_offer is not None or self.board_value is None):
+            return False
+        if (view.phase, view.round_no, view.snipe_button, view.snipe_cost) != (
+            previous.phase, previous.round_no, previous.snipe_button, previous.snipe_cost,
+        ):
+            return False
+        private_wins = 0
+        for row in self.recorder.clue_settlements:
+            name = row.get('title') or ''
+            if row.get('offer', 0) <= 0 or row.get('charged') != row['offer']:
+                continue
+            if (special_clue_kind(name) is not None or clue_priority(name) >= 5
+                    or (clue_reveal_count(name) >= 3 and ('轮廓' in name or '完整信息' in name))):
+                private_wins += 1
+        if not private_wins:
+            return False
+
+        value = self.board_value
+        single, joint = value.premium_range, value.premium_joint_range
+        has_large_spread = (single is not None and single[3] - single[2] >= 1_000_000
+                            or joint is not None and joint[1] - joint[0] >= 1_000_000)
+        cost = view.snipe_cost
+        spend = max(view.spend, (self.base_spend or 0) + self.clue_reserved)
+        total_spend = ENTRY_FEE + spend + cost
+        ev_cap = self._final_bid_cap(view.evidence, total_spend, view.balance)
+        bid_value = view.evidence.bid_value()
+        exact_total = sum(item.exact_price or 0 for item in self.board)
+        hard_value = max(bid_value or 0, view.evidence.whole_total or 0, exact_total)
+        cap = min(ev_cap, hard_value - total_spend - SNIPE_MIN_PROFIT) if ev_cap is not None else None
+        if not should_trigger_snipe(
+            round_no=view.round_no, board_cells=value.cells, has_large_spread=has_large_spread,
+            private_clue_wins=private_wins, bid_value=bid_value, ev_cap=cap,
+            balance=view.balance, snipe_cost=cost, spend=spend,
+            whole_total=view.evidence.whole_total, exact_total=exact_total,
+        ):
+            return False
+
+        if not (self.limits.auto_actions and self.limits.auto_snipe):
+            self._publish_hud(view, f'建议提前竞拍，费用 {format_hud_amount(cost)}')
+            if self.last_snipe_advice != view.round_no:
+                self.last_snipe_advice = view.round_no
+                self.recorder.record_snipe('suggested', view.round_no, cost, cap)
+                log.info('【建议提前竞拍】费用 %s，计费后限价 %s', format_hud_amount(cost), format_hud_amount(cap))
+            return False
+        if not self.click(view.snipe_button, captured_at):
+            return False
+        self.snipe_pending = PendingSnipe(view.round_no, cost, cap, spend, view.balance, monotonic())
+        self.snipe_attempted = True
+        self.recorder.record_snipe('opened', view.round_no, cost, cap)
+        self._publish_hud(view, '核对提前竞拍费用')
+        return True
+
+    def handle_snipe_modal(self, view: View, previous: View | None, captured_at: float) -> None:
+        if getattr(self, 'snipe_spend_floor', None) is not None or self.snipe_cancel_clicked:
+            return
+        pending = self.snipe_pending
+        cost = view.snipe_modal_cost
+        balance = view.balance if view.balance is not None else (pending.balance if pending else None)
+        authorized = (
+            pending is not None and self.limits.auto_actions and self.limits.auto_snipe
+            and 0 <= captured_at - pending.opened_at <= 5 and cost == pending.cost
+            and (view.spend is None or view.spend <= pending.spend)
+            and balance is not None and balance >= pending.cap + pending.cost + ENTRY_FEE
+        )
+        if authorized:
+            point = view.snipe_confirm_button
+            if (point is None or previous is None or not previous.snipe_modal
+                    or previous.snipe_modal_cost != cost or previous.snipe_confirm_button != point):
+                return
+            if self.click(point, captured_at):
+                self.snipe_spend_floor = pending.spend + pending.cost
+                self.snipe_bid_cap = pending.cap
+                self.snipe_pending = None
+                self.recorder.record_snipe('confirmed', pending.round_no, pending.cost, pending.cap)
+                self._save_runtime_state(pending.spend)
+                self.final_hud_cap = pending.cap
+                self._publish_hud(replace(view, phase='final', seconds=None), '已确认提前竞拍，等待线索和终拍')
+                log.info('触发信息优势提前竞拍，支付 %s，计费后限价 %s，等待附赠线索和终拍',
+                         format_hud_amount(pending.cost), format_hud_amount(pending.cap))
+        elif self.limits.auto_actions and view.snipe_cancel_button is not None and self.click(view.snipe_cancel_button, captured_at):
+            self.snipe_pending = None
+            self.snipe_cancel_clicked = True
+            self.recorder.record_snipe('cancelled', pending.round_no if pending else self.last_round_no,
+                                       cost, pending.cap if pending else None)
+            log.info('提前竞拍已取消，弹窗费用 %s', format_hud_amount(cost))
+
+    def _final_spend(self, view: View) -> int | None:
+        if view.spend is None:
+            return None
+        return ENTRY_FEE + max(view.spend, getattr(self, 'snipe_spend_floor', None) or 0)
+
+    def _effective_final_cap(self, view: View, spend: int | None) -> int | None:
+        cap = self._final_bid_cap(view.evidence, spend, view.balance)
+        snipe_cap = getattr(self, 'snipe_bid_cap', None)
+        return min(cap, snipe_cap) if cap is not None and snipe_cap is not None else cap
 
     def _final_quote_tag(self, view: View) -> str:
         prediction = self.hud_valuation.prediction
@@ -1642,9 +1795,9 @@ class AuctionApp(ZApplication):
     def handle_final(self, view: View, previous: View | None, captured_at: float) -> None:
         self.observe_final_rival(view, captured_at)
         # Clue auctions are settled by the final phase. Use actual spending, not the outstanding reservations.
-        spend = ENTRY_FEE + view.spend if view.spend is not None else None
+        spend = self._final_spend(view)
         estimate = view.evidence.estimate()
-        cap = self._final_bid_cap(view.evidence, spend, view.balance)
+        cap = self._effective_final_cap(view, spend)
         self.final_hud_cap = cap
         basis = view.evidence.bid_value()
         breakdown = (cap, basis, spend)
@@ -1761,8 +1914,8 @@ class AuctionApp(ZApplication):
         ):
             self.report_final_wait('等待最高价、领先者和剩余次数稳定', view, target)
             return
-        previous_spend = ENTRY_FEE + previous.spend if previous.spend is not None else None
-        previous_cap = self._final_bid_cap(previous.evidence, previous_spend, previous.balance)
+        previous_spend = self._final_spend(previous)
+        previous_cap = self._effective_final_cap(previous, previous_spend)
         previous_target = next_bid(previous.highest, previous.starting, previous_cap, remaining, own)
         if previous_cap is None or aim > previous_cap or (target is not None and previous_target != target):
             self.report_final_wait('上一帧限价或目标价格未确认', view, aim)

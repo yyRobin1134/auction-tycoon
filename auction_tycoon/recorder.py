@@ -28,6 +28,7 @@ class MatchRecorder:
         self.fact_raw_tokens: dict[str, dict[str, list[str]]] = {}
         self.valuation_history: list[dict] = []
         self.highest_bindings: list[dict] = []
+        self.snipe_events: list[dict] = []
         self.settlement: dict | None = None
         self._last_clue_signature: tuple | None = None
         self._last_final_signature: tuple | None = None
@@ -215,6 +216,12 @@ class MatchRecorder:
         }
         self.final_snapshots.append(entry)
 
+    def record_snipe(self, action: str, round_no: int | None, cost: int | None, cap: int | None) -> None:
+        self.snipe_events.append({
+            'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
+            'action': action, 'round_no': round_no, 'cost': cost, 'cap': cap,
+        })
+
     def record_bid_attempt(self, amount: int, accepted: bool | None) -> None:
         self.our_bids.append({
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
@@ -270,6 +277,7 @@ class MatchRecorder:
             'clue_settlements': self.clue_settlements,
             'valuation_history': self.valuation_history,
             'highest_bindings': self.highest_bindings,
+            'snipe_events': self.snipe_events,
             'fact_anomalies': self.fact_anomalies,
             'fact_raw_tokens': self.fact_raw_tokens,
             'final_snapshots': self.final_snapshots,
@@ -317,6 +325,12 @@ def render_match_review(payload: dict) -> str:
         '',
         '## 2. 盘面估值跃迁（关键节点）',
     ]
+    if events := payload.get('snipe_events'):
+        labels = {'suggested': '建议', 'opened': '核对费用', 'confirmed': '已确认', 'cancelled': '已取消'}
+        entries = [f'- `{row["at"]}` 第{row["round_no"] or "?"}回合 {labels.get(row["action"], row["action"])} '
+                   f'费用 {row["cost"] if row["cost"] is not None else "未读到"} '
+                   f'限价 {row["cap"] if row["cap"] is not None else "未读到"}' for row in events]
+        lines[-1:-1] = ['### 提前竞拍', *entries, '']
     vals = payload.get('valuation_history') or [
         {
             'at': ev.get('at', ''),

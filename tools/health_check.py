@@ -155,11 +155,16 @@ def health_lines(data_dir: Path, recent: int, log_file: Path | None = None,
         log_status = 'WARN' if errors else 'OK'
         log_text = f'{errors} 次' + (f'，最近 {last}' if errors else '')
 
-    trained = read_json(train_report).get('reconciled_live_count') if train_report.is_file() else None
+    try:
+        trained = read_json(train_report).get('reconciled_live_count') if train_report.is_file() else None
+    except (OSError, ValueError):
+        trained = None
+    if type(trained) is not int or trained < 0:
+        trained = None
     if trained is None or not match_count:
         training_status, training = 'WARN', '缺少训练基线或结算数据'
     else:
-        added = reconciled - int(trained)
+        added = reconciled - trained
         training_status = 'WARN' if added >= 20 or added < 0 else 'OK'
         training = f'训练时已对账 {trained} 局，当前 {reconciled} 局'
         if added < 0:

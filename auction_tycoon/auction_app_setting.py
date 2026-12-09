@@ -12,6 +12,10 @@ class AuctionSettingsFlyout(AppSettingFlyout):
     def _setup_ui(self, layout):
         self.cards = {
             'auto_actions': SwitchSettingCard(icon='', title='自动购买和出价', margins=self.card_margins),
+            'auto_snipe': SwitchSettingCard(
+                icon='', title='信息优势自动抢拍', content='开启自动操作后，在确认费用和信息优势时尝试提前竞拍',
+                margins=self.card_margins,
+            ),
             'show_hud': SwitchSettingCard(
                 icon='', title='显示悬浮估价看板', content='在游戏左上角显示估价、限价与剩余次数',
                 margins=self.card_margins,

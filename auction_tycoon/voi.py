@@ -514,6 +514,7 @@ def _scoped_reveal_keys(
 def _partition_keys_for_clue(
     title: str, dist: ScenarioDistribution, board: tuple[BoardItem, ...],
     known_facts: tuple[Fact, ...], context: VoiContext, revealed_hv_fields: frozenset[str] = frozenset(),
+    *, round_no: int | None = None,
 ) -> tuple[list[object] | None, str, bool]:
     line = clue_title_key(title)
     scope = clue_scope(line)
@@ -1176,7 +1177,8 @@ def _partition_keys_for_clue(
         need_g = '品质' in line or complete
         need_c = '品类' in line or complete
         need_p = complete
-        return _reveal_key_groups(n, need_o, need_g, need_c, need_p, dist, context), (
+        batch_round = round_no if _is_unrestricted_batch_reveal(line) else None
+        return _reveal_key_groups(n, need_o, need_g, need_c, need_p, dist, context, round_no=batch_round), (
             f'reveal_{n}_{"P" if need_p else ""}{"O" if need_o else ""}{"G" if need_g else ""}{"C" if need_c else ""}'
         ), True
 
@@ -1247,7 +1249,7 @@ def _partition_keys_for_clue(
 
 def _reveal_key_groups(
     n: int, need_o: bool, need_g: bool, need_c: bool, need_p: bool,
-    dist: ScenarioDistribution, context: VoiContext,
+    dist: ScenarioDistribution, context: VoiContext, *, round_no: int | None = None,
 ) -> list[list[object]] | None:
     est_unseen_items = max(0, round(float(dist.non_z_missing.mean() + dist.unseen_z_cells.mean()) / 3.2))
     unpriced_board = [
@@ -1268,13 +1270,17 @@ def _reveal_key_groups(
     tot_var = board_var + unseen_var
     if tot_var <= 0:
         return None
-    o_w = (0.22 if (need_g or need_c) else 0.12) if need_o else 0.0
+    early_batch = round_no in (1, 2) and dist.cells < 55 and n >= 3
+    o_w = (0.22 if (need_g or need_c or early_batch) else 0.12) if need_o else 0.0
     attr_r2 = 1.0 if need_p else min(0.84, o_w + (0.48 if need_g else 0.0) + (0.14 if need_c else 0.0))
     if unpriced_board:
         board_r2 = (len(unpriced_board) / pool_n) * (min(n, len(unpriced_board)) / len(unpriced_board)) * attr_r2 * (len(unpriced_board) / max(1, len(dist.sampled)))
     else:
         board_r2 = 0.0
     unseen_r2 = (hit * (est_unseen_items / pool_n) / max(1, est_unseen_items)) * attr_r2
+    if early_batch and n >= 4 and need_o and need_p:
+        # Exact prices also identify expensive unseen items in an early batch.
+        unseen_r2 = min(1.0, unseen_r2 * 1.12)
     resolved = max(0.01, min(0.95, (board_var * board_r2 + unseen_var * unseen_r2) / tot_var))
     std_v = float(np.std(context.values))
     if std_v <= 0:
@@ -1286,6 +1292,28 @@ def _reveal_key_groups(
         edges = np.quantile(obs, np.linspace(0, 1, 6))
         groups.append([int(np.searchsorted(edges[1:-1], x)) for x in obs])
     return groups
+
+
+def _is_unrestricted_batch_reveal(line: str) -> bool:
+    return bool(re.fullmatch(r'随机显示\d+件藏品的(?:轮廓|品质|品类|完整信息|完整情报|和|、|,|，)+', line))
+
+
+def _early_coverage_option_bonus(title: str, kind: str, dist: ScenarioDistribution,
+                                 context: VoiContext, round_no: int | None) -> int:
+    """Bounded early option value for unrestricted multi-item outline reveals."""
+    match = re.fullmatch(r'reveal_(\d+)_(P?O[G]?[C]?)', kind)
+    if (match is None or not _is_unrestricted_batch_reveal(clue_title_key(title))
+            or round_no not in (1, 2) or dist.cells >= 55
+            or context.bid_ceiling < STARTING_BID):
+        return 0
+    n, fields = int(match[1]), match[2]
+    if n < 4:
+        return 0
+    # Account only for still-unseen items, rather than rewarding already visible items.
+    unseen_items = max(0.0, float(dist.non_z_missing.mean() + dist.unseen_z_cells.mean()) / 3.2)
+    gain_cells = min(n * 3.0, unseen_items * 3.0, max(0.0, 75.0 - dist.cells))
+    per_cell = 1_200 if 'P' in fields else 800 if 'G' in fields or 'C' in fields else 600
+    return min(22_000, round(gain_cells * per_cell))
 
 
 def _pairing_option_bonus(
@@ -1336,7 +1364,8 @@ def evaluate_clue_voi(
     if dist.whole_value is not None or not dist.priced:
         return VoiEvaluation(title, 'unready', 0, -price, '盘面未具备线索估值前提', supported=False)
     ctx = context or build_voi_context(dist, catalog, cost)
-    keys, kind, supported = _partition_keys_for_clue(title, dist, board, known_facts, ctx, revealed_hv_fields)
+    keys, kind, supported = _partition_keys_for_clue(title, dist, board, known_facts, ctx, revealed_hv_fields,
+                                                    round_no=round_no)
     if not supported:
         return VoiEvaluation(title, kind, 0, -price, '暂未纳入 VOI 模型，沿用规则兜底', supported=False)
     if keys is None:
@@ -1349,10 +1378,16 @@ def evaluate_clue_voi(
             voi = _eval_reveal_partition(ctx, keys, dist, outline='outline' in reveal[1])
         else:
             voi = _eval_partition_cv(ctx, keys)
-    bonus = _pairing_option_bonus(title, voi, dist, known_facts, ctx, round_no)
-    voi += bonus
+    pairing_bonus = _pairing_option_bonus(title, voi, dist, known_facts, ctx, round_no)
+    coverage_bonus = _early_coverage_option_bonus(title, kind, dist, ctx, round_no)
+    voi += pairing_bonus + coverage_bonus
     net = voi - price
-    suffix = f'（含配对期权 +{bonus:,}）' if bonus > 0 else ''
+    components = []
+    if pairing_bonus:
+        components.append(f'配对期权 +{pairing_bonus:,}')
+    if coverage_bonus:
+        components.append(f'早期覆盖期权 +{coverage_bonus:,}')
+    suffix = f'（含{"、".join(components)}）' if components else ''
     return VoiEvaluation(title, kind, voi, net, f'VOI {voi:,}{suffix}，净值 {net:+,}', supported=True)
 
 

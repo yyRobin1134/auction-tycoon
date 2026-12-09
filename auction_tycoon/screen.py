@@ -12,6 +12,7 @@ RANGE = re.compile(rf'(?<![\d,.])({MONEY})(?:[-–—~至到])({MONEY})(?![\d,.]
 CATEGORIES = ('战术装备', '工业物资', '珠宝饰品', '音像文件', '收藏纪念', '日用服饰')
 GRADES = ('z', 's', 'a', 'b', 'c')
 SPEND_LABELS = ('本局投入', '本局花费', '总花费', '本局支出', '当前花费', '支出')
+SNIPE_TITLE = re.compile(r'^确认支付([\d,]+)进行抢拍\??$')
 
 
 def clean(text: str) -> str:
@@ -99,6 +100,12 @@ class View:
     bid_rejected: bool = False
     clue_cards: tuple[ClueCard, ...] = ()
     own_offer: int | None = None
+    snipe_button: tuple[int, int] | None = None
+    snipe_cost: int | None = None
+    snipe_confirm_button: tuple[int, int] | None = None
+    snipe_cancel_button: tuple[int, int] | None = None
+    snipe_modal_cost: int | None = None
+    snipe_modal: bool = False
 
 
 @dataclass(frozen=True)
@@ -321,9 +328,50 @@ def read_clue_cards(words: list[Text], phase: Phase, image, purchased: bool = Fa
     return tuple(cards)
 
 
-def read_view(raw_words: list[Text], image=None, read_highest=None, read_timer=None, read_spend=None) -> View:
+def _read_snipe_entry(words: list[Text], image) -> tuple[tuple[int, int] | None, int | None]:
+    height, width = image.shape[:2] if image is not None else (1080, 1920)
+    button = exact([word for word in words if word.y >= height * 900 / 1080], ('提前竞拍',))
+    if button is None or not button_is_lit(image, button.x, button.y):
+        return None, None
+    prices = [word for word in words if button.x - width * 420 / 1920 <= word.x < button.x
+              and abs(word.y - button.y) <= height * 45 / 1080]
+    return button.point, number(prices)
+
+
+def _read_snipe_modal(words: list[Text], image, evidence: Evidence, expecting_snipe: bool) -> View | None:
+    height, width = image.shape[:2] if image is not None else (1080, 1920)
+    middle = [word for word in words if width * .2 <= word.x <= width * .8 and height * .22 <= word.y <= height * .68]
+    prompts = [(y, text) for y, _, text in join_lines(middle)
+               if ('确认支付' in text and '进行抢拍' in text)
+               or (expecting_snipe and ('确认支付' in text or '进行抢拍' in text))]
+    if not prompts:
+        return None
+    if len(prompts) != 1:
+        return View('unknown', evidence, snipe_modal=True)
+    y, title = prompts[0]
+    row = sorted((word for word in middle if abs(word.y - y) <= 10), key=lambda word: word.x)
+    start = next((word for word in row if '确认支付' in word.value or word.value.startswith('确认')), row[0])
+    end = next((word for word in reversed(row) if '抢拍' in word.value), row[-1])
+    center = (start.x + end.x) / 2
+    below = [word for word in words if height * 60 / 1080 <= word.y - y <= height * 280 / 1080
+             and abs(word.x - center) <= width * .26]
+    cancel = exact([word for word in below if word.x < center], ('取消',))
+    confirm = exact([word for word in below if word.x > center], ('确认',))
+    match = SNIPE_TITLE.fullmatch(title)
+    balance = number(inside(words, 1510, 24, 1765, 92), ('余额', '竞拍硬币'))
+    spend = number(inside(words, 1250, 150, 1710, 220), SPEND_LABELS)
+    return View('unknown', evidence, spend=spend, balance=balance, snipe_modal=True,
+                snipe_cancel_button=cancel.point if cancel else None,
+                snipe_confirm_button=confirm.point if confirm else None,
+                snipe_modal_cost=amount(match[1]) if match else None)
+
+
+def read_view(raw_words: list[Text], image=None, read_highest=None, read_timer=None, read_spend=None, *,
+              expecting_snipe: bool = False) -> View:
     words = [Text(clean(word.value), word.x, word.y) for word in raw_words]
     evidence = evidence_from(words)
+    if (modal := _read_snipe_modal(words, image, evidence, expecting_snipe)) is not None:
+        return modal
     top = inside(words, 640, 12, 1315, 116)
     bottom = inside(words, 1135, 950, 1850, 1050)
     title = ''.join(word.value for word in sorted(top, key=lambda word: word.x))
@@ -400,6 +448,7 @@ def read_view(raw_words: list[Text], image=None, read_highest=None, read_timer=N
         return View('unknown', evidence, round_no, seconds, candidate_panel=True, detail_close=(1792, 67))
     proceed = exact(inside(bottom, 1480, 960, 1810, 1045), ('继续',)) if phase in ('buy', 'public') else None
     continue_button = proceed.point if proceed and button_is_lit(image, proceed.x, proceed.y) else None
+    snipe_button, snipe_cost = _read_snipe_entry(words, image) if phase in ('buy', 'public', 'clue') else (None, None)
     if phase in ('buy', 'clue'):
         purchases = None
         if phase == 'buy':
@@ -410,10 +459,11 @@ def read_view(raw_words: list[Text], image=None, read_highest=None, read_timer=N
         clues = () if purchases else read_clues(words, phase, image)
         return View(phase, evidence, round_no, seconds, spend, balance, clues, purchases=purchases,
                     open_clues=clue_button, continue_button=continue_button,
-                    clue_cards=read_clue_cards(words, phase, image, purchased=bool(purchases)))
+                    clue_cards=read_clue_cards(words, phase, image, purchased=bool(purchases)),
+                    snipe_button=snipe_button, snipe_cost=snipe_cost)
     if phase != 'final':
         return View(phase, evidence, round_no, seconds, spend, balance, open_clues=clue_button,
-                    continue_button=continue_button)
+                    continue_button=continue_button, snipe_button=snipe_button, snipe_cost=snipe_cost)
 
     minus = exact([word for word in controls if word.value.startswith('-') and amount(word.value[1:]) == BID_STEP],
                   ('-500,000', '-500000', '-50万'))

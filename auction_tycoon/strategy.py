@@ -9,6 +9,8 @@ STARTING_BID = 600_000
 BOARD_CAPACITY = 120
 MAX_FINAL_BIDS = 5
 FINAL_BID_BUFFER = 150_000
+MAX_SNIPE_FEE = 150_000
+SNIPE_MIN_PROFIT = 1_500_000
 
 
 def final_bid_window(remaining: int) -> int:
@@ -92,6 +94,7 @@ class Limits:
     bid_limit: int = 0
     profit: int = 500_000
     show_hud: bool = True
+    auto_snipe: bool = True
 
     def cap(self, evidence: Evidence, spend: int | None, balance: int | None) -> int | None:
         usable = evidence.bid_value()
@@ -99,6 +102,24 @@ class Limits:
             return None
         cap = max(0, min(balance, usable - max(ENTRY_FEE, spend) - self.profit))
         return min(cap, self.bid_limit) if self.bid_limit > 0 else cap
+
+
+def should_trigger_snipe(
+    *, round_no: int | None, board_cells: int, has_large_spread: bool, private_clue_wins: int,
+    bid_value: int | None, ev_cap: int | None, balance: int | None, snipe_cost: int | None,
+    spend: int | None, whole_total: int | None = None, exact_total: int = 0, auto_snipe: bool = True,
+) -> bool:
+    """Assess an early auction using fee-adjusted cap and independently supported value."""
+    if (not auto_snipe or round_no not in (2, 3) or not 0 < board_cells < 65
+            or has_large_spread or private_clue_wins < 1
+            or snipe_cost is None or not 0 < snipe_cost <= MAX_SNIPE_FEE
+            or ev_cap is None or ev_cap < 5_500_000 or spend is None or spend < 0
+            or balance is None or balance < ev_cap + snipe_cost + ENTRY_FEE):
+        return False
+    supported = bid_value or 0
+    if supported < 6_200_000 + snipe_cost and (whole_total or 0) < 8_500_000 and exact_total < 4_500_000:
+        return False
+    return max(supported, whole_total or 0, exact_total) - spend - snipe_cost - ENTRY_FEE - ev_cap >= SNIPE_MIN_PROFIT
 
 
 def clue_priority(text: str) -> int:

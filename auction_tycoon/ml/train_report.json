@@ -68,14 +68,28 @@
       }
     },
     "model_kb": 449.4,
-    "proto_kb": 135.3,
+    "proto_kb": 135.7,
     "deployment_probes": {
       "board_Z_1x2_1150000": {
         "match": true,
         "sim": 1.0,
         "margin": 0.6661
       }
-    }
+    },
+    "post_training_references": [
+      {
+        "grade": "Z",
+        "category": "战术装备",
+        "shape": [
+          2,
+          1
+        ],
+        "price": 1250000,
+        "source": "verified_zero_residual_settlement_crop",
+        "similarity": 1.0,
+        "margin": 0.5223
+      }
+    ]
   },
   "r2_calibrator": {
     "status": "trained",

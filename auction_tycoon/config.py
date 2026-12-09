@@ -31,6 +31,10 @@ class AuctionConfig(ApplicationConfig):
         return self.limits.show_hud
 
     @property
+    def auto_snipe(self) -> bool:
+        return self.limits.auto_snipe
+
+    @property
     def limits(self) -> Limits:
         defaults = Limits()
         values = {}
