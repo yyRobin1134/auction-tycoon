@@ -367,6 +367,8 @@ def _board_cohort_bounds(
 def validate_fact(fact: Fact, catalog: tuple['Collectible', ...],
                   board: tuple['BoardItem', ...] = (), facts: tuple[Fact, ...] = ()) -> str | None:
     """按图鉴上下限与已读盘面藏品约束校验线索数值，拒收千位拆断导致的异常读数。"""
+    if fact.value < 0:
+        return f'线索数值 {fact.value} 小于零'
     if not catalog or fact.metric in ('count', 'cells', 'complete', 'attrs_revealed', 'highest_grade'):
         return None
     if fact.metric == 'max_cells':

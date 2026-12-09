@@ -352,7 +352,8 @@ def calibrated_display_prediction(
     try:
         features = extract_board_features(dist, board, evidence.display_range, len(known_facts))
         delta = float(model.predict(features))
-        if not np.isfinite(delta):
+        # 超出正常模型范围的残差不参与校准。
+        if not np.isfinite(delta) or abs(delta) > 1.0:
             return raw, False
         multiplier = min(1.30, max(0.75, 1.0 + delta))
         reporting_evidence = replace(evidence, board_prediction=round(board.prediction * multiplier))

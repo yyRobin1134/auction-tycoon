@@ -199,7 +199,10 @@ def own_ranked_offer(words: list[Text], image) -> int | None:
 
 def red_outline(image) -> tuple[int, int] | None:
     x0, y0 = 267, 237
-    hsv = cv2.cvtColor(image[y0:913, x0:1080], cv2.COLOR_RGB2HSV)
+    roi = image[y0:913, x0:1080]
+    if roi.size == 0:
+        return None
+    hsv = cv2.cvtColor(roi, cv2.COLOR_RGB2HSV)
     hue, saturation, value = hsv.transpose(2, 0, 1)
     red = (((hue <= 9) | (hue >= 173)) & (saturation > 145) & (value > 80)).astype('uint8')
     _, _, stats, centers = cv2.connectedComponentsWithStats(red)

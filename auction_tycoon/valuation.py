@@ -560,8 +560,9 @@ def _open_scope_rates(
 def empty_board_mask(occupied: frozenset[tuple[int, int]]) -> np.ndarray:
     """生成 10x12 盘面上尚未被遮挡的空闲格布尔掩码。"""
     free = np.ones((BOARD_ROWS, BOARD_COLUMNS), dtype=bool)
-    for cell in occupied:
-        free[cell] = False
+    for row, column in occupied:
+        if 0 <= row < BOARD_ROWS and 0 <= column < BOARD_COLUMNS:
+            free[row, column] = False
     return free
 
 
@@ -1132,6 +1133,7 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                              catalog: tuple[Collectible, ...], *,
                              item_priors: ItemPriors | None = None) -> ScenarioDistribution:
     """Build bid-risk scenarios by default, or forecast scenarios with explicit item priors."""
+    facts = tuple(fact for fact in facts if fact.value >= 0)
     by_group: dict[tuple[str, str], dict[str, int]] = defaultdict(dict)
     known_item = 0
     for fact in facts:
