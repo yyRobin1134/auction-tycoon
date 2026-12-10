@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.data_paths import configured_data_path
+from tools.data_paths import configured_data_path, is_rich_tier_settlement, match_value_exclusions
 
 TRAIN_REPORT = ROOT / 'auction_tycoon' / 'ml' / 'train_report.json'
 LOG_ENTRY = re.compile(r'^\[([^\]]+)\]')
@@ -106,8 +106,17 @@ def health_lines(data_dir: Path, recent: int, log_file: Path | None = None,
     reconciled = sum(row.get('reconciled', row.get('residual') == 0) and row.get('residual') == 0
                      for row in settlements.values())
     match_count = len(settlements)
+    # Old diagnostic datasets may contain no recorded values at all. Preserve their
+    # historical reporting, label it, and never treat it as a rich-tier count.
+    legacy_values = bool(settlements) and all('blind_box_value' not in row for row in settlements.values())
+    rich = {stamp: row for stamp, row in settlements.items()
+            if row.get('reconciled', row.get('residual') == 0) and row.get('residual') == 0
+            and is_rich_tier_settlement(row)}
+    excluded = reconciled - len(rich)
     residuals = [f'{stamp} {row["residual"]:+,}' for stamp, row in settlements.items() if row.get('residual')]
     reconciliation = f'{match_count} 局，零差额率 {reconciled / match_count:.1%}' if match_count else '无结算数据'
+    if not legacy_values:
+        reconciliation += f'，富豪场零差额 {len(rich)} 局，排除低值或无效价值 {excluded} 局'
     if residuals:
         reconciliation += '，差额 ' + '、'.join(residuals)
     if bad_rows:
@@ -126,11 +135,19 @@ def health_lines(data_dir: Path, recent: int, log_file: Path | None = None,
             continue
         if result and result.get('ready'):
             matches.append((path.stem, match))
+    # Funds stay on all ready live matches; only pricing metrics use rich-tier rows.
     latest = matches[-recent:]
-    raw_all = summarize_accuracy(matches, 'prediction')
-    raw_recent = summarize_accuracy(latest, 'prediction')
-    display_all = summarize_accuracy(matches, 'display_prediction')
-    display_recent = summarize_accuracy(latest, 'display_prediction')
+    pricing_matches = matches if legacy_values else [
+        (stamp, match) for stamp, match in matches
+        if (stamp in rich if dataset.is_file() else
+            (match['settlement'].get('reconciled') and match['settlement'].get('residual') == 0
+             and is_rich_tier_settlement(match['settlement'])))
+    ]
+    pricing_latest = pricing_matches[-recent:]
+    raw_all = summarize_accuracy(pricing_matches, 'prediction')
+    raw_recent = summarize_accuracy(pricing_latest, 'prediction')
+    display_all = summarize_accuracy(pricing_matches, 'display_prediction')
+    display_recent = summarize_accuracy(pricing_latest, 'display_prediction')
     accuracy_warn = bad_matches or not raw_recent[0] or not display_recent[0] or any(
         stats[1] > .25 or abs(stats[2]) > .08 for stats in (raw_recent, display_recent)
     )
@@ -138,6 +155,12 @@ def health_lines(data_dir: Path, recent: int, log_file: Path | None = None,
         f'原始全量 {format_accuracy(raw_all)}，近 {recent} 局 {format_accuracy(raw_recent)}'
         f'｜展示（含启用时的 R2）全量 {format_accuracy(display_all)}，近 {recent} 局 {format_accuracy(display_recent)}'
     )
+    if legacy_values:
+        accuracy += '，旧数据缺少结算价值，沿用原始口径'
+    else:
+        match_exclusions = match_value_exclusions(data_dir)
+        accuracy += (f'，富豪场口径（排除可用对局 {len(matches) - len(pricing_matches)} 局；'
+                     f'原始对局低值 {match_exclusions["match_files_low_value"]} 局）')
     if bad_matches:
         accuracy += f'，跳过坏对局 {bad_matches} 个'
 
@@ -164,9 +187,11 @@ def health_lines(data_dir: Path, recent: int, log_file: Path | None = None,
     if trained is None or not match_count:
         training_status, training = 'WARN', '缺少训练基线或结算数据'
     else:
-        added = reconciled - trained
+        current = reconciled if legacy_values else len(rich)
+        added = current - trained
         training_status = 'WARN' if added >= 20 or added < 0 else 'OK'
-        training = f'训练时已对账 {trained} 局，当前 {reconciled} 局'
+        training = f'训练时已对账 {trained} 局，当前 {current} 局'
+        training += '（旧数据口径）' if legacy_values else f'（富豪场，排除 {excluded} 局）'
         if added < 0:
             training += '，当前记录少于训练基线'
         else:

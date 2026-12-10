@@ -49,7 +49,11 @@ FEATURE_NAMES: tuple[str, ...] = (
     'disp_high_ratio',
 )
 R2_DELTA_LIMIT = 0.22
-R2_FEATURE_REVISION = 'expected_grade_cells_v1'
+R2_FEATURE_REVISION = 'rich_display_v2'
+R2_FEATURE_NAMES = FEATURE_NAMES + (
+    'risk_prediction_ratio', 'risk_bid_ratio', 'z_value_ratio', 's_value_ratio', 'seen_z_count',
+    's_value_per_cell', 'premium_spread_ratio', 'unseen_density_ratio', 'accounted_grades_ratio',
+)
 
 
 def residual_trust(dist: ScenarioDistribution) -> tuple[float, float]:
@@ -57,11 +61,18 @@ def residual_trust(dist: ScenarioDistribution) -> tuple[float, float]:
     coverage = min(1.0, max(0.35, (dist.cells - 20) / 45.0))
     multiple_z = sum(item.grade == 'Z' for item in dist.sampled) >= 2
     positive = coverage * (0.65 if dist.inferred >= 4 else 1.0)
+    negative = coverage * (0.65 if multiple_z else 1.0)
     single, joint = dist.premium_range, dist.premium_joint_range
     if ((single is not None and single[3] - single[2] >= 1_500_000)
             or (joint is not None and joint[1] - joint[0] >= 1_500_000)):
         positive = min(positive, 0.50)
-    return positive, coverage * (0.65 if multiple_z else 1.0)
+    closed = dist.cells >= 85 and len(dist.complete_categories) + len(dist.complete_grades) >= 3
+    if not closed and dist.inferred <= 1 and dist.priced:
+        projected = float(dist.weights @ dist.projected)
+        unseen = float(dist.weights @ (dist.projected - dist.modeled))
+        closed = projected > 0 and unseen / projected < 0.08
+    trust = 0.45 if closed else 1.0
+    return positive * trust, negative * trust
 
 
 def select_ort_providers() -> list[str]:
@@ -152,6 +163,28 @@ def extract_board_features(
         min(3.0, d_low),
         min(5.0, d_high),
     ], dtype=np.float32)
+
+
+def extract_r2_features(
+    dist: ScenarioDistribution, board: BoardValue, display_range: tuple[int, int] | None,
+    facts_count: int, risk_evidence: Evidence | None,
+) -> np.ndarray:
+    features = extract_board_features(dist, board, display_range, facts_count)
+    weights = dist.weights / (float(dist.weights.sum()) or 1.0)
+    scale = max(100_000, board.prediction or 0)
+    s_mask, z_mask = dist.qualities == 'S', dist.qualities == 'Z'
+    z_value = float((z_mask * dist.corrected).sum(axis=1) @ weights) / scale
+    s_value = float((s_mask * dist.corrected).sum(axis=1) @ weights) / scale
+    s_cells = float((s_mask * dist.item_cells).sum(axis=1) @ weights)
+    single, joint = dist.premium_range, dist.premium_joint_range
+    spread = max(single[3] - single[2] if single else 0, joint[1] - joint[0] if joint else 0)
+    risk_prediction = risk_evidence.board_prediction if risk_evidence else board.prediction
+    risk_bid = risk_evidence.board_bid_value if risk_evidence else board.bid_value
+    return np.concatenate((features, [
+        (risk_prediction or 0) / scale, (risk_bid or 0) / scale, z_value, s_value,
+        sum(item.grade == 'Z' for item in dist.sampled) / 4, s_value / max(1, s_cells) * 25,
+        spread / scale, dist.non_z_density / 75_000, len(dist.accounted_grades) / 5,
+    ]))
 
 
 def preprocess_crop_tensor(rgb_crops: list[np.ndarray], size: int = 64) -> np.ndarray:
@@ -315,7 +348,8 @@ class LocalAiBundle:
                 continue
             try:
                 cmeta = json.loads(meta_file.read_text(encoding='utf-8'))
-                if cmeta.get('feature_revision') != R2_FEATURE_REVISION:
+                if (cmeta.get('feature_revision') != R2_FEATURE_REVISION
+                        or cmeta.get('features') != list(R2_FEATURE_NAMES)):
                     continue
                 # 表格微模型按 R5 策略固定放 CPU，避免 <1ms 推理被显存传输拖慢。
                 sess = _ort.InferenceSession(str(model_file), providers=['CPUExecutionProvider'])
@@ -376,7 +410,7 @@ def calibrated_display_prediction(
     if lower > board.upper:
         return max(risk_estimate[1], risk_floor) if risk_estimate else raw, False
     try:
-        features = extract_board_features(dist, board, evidence.display_range, len(known_facts))
+        features = extract_r2_features(dist, board, evidence.display_range, len(known_facts), risk_evidence)
         delta = float(model.predict(features))
         # 超出正常模型范围的残差不参与校准。
         if not np.isfinite(delta) or abs(delta) > 1.0:

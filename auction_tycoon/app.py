@@ -36,7 +36,8 @@ from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, SNIPE_MIN_PROFIT, ST
                        should_trigger_snipe)
 from .valuation import (EARLY_RIVAL_SIGNAL_MIN_BID, RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution,
                         estimate_board, highest_outline_candidates, highest_value_candidates, load_catalog,
-                        possible_highest_grades, simulate_board_scenarios, summarize_distribution)
+                        possible_highest_grades, rival_display_estimate, simulate_board_scenarios,
+                        summarize_distribution)
 
 
 def _log_valuation_detail(message: str, *args) -> None:
@@ -554,8 +555,10 @@ class AuctionApp(ZApplication):
                         self.hud_rival_signal = True
                         low = updated_ev.estimate()[0]
                         self.hud_valuation = replace(
-                            self.hud_valuation, prediction=posterior, raw_prediction=None, r2_used=False,
-                            low=low, upper=max(posterior, self.board_value.upper or 0),
+                            self.hud_valuation, prediction=posterior,
+                            raw_prediction=self._rival_display_raw_prediction,
+                            r2_used=self._rival_display_r2_used,
+                            low=low, upper=self._rival_display_upper,
                         )
                 self.handle_final(fast_view, previous, captured_at)
                 return self.round_wait(wait_round_time=0.035)
@@ -1022,14 +1025,70 @@ class AuctionApp(ZApplication):
         self.revealed_observations = checked
         return tuple(updated)
 
+    def _display_forecast(self, view: View) -> tuple[ScenarioDistribution | None, BoardValue, Evidence]:
+        """Cache the display-only simulation; the decision distribution is never changed."""
+        raw = getattr(self, 'scenario_dist', None)
+        board = self.board_value
+        forecast = raw
+        if raw is None:
+            return forecast, board, view.evidence
+        if raw.priced and raw.whole_value is None and board.whole_total is None:
+            cached = getattr(self, 'report_forecast', None)
+            if cached is None or cached[0] is not raw:
+                forecast = simulate_board_scenarios(self.board, self.known_facts, self.catalog,
+                                                     item_priors=load_item_priors())
+                board = summarize_distribution(forecast)
+                self.report_forecast = (raw, board, forecast)
+            else:
+                _, board, forecast = cached
+        else:
+            board = summarize_distribution(raw)
+        evidence = replace(
+            view.evidence, board_low=board.low, board_prediction=board.prediction,
+            board_bid_value=board.bid_value, board_supported_prediction=board.supported_prediction,
+            final_bid_buffer_allowed=qualifies_for_final_bid_buffer(board),
+        )
+        return forecast, board, evidence
+
     def _rival_display_prediction(self, view: View) -> int | None:
-        dist, board = getattr(self, 'scenario_dist', None), self.board_value
-        if (view.phase == 'final' and getattr(self, 'reweighted_rival_highest', None)
-                and dist is not None and board is not None and board.prediction is not None
-                and board.prediction != summarize_distribution(dist).prediction):
-            estimate = view.evidence.estimate()
-            return max(board.prediction, estimate[0]) if estimate is not None else board.prediction
-        return None
+        self._rival_display_raw_prediction = None
+        self._rival_display_r2_used = False
+        self._rival_display_upper = None
+        raw, rival = getattr(self, 'scenario_dist', None), getattr(self, 'reweighted_rival_highest', None)
+        if (view.phase != 'final' or raw is None or self.board_value is None or not rival
+                or view.evidence.whole_total is not None):
+            return None
+        early = (getattr(self, 'reconciled_live_count', 0) >= 15
+                 and getattr(self.recorder, 'early_final', False))
+        bids = getattr(self.recorder, 'rival_bids', ())
+        jump = any((b['amount'] - a['amount']) >= 2 * BID_STEP for a, b in zip(bids, bids[1:]))
+        forecast, board, evidence = self._display_forecast(view)
+        if forecast is None:
+            return None
+        base, r2_used = calibrated_display_prediction(evidence, board, forecast, self.known_facts,
+                                                       getattr(self, 'local_ai', None),
+                                                       risk_evidence=self._display_risk_evidence(view))
+        if base is None:
+            return None
+        low = (view.evidence.estimate() or (0, 0))[0]
+        result = rival_display_estimate(forecast, board, base, rival, early_final=early, has_large_jump=jump,
+                                        display_floor=low)
+        if result is None:
+            return None
+        prediction, self._rival_display_upper = result
+        self._rival_display_r2_used = r2_used
+        raw_estimate = evidence.estimate()
+        self._rival_display_raw_prediction = raw_estimate[1] if raw_estimate else None
+        return prediction
+
+    def _display_risk_evidence(self, view: View) -> Evidence:
+        raw = getattr(self, 'scenario_dist', None)
+        if view.phase != 'final' or not getattr(self, 'reweighted_rival_highest', None) or raw is None:
+            return view.evidence
+        risk = summarize_distribution(raw)
+        return replace(view.evidence, board_low=risk.low, board_prediction=risk.prediction,
+                       board_bid_value=risk.bid_value, board_supported_prediction=risk.supported_prediction,
+                       final_bid_buffer_allowed=qualifies_for_final_bid_buffer(risk))
 
     def report_valuation(self, view: View) -> None:
         board = self.board_value
@@ -1040,30 +1099,17 @@ class AuctionApp(ZApplication):
             if view.phase != 'final':
                 self._publish_hud(view, '等待读取估值')
             return
-        raw_dist = getattr(self, 'scenario_dist', None)
         posterior = self._rival_display_prediction(view)
         self.hud_rival_signal = posterior is not None
-        forecast, forecast_board, forecast_evidence = raw_dist, board, view.evidence
-        if posterior is None and raw_dist is not None and raw_dist.priced and raw_dist.whole_value is None and board.whole_total is None:
-            cached = getattr(self, 'report_forecast', None)
-            if cached is None or cached[0] is not raw_dist:
-                forecast = simulate_board_scenarios(self.board, self.known_facts, self.catalog,
-                                                     item_priors=load_item_priors())
-                forecast_board = summarize_distribution(forecast)
-                self.report_forecast = (raw_dist, forecast_board, forecast)
-            else:
-                _, forecast_board, forecast = cached
-            forecast_evidence = replace(
-                view.evidence, board_low=forecast_board.low, board_prediction=forecast_board.prediction,
-                board_bid_value=forecast_board.bid_value, board_supported_prediction=forecast_board.supported_prediction,
-                final_bid_buffer_allowed=qualifies_for_final_bid_buffer(forecast_board),
-            )
-        display_prediction, calibrated = (posterior, False) if posterior is not None else calibrated_display_prediction(
+        forecast, forecast_board, forecast_evidence = self._display_forecast(view)
+        display_prediction, calibrated = (posterior, self._rival_display_r2_used) if posterior is not None else calibrated_display_prediction(
             forecast_evidence, forecast_board, forecast, self.known_facts,
-            getattr(self, 'local_ai', None), risk_evidence=view.evidence,
+            getattr(self, 'local_ai', None), risk_evidence=self._display_risk_evidence(view),
         )
-        display_estimate = (estimate[0], display_prediction if display_prediction is not None else estimate[1])
-        upper = max(display_estimate[1], forecast_board.upper or 0)
+        display_estimate = (estimate[0], max(estimate[0], display_prediction
+                                             if display_prediction is not None else estimate[1]))
+        upper = (self._rival_display_upper if posterior is not None
+                 else max(display_estimate[1], forecast_board.upper or 0))
         raw_forecast = forecast_evidence.estimate() if calibrated else None
         z_count = sum(item.grade == 'Z' for item in self.board)
         facts = len(self.known_facts)
@@ -1093,7 +1139,9 @@ class AuctionApp(ZApplication):
         )
         grades = '，'.join(f'{grade}级{cells}格' for grade, cells in board.grade_cells) or '品质未揭示'
         groups = '，'.join(f'{name}{count}件' for name, count in categories) or '暂无'
-        raw_label = f'（原{format_hud_amount(self.hud_valuation.raw_prediction)} R2）' if calibrated else ''
+        raw_label = (f'（原{format_hud_amount(self.hud_valuation.raw_prediction)} R2'
+                     f'{" + 对手信号" if posterior is not None else ""}）') if calibrated else (
+                         '（含对手信号）' if posterior is not None else '')
         log.info('【估价】预测 %s%s｜保守 %s｜较高 %s｜%d 格 %dZ（线索 %d 条）',
                  format_hud_amount(display_estimate[1]), raw_label, format_hud_amount(estimate[0]),
                  format_hud_amount(upper), board.cells, z_count, facts)

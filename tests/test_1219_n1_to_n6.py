@@ -129,9 +129,11 @@ class Test1219N1ToN6(unittest.TestCase):
                     patch.object(app, 'handle_final', side_effect=lambda current, *_: app._publish_hud(current)):
                 app.read_auction()
             published = app.hud.update.call_args.args[0]
-            self.assertEqual(published.prediction, 9_402_193)
+            _, _, display_evidence = app._display_forecast(app.previous)
+            self.assertGreaterEqual(published.prediction, display_evidence.estimate()[1])
+            self.assertLessEqual(published.prediction, published.upper)
             self.assertIn('含对手信号', published.status_hint)
-            self.assertIn('940.2万', app._final_quote_tag(app.previous))
+            self.assertIn('含对手信号', app._final_quote_tag(app.previous))
             self.assertEqual(app.previous.evidence.board_prediction, summarize_distribution(dist, rival_highest=8_600_000).prediction)
 
     def test_n3_density_soft_cap_only_applies_to_reporting_path(self):

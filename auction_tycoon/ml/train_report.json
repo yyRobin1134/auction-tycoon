@@ -90,24 +90,30 @@
   "r2_calibrator": {
     "status": "trained",
     "model_kind": "averaged_regularized_display_linear",
-    "feature_revision": "expected_grade_cells_v1",
+    "feature_revision": "rich_display_v2",
     "train_scope": "pure_live",
     "cv_passed": true,
     "live_switch_ready": true,
-    "snapshots": 90,
-    "unique_matches": 90,
-    "pure_live_snapshots": 90,
-    "pure_live_matches": 90,
-    "oof_base_mape": 0.2175,
-    "oof_cal_mape": 0.2014,
-    "oof_bias": -0.0075,
-    "mape_delta": -0.0161,
+    "snapshots": 91,
+    "unique_matches": 91,
+    "pure_live_snapshots": 91,
+    "pure_live_matches": 91,
+    "oof_base_mape": 0.2156,
+    "oof_cal_mape": 0.201,
+    "oof_bias": 0.0155,
+    "mape_delta": -0.0145,
     "regularization": [
-      0.006,
-      0.01
+      0.04,
+      0.004,
+      0.013
     ],
-    "train_seconds": 2.49,
-    "model_kb": 0.3
+    "error_powers": [
+      1.0,
+      1.7,
+      1.7
+    ],
+    "train_seconds": 2.71,
+    "model_kb": 0.4
   },
   "r3_rival": {
     "status": "trained",
@@ -119,38 +125,52 @@
     ],
     "cv_passed": true,
     "live_switch_ready": false,
-    "samples": 90,
-    "oof_mae_ratio": 0.196,
-    "baseline_mean_mae": 0.2029,
-    "mae_delta": -0.0069,
+    "samples": 91,
+    "oof_mae_ratio": 0.1949,
+    "baseline_mean_mae": 0.2019,
+    "mae_delta": -0.007,
     "sim_gate": {
       "evaluated": true,
-      "bidtime_base_mae": 0.2029,
-      "bidtime_oof_mae": 0.196,
-      "base_profit": 20640563,
-      "oof_profit": 20640563,
+      "bidtime_base_mae": 0.2019,
+      "bidtime_oof_mae": 0.1949,
+      "base_profit": 20513563,
+      "oof_profit": 20513563,
       "oof_unsafe": 0,
       "oof_max_loss": 176000,
       "base_max_loss": 176000
     },
     "model_kb": 0.3
   },
-  "reconciled_live_count": 91,
+  "reconciled_live_count": 92,
+  "settlement_counts": {
+    "reconciled_total": 92,
+    "rich_tier": 92,
+    "excluded_low_value": 0,
+    "excluded_invalid_value": 0,
+    "match_files_low_value": 1,
+    "match_files_invalid_value": 0
+  },
   "forecast_oof": {
     "uniform": {
-      "cases": 90,
-      "mape": 0.22425030865516307,
-      "bias": 0.0315017253043224,
+      "cases": 91,
+      "mape": 0.22870997550659936,
+      "bias": 0.048147002140396196,
       "density_gt_90000": 0,
       "density_gt_65000": 26,
-      "high_coverage_cases": 46,
-      "high_coverage_cell_bias": -0.2608695652173913,
-      "high_coverage_cell_mae": 5.608695652173913,
+      "high_coverage_cases": 47,
+      "high_coverage_cell_bias": -0.19148936170212766,
+      "high_coverage_cell_mae": 5.553191489361702,
       "cohorts": {
         "low_coverage": {
           "cases": 11,
-          "mape": 0.27097979904389496,
-          "bias": 0.02403092185043523,
+          "mape": 0.31156452528377465,
+          "bias": 0.18129182374900113,
+          "max_density": 77716
+        },
+        "under_40": {
+          "cases": 11,
+          "mape": 0.31156452528377465,
+          "bias": 0.18129182374900113,
           "max_density": 77716
         },
         "mid_coverage": {
@@ -160,118 +180,901 @@
           "max_density": 74643
         },
         "one_seen_z": {
-          "cases": 22,
-          "mape": 0.27250761196745904,
-          "bias": 0.07828176928508429,
+          "cases": 23,
+          "mape": 0.27647347857448656,
+          "bias": 0.07472284613941625,
           "max_density": 73766
         }
       }
     },
     "oof": {
-      "cases": 90,
-      "mape": 0.22234976658868225,
-      "bias": 0.028230581713277778,
+      "cases": 91,
+      "mape": 0.22713027063010002,
+      "bias": 0.0457892661308471,
       "density_gt_90000": 0,
       "density_gt_65000": 27,
-      "high_coverage_cases": 46,
-      "high_coverage_cell_bias": -0.30434782608695654,
-      "high_coverage_cell_mae": 5.695652173913044,
+      "high_coverage_cases": 47,
+      "high_coverage_cell_bias": -0.2127659574468085,
+      "high_coverage_cell_mae": 5.617021276595745,
       "cohorts": {
         "low_coverage": {
           "cases": 11,
-          "mape": 0.2620727571814887,
-          "bias": 0.007614125253779464,
-          "max_density": 77665
+          "mape": 0.30403545712126884,
+          "bias": 0.16578630311537426,
+          "max_density": 77703
+        },
+        "under_40": {
+          "cases": 11,
+          "mape": 0.30403545712126884,
+          "bias": 0.16578630311537426,
+          "max_density": 77703
         },
         "mid_coverage": {
           "cases": 29,
-          "mape": 0.23546568313222505,
-          "bias": 0.10503768882940949,
+          "mape": 0.236040081768143,
+          "bias": 0.10558454130180078,
           "max_density": 75000
         },
         "one_seen_z": {
-          "cases": 22,
-          "mape": 0.2809581239747887,
-          "bias": 0.07728289663857717,
-          "max_density": 73803
+          "cases": 23,
+          "mape": 0.2834679027470994,
+          "bias": 0.0747094974795628,
+          "max_density": 73807
         }
       }
     },
+    "exclusions": {
+      "reconciled_total": 92,
+      "rich_tier": 92,
+      "excluded_low_value": 0,
+      "excluded_invalid_value": 0,
+      "match_files_low_value": 1,
+      "match_files_invalid_value": 0,
+      "excluded_invalid_items": 0
+    },
+    "fold_outcomes": [
+      {
+        "fold": 1,
+        "oof": {
+          "cases": 19,
+          "mape": 0.26584454494166715,
+          "bias": 0.11218411289216569,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": -0.7777777777777778,
+          "high_coverage_cell_mae": 4.111111111111111,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 1,
+              "mape": 0.15757640475834525,
+              "bias": 0.15757640475834525,
+              "max_density": 29551
+            },
+            "under_40": {
+              "cases": 1,
+              "mape": 0.15757640475834525,
+              "bias": 0.15757640475834525,
+              "max_density": 29551
+            },
+            "mid_coverage": {
+              "cases": 7,
+              "mape": 0.23381117352392916,
+              "bias": 0.15151135109405103,
+              "max_density": 75000
+            },
+            "one_seen_z": {
+              "cases": 5,
+              "mape": 0.43607917110318883,
+              "bias": 0.3641195728195715,
+              "max_density": 67304
+            }
+          }
+        },
+        "raw_display": {
+          "cases": 19,
+          "mape": 0.2637791786241281,
+          "bias": 0.11306807293578301,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": -0.7777777777777778,
+          "high_coverage_cell_mae": 4.111111111111111,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 1,
+              "mape": 0.15757640475834525,
+              "bias": 0.15757640475834525,
+              "max_density": 29551
+            },
+            "under_40": {
+              "cases": 1,
+              "mape": 0.15757640475834525,
+              "bias": 0.15757640475834525,
+              "max_density": 29551
+            },
+            "mid_coverage": {
+              "cases": 7,
+              "mape": 0.23381117352392916,
+              "bias": 0.15151135109405103,
+              "max_density": 75000
+            },
+            "one_seen_z": {
+              "cases": 5,
+              "mape": 0.43607917110318883,
+              "bias": 0.3641195728195715,
+              "max_density": 67304
+            }
+          }
+        },
+        "calibrated_display": {
+          "cases": 19,
+          "mape": 0.19271583742166518,
+          "bias": 0.07383999261568892,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": -0.7777777777777778,
+          "high_coverage_cell_mae": 4.111111111111111,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 1,
+              "mape": 0.10328983619161523,
+              "bias": 0.10328983619161523,
+              "max_density": 29551
+            },
+            "under_40": {
+              "cases": 1,
+              "mape": 0.10328983619161523,
+              "bias": 0.10328983619161523,
+              "max_density": 29551
+            },
+            "mid_coverage": {
+              "cases": 7,
+              "mape": 0.12605007347512914,
+              "bias": 0.07229317183143248,
+              "max_density": 75000
+            },
+            "one_seen_z": {
+              "cases": 5,
+              "mape": 0.26941735410030604,
+              "bias": 0.23130173984926783,
+              "max_density": 67304
+            }
+          }
+        },
+        "final_display": {
+          "cases": 19,
+          "mape": 0.2020392415540063,
+          "bias": 0.09669504471796443,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": -0.7777777777777778,
+          "high_coverage_cell_mae": 4.111111111111111,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 1,
+              "mape": 0.12998440937146274,
+              "bias": 0.12998440937146274,
+              "max_density": 29551
+            },
+            "under_40": {
+              "cases": 1,
+              "mape": 0.12998440937146274,
+              "bias": 0.12998440937146274,
+              "max_density": 29551
+            },
+            "mid_coverage": {
+              "cases": 7,
+              "mape": 0.13756652624469615,
+              "bias": 0.09025083215263378,
+              "max_density": 75000
+            },
+            "one_seen_z": {
+              "cases": 5,
+              "mape": 0.28088020515962275,
+              "bias": 0.2680965130961672,
+              "max_density": 67304
+            }
+          }
+        }
+      },
+      {
+        "fold": 2,
+        "oof": {
+          "cases": 18,
+          "mape": 0.2213538403588111,
+          "bias": 0.061093648701458454,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 8,
+          "high_coverage_cell_bias": -0.5,
+          "high_coverage_cell_mae": 7.25,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 5,
+              "mape": 0.22377861656378034,
+              "bias": 0.01267956985220745,
+              "max_density": 77703
+            },
+            "under_40": {
+              "cases": 5,
+              "mape": 0.22377861656378034,
+              "bias": 0.01267956985220745,
+              "max_density": 77703
+            },
+            "mid_coverage": {
+              "cases": 4,
+              "mape": 0.25984137016368214,
+              "bias": 0.1775590175310943,
+              "max_density": 73079
+            },
+            "one_seen_z": {
+              "cases": 2,
+              "mape": 0.2597865739033919,
+              "bias": 0.20201318183290728,
+              "max_density": 50257
+            }
+          }
+        },
+        "raw_display": {
+          "cases": 18,
+          "mape": 0.2180786879408181,
+          "bias": -0.0013140284405451662,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 8,
+          "high_coverage_cell_bias": -0.5,
+          "high_coverage_cell_mae": 7.25,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 5,
+              "mape": 0.2119880678590056,
+              "bias": -0.2119880678590056,
+              "max_density": 77703
+            },
+            "under_40": {
+              "cases": 5,
+              "mape": 0.2119880678590056,
+              "bias": -0.2119880678590056,
+              "max_density": 77703
+            },
+            "mid_coverage": {
+              "cases": 4,
+              "mape": 0.25984137016368214,
+              "bias": 0.1775590175310943,
+              "max_density": 73079
+            },
+            "one_seen_z": {
+              "cases": 2,
+              "mape": 0.2597865739033919,
+              "bias": 0.20201318183290728,
+              "max_density": 50257
+            }
+          }
+        },
+        "calibrated_display": {
+          "cases": 18,
+          "mape": 0.17752030209645964,
+          "bias": -0.04047166423461363,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 8,
+          "high_coverage_cell_bias": -0.5,
+          "high_coverage_cell_mae": 7.25,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 5,
+              "mape": 0.21057377007016603,
+              "bias": -0.21057377007016603,
+              "max_density": 77703
+            },
+            "under_40": {
+              "cases": 5,
+              "mape": 0.21057377007016603,
+              "bias": -0.21057377007016603,
+              "max_density": 77703
+            },
+            "mid_coverage": {
+              "cases": 4,
+              "mape": 0.17011572112441217,
+              "bias": 0.09113845957412023,
+              "max_density": 73079
+            },
+            "one_seen_z": {
+              "cases": 2,
+              "mape": 0.20194911740382493,
+              "bias": 0.05089525543613037,
+              "max_density": 50257
+            }
+          }
+        },
+        "final_display": {
+          "cases": 18,
+          "mape": 0.17451434434856966,
+          "bias": -0.023218313936775006,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 8,
+          "high_coverage_cell_bias": -0.5,
+          "high_coverage_cell_mae": 7.25,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 5,
+              "mape": 0.1979276060022615,
+              "bias": -0.19751599444009274,
+              "max_density": 77703
+            },
+            "under_40": {
+              "cases": 5,
+              "mape": 0.1979276060022615,
+              "bias": -0.19751599444009274,
+              "max_density": 77703
+            },
+            "mid_coverage": {
+              "cases": 4,
+              "mape": 0.18023022693708773,
+              "bias": 0.12205645618143442,
+              "max_density": 73079
+            },
+            "one_seen_z": {
+              "cases": 2,
+              "mape": 0.20194911740382493,
+              "bias": 0.05089525543613037,
+              "max_density": 50257
+            }
+          }
+        }
+      },
+      {
+        "fold": 3,
+        "oof": {
+          "cases": 18,
+          "mape": 0.21983834024373328,
+          "bias": 0.029267603258570203,
+          "density_gt_90000": 0,
+          "density_gt_65000": 6,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": 0.1111111111111111,
+          "high_coverage_cell_mae": 6.111111111111111,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 3,
+              "mape": 0.3101061872619071,
+              "bias": 0.1550243670929151,
+              "max_density": 61576
+            },
+            "under_40": {
+              "cases": 3,
+              "mape": 0.3101061872619071,
+              "bias": 0.1550243670929151,
+              "max_density": 61576
+            },
+            "mid_coverage": {
+              "cases": 5,
+              "mape": 0.21814396267409092,
+              "bias": 0.13853996742923438,
+              "max_density": 73445
+            },
+            "one_seen_z": {
+              "cases": 6,
+              "mape": 0.2981616048609019,
+              "bias": -0.03428018639775107,
+              "max_density": 73359
+            }
+          }
+        },
+        "raw_display": {
+          "cases": 18,
+          "mape": 0.2187065042135371,
+          "bias": 0.008674461539109227,
+          "density_gt_90000": 0,
+          "density_gt_65000": 6,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": 0.1111111111111111,
+          "high_coverage_cell_mae": 6.111111111111111,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 3,
+              "mape": 0.25274764046602427,
+              "bias": 0.09766582029703226,
+              "max_density": 61576
+            },
+            "under_40": {
+              "cases": 3,
+              "mape": 0.25274764046602427,
+              "bias": 0.09766582029703226,
+              "max_density": 61576
+            },
+            "mid_coverage": {
+              "cases": 5,
+              "mape": 0.21345413080223768,
+              "bias": 0.13385013555738118,
+              "max_density": 73445
+            },
+            "one_seen_z": {
+              "cases": 6,
+              "mape": 0.2981616048609019,
+              "bias": -0.03428018639775107,
+              "max_density": 73359
+            }
+          }
+        },
+        "calibrated_display": {
+          "cases": 18,
+          "mape": 0.21673975131296272,
+          "bias": 0.004566616925033141,
+          "density_gt_90000": 0,
+          "density_gt_65000": 6,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": 0.1111111111111111,
+          "high_coverage_cell_mae": 6.111111111111111,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 3,
+              "mape": 0.23884778769119208,
+              "bias": 0.12315798826555381,
+              "max_density": 61576
+            },
+            "under_40": {
+              "cases": 3,
+              "mape": 0.23884778769119208,
+              "bias": 0.12315798826555381,
+              "max_density": 61576
+            },
+            "mid_coverage": {
+              "cases": 5,
+              "mape": 0.2375338469706783,
+              "bias": 0.1378080086329177,
+              "max_density": 73445
+            },
+            "one_seen_z": {
+              "cases": 6,
+              "mape": 0.31958209572541624,
+              "bias": -0.05337730656360156,
+              "max_density": 73359
+            }
+          }
+        },
+        "final_display": {
+          "cases": 18,
+          "mape": 0.20983373288891766,
+          "bias": 0.021558597573838385,
+          "density_gt_90000": 0,
+          "density_gt_65000": 6,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": 0.1111111111111111,
+          "high_coverage_cell_mae": 6.111111111111111,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 3,
+              "mape": 0.2608839374046194,
+              "bias": 0.14519413797898112,
+              "max_density": 61576
+            },
+            "under_40": {
+              "cases": 3,
+              "mape": 0.2608839374046194,
+              "bias": 0.14519413797898112,
+              "max_density": 61576
+            },
+            "mid_coverage": {
+              "cases": 5,
+              "mape": 0.23030320773636964,
+              "bias": 0.15195621980519805,
+              "max_density": 73445
+            },
+            "one_seen_z": {
+              "cases": 6,
+              "mape": 0.3223878277081293,
+              "bias": -0.04343127970903266,
+              "max_density": 73359
+            }
+          }
+        }
+      },
+      {
+        "fold": 4,
+        "oof": {
+          "cases": 18,
+          "mape": 0.20101816124501665,
+          "bias": -0.007311141767581787,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 12,
+          "high_coverage_cell_bias": -1.0,
+          "high_coverage_cell_mae": 4.833333333333333,
+          "cohorts": {
+            "mid_coverage": {
+              "cases": 7,
+              "mape": 0.250913730075594,
+              "bias": 0.07163782740137717,
+              "max_density": 73807
+            },
+            "one_seen_z": {
+              "cases": 3,
+              "mape": 0.10415414923503925,
+              "bias": -0.10415414923503925,
+              "max_density": 73807
+            },
+            "under_40": {
+              "cases": 0,
+              "mape": null,
+              "bias": null
+            }
+          }
+        },
+        "raw_display": {
+          "cases": 18,
+          "mape": 0.20101816124501665,
+          "bias": -0.007311141767581787,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 12,
+          "high_coverage_cell_bias": -1.0,
+          "high_coverage_cell_mae": 4.833333333333333,
+          "cohorts": {
+            "mid_coverage": {
+              "cases": 7,
+              "mape": 0.250913730075594,
+              "bias": 0.07163782740137717,
+              "max_density": 73807
+            },
+            "one_seen_z": {
+              "cases": 3,
+              "mape": 0.10415414923503925,
+              "bias": -0.10415414923503925,
+              "max_density": 73807
+            },
+            "under_40": {
+              "cases": 0,
+              "mape": null,
+              "bias": null
+            }
+          }
+        },
+        "calibrated_display": {
+          "cases": 18,
+          "mape": 0.16145164662875147,
+          "bias": 0.011868427568651701,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 12,
+          "high_coverage_cell_bias": -1.0,
+          "high_coverage_cell_mae": 4.833333333333333,
+          "cohorts": {
+            "mid_coverage": {
+              "cases": 7,
+              "mape": 0.14777802757451172,
+              "bias": 0.07988101671744721,
+              "max_density": 73807
+            },
+            "one_seen_z": {
+              "cases": 3,
+              "mape": 0.026151344778468907,
+              "bias": -0.026151344778468907,
+              "max_density": 73807
+            },
+            "under_40": {
+              "cases": 0,
+              "mape": null,
+              "bias": null
+            }
+          }
+        },
+        "final_display": {
+          "cases": 18,
+          "mape": 0.17071169915684797,
+          "bias": 0.034793954789011206,
+          "density_gt_90000": 0,
+          "density_gt_65000": 4,
+          "high_coverage_cases": 12,
+          "high_coverage_cell_bias": -1.0,
+          "high_coverage_cell_mae": 4.833333333333333,
+          "cohorts": {
+            "mid_coverage": {
+              "cases": 7,
+              "mape": 0.16115371763916836,
+              "bias": 0.10380256560590224,
+              "max_density": 73807
+            },
+            "one_seen_z": {
+              "cases": 3,
+              "mape": 0.024618849655945654,
+              "bias": -0.024618849655945654,
+              "max_density": 73807
+            },
+            "under_40": {
+              "cases": 0,
+              "mape": null,
+              "bias": null
+            }
+          }
+        }
+      },
+      {
+        "fold": 5,
+        "oof": {
+          "cases": 18,
+          "mape": 0.22544567334396262,
+          "bias": 0.030023504971771864,
+          "density_gt_90000": 0,
+          "density_gt_65000": 9,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": 1.3333333333333333,
+          "high_coverage_cell_mae": 6.222222222222222,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 2,
+              "mape": 0.5688009894854946,
+              "bias": 0.5688009894854946,
+              "max_density": 71274
+            },
+            "under_40": {
+              "cases": 2,
+              "mape": 0.5688009894854946,
+              "bias": 0.5688009894854946,
+              "max_density": 71274
+            },
+            "mid_coverage": {
+              "cases": 6,
+              "mape": 0.22033379200905046,
+              "bias": 0.016161923502279334,
+              "max_density": 73044
+            },
+            "one_seen_z": {
+              "cases": 7,
+              "mape": 0.24548009757000405,
+              "bias": 0.0016911114796995014,
+              "max_density": 73591
+            }
+          }
+        },
+        "raw_display": {
+          "cases": 18,
+          "mape": 0.1920626794754131,
+          "bias": -0.012654829287827362,
+          "density_gt_90000": 0,
+          "density_gt_65000": 9,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": 1.3333333333333333,
+          "high_coverage_cell_mae": 6.222222222222222,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 2,
+              "mape": 0.29613578965517295,
+              "bias": 0.29613578965517295,
+              "max_density": 71274
+            },
+            "under_40": {
+              "cases": 2,
+              "mape": 0.29613578965517295,
+              "bias": 0.29613578965517295,
+              "max_density": 71274
+            },
+            "mid_coverage": {
+              "cases": 6,
+              "mape": 0.20585523102431788,
+              "bias": -0.015766700010553098,
+              "max_density": 73044
+            },
+            "one_seen_z": {
+              "cases": 7,
+              "mape": 0.24920293462859006,
+              "bias": -0.0020317255788865262,
+              "max_density": 73591
+            }
+          }
+        },
+        "calibrated_display": {
+          "cases": 18,
+          "mape": 0.15130083831492863,
+          "bias": -0.048240802198070885,
+          "density_gt_90000": 0,
+          "density_gt_65000": 9,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": 1.3333333333333333,
+          "high_coverage_cell_mae": 6.222222222222222,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 2,
+              "mape": 0.2954241621829062,
+              "bias": 0.2954241621829062,
+              "max_density": 71274
+            },
+            "under_40": {
+              "cases": 2,
+              "mape": 0.2954241621829062,
+              "bias": 0.2954241621829062,
+              "max_density": 71274
+            },
+            "mid_coverage": {
+              "cases": 6,
+              "mape": 0.12361030274968436,
+              "bias": -0.05454507670178662,
+              "max_density": 73044
+            },
+            "one_seen_z": {
+              "cases": 7,
+              "mape": 0.1519157668746897,
+              "bias": -0.10659124135649115,
+              "max_density": 73591
+            }
+          }
+        },
+        "final_display": {
+          "cases": 18,
+          "mape": 0.15493566762132152,
+          "bias": -0.02570911737940486,
+          "density_gt_90000": 0,
+          "density_gt_65000": 9,
+          "high_coverage_cases": 9,
+          "high_coverage_cell_bias": 1.3333333333333333,
+          "high_coverage_cell_mae": 6.222222222222222,
+          "cohorts": {
+            "low_coverage": {
+              "cases": 2,
+              "mape": 0.32814567611925183,
+              "bias": 0.32814567611925183,
+              "max_density": 71274
+            },
+            "under_40": {
+              "cases": 2,
+              "mape": 0.32814567611925183,
+              "bias": 0.32814567611925183,
+              "max_density": 71274
+            },
+            "mid_coverage": {
+              "cases": 6,
+              "mape": 0.12605366951581712,
+              "bias": -0.03638998864596756,
+              "max_density": 73044
+            },
+            "one_seen_z": {
+              "cases": 7,
+              "mape": 0.1495913263484416,
+              "bias": -0.08770503034530615,
+              "max_density": 73591
+            }
+          }
+        }
+      }
+    ],
     "raw_display": {
-      "cases": 90,
-      "mape": 0.22141333812334302,
-      "bias": 0.010837308373518928,
+      "cases": 91,
+      "mape": 0.2192240987429073,
+      "bias": 0.021114216511611716,
       "density_gt_90000": 0,
       "density_gt_65000": 27,
-      "high_coverage_cases": 46,
-      "high_coverage_cell_bias": -0.30434782608695654,
-      "high_coverage_cell_mae": 5.695652173913044,
+      "high_coverage_cases": 47,
+      "high_coverage_cell_bias": -0.2127659574468085,
+      "high_coverage_cell_mae": 5.617021276595745,
       "cohorts": {
         "low_coverage": {
           "cases": 11,
-          "mape": 0.24951648920122355,
-          "bias": -0.09773515941914238,
-          "max_density": 77665
+          "mape": 0.23345738588743564,
+          "bias": -0.001554081303203624,
+          "max_density": 77703
+        },
+        "under_40": {
+          "cases": 11,
+          "mape": 0.23345738588743564,
+          "bias": -0.001554081303203624,
+          "max_density": 77703
         },
         "mid_coverage": {
           "cases": 29,
-          "mape": 0.23159881575373112,
-          "bias": 0.0975160953779291,
+          "mape": 0.23223592572443058,
+          "bias": 0.09817002749365386,
           "max_density": 75000
         },
         "one_seen_z": {
-          "cases": 22,
-          "mape": 0.28207654211726657,
-          "bias": 0.07616447849609932,
-          "max_density": 73803
+          "cases": 23,
+          "mape": 0.284600940112756,
+          "bias": 0.07357646011390619,
+          "max_density": 73807
         }
       }
     },
     "calibrated_display": {
-      "cases": 90,
-      "mape": 0.1864752377097685,
-      "bias": -0.019204108975560782,
+      "cases": 91,
+      "mape": 0.18008600660843382,
+      "bias": 0.0011205084043526955,
       "density_gt_90000": 0,
       "density_gt_65000": 27,
-      "high_coverage_cases": 46,
-      "high_coverage_cell_bias": -0.30434782608695654,
-      "high_coverage_cell_mae": 5.695652173913044,
+      "high_coverage_cases": 47,
+      "high_coverage_cell_bias": -0.2127659574468085,
+      "high_coverage_cell_mae": 5.617021276595745,
       "cohorts": {
         "low_coverage": {
           "cases": 11,
-          "mape": 0.243785271096011,
-          "bias": -0.11506800488073664,
-          "max_density": 77665
+          "mape": 0.22395912490743947,
+          "bias": 0.00097666136393263,
+          "max_density": 77703
+        },
+        "under_40": {
+          "cases": 11,
+          "mape": 0.22395912490743947,
+          "bias": 0.00097666136393263,
+          "max_density": 77703
         },
         "mid_coverage": {
           "cases": 29,
-          "mape": 0.16601081693052774,
-          "bias": 0.027408978796480746,
+          "mape": 0.15608933252402182,
+          "bias": 0.06177733589974165,
           "max_density": 75000
         },
         "one_seen_z": {
-          "cases": 22,
-          "mape": 0.23902226959828551,
-          "bias": -0.004485477060302404,
-          "max_density": 73803
+          "cases": 23,
+          "mape": 0.2091453035704309,
+          "bias": 0.004932288995919378,
+          "max_density": 73807
         }
       }
     },
-    "calibrated_cases": 90,
+    "final_display": {
+      "cases": 91,
+      "mape": 0.18262267672316418,
+      "bias": 0.02165778053276241,
+      "density_gt_90000": 0,
+      "density_gt_65000": 27,
+      "high_coverage_cases": 47,
+      "high_coverage_cell_bias": -0.2127659574468085,
+      "high_coverage_cell_mae": 5.617021276595745,
+      "cohorts": {
+        "low_coverage": {
+          "cases": 11,
+          "mape": 0.2325968730759211,
+          "bias": 0.021298018486040557,
+          "max_density": 77703
+        },
+        "under_40": {
+          "cases": 11,
+          "mape": 0.2325968730759211,
+          "bias": 0.021298018486040557,
+          "max_density": 77703
+        },
+        "mid_coverage": {
+          "cases": 29,
+          "mape": 0.1627517472659363,
+          "bias": 0.082346233661575,
+          "max_density": 75000
+        },
+        "one_seen_z": {
+          "cases": 23,
+          "mape": 0.21146182870702032,
+          "bias": 0.021473636378866123,
+          "max_density": 73807
+        }
+      }
+    },
+    "calibrated_cases": 91,
+    "rival_cases": 51,
+    "replay_094830": {
+      "actual": 8692700,
+      "raw_display": 7128892,
+      "calibrated_display": 7864381,
+      "r2_used": true,
+      "final_display": 8414888,
+      "rival_used": true
+    },
     "replay_091256": {
       "actual": 7223300,
-      "raw_display": 8433806,
-      "calibrated_display": 9361525,
-      "r2_used": true
+      "raw_display": 8444002,
+      "calibrated_display": 7421846,
+      "r2_used": true,
+      "final_display": 7421846,
+      "rival_used": false
     }
   },
   "auto_gate": {
     "passed": true,
     "reasons": [],
     "live_backtest": {
-      "cases": 90,
-      "base_profit": 10628413,
-      "ev_profit": 19457763,
+      "cases": 91,
+      "base_profit": 10501413,
+      "ev_profit": 19330763,
       "ev_unsafe": 0
     },
     "arch_backtest": {

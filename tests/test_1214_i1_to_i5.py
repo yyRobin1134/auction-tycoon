@@ -15,7 +15,8 @@ if str(ROOT) not in sys.path:
 from test_1210_e1_to_e5 import _make_app
 from auction_tycoon.facts import Fact
 from auction_tycoon.item_priors import count_items, load_item_priors
-from auction_tycoon.local_ai import FEATURE_NAMES, calibrated_display_prediction, extract_board_features
+from auction_tycoon.local_ai import (FEATURE_NAMES, R2_FEATURE_NAMES, calibrated_display_prediction,
+                                    extract_board_features, extract_r2_features)
 import auction_tycoon.local_ai as local_ai
 from auction_tycoon.screen import FinalRoiAnchors, View
 from auction_tycoon.simulator import _parse_board, _parse_facts
@@ -139,6 +140,8 @@ class TestI3(unittest.TestCase):
             self.assertEqual(prediction, expected)
             self.assertEqual(len(FEATURE_NAMES), 23)
             np.testing.assert_allclose(model.residual_calibrator.calls[0],
+                                       extract_r2_features(self.dist, self.value, None, len(self.facts), None))
+            np.testing.assert_allclose(model.residual_calibrator.calls[0][:len(FEATURE_NAMES)],
                                        extract_board_features(self.dist, self.value, None, len(self.facts)))
         upper = replace(self.value, upper=2_100_000)
         self.assertEqual(calibrated_display_prediction(self.ev, upper, self.dist, self.facts, self.bundle(.5))[0], 2_100_000)
@@ -171,7 +174,8 @@ class TestI3(unittest.TestCase):
             ml.mkdir()
             (ml / 'train_report.json').write_text(json.dumps({'r2_calibrator': {'live_switch_ready': True}}))
             (ml / 'residual_calibrator.onnx').write_bytes(b'fake')
-            model_meta = {'mean': [0] * 23, 'std': [1] * 23, 'live_switch_ready': False,
+            model_meta = {'mean': [0] * len(R2_FEATURE_NAMES), 'std': [1] * len(R2_FEATURE_NAMES),
+                          'live_switch_ready': False, 'features': list(R2_FEATURE_NAMES),
                           'feature_revision': local_ai.R2_FEATURE_REVISION}
             (ml / 'residual_calibrator_meta.json').write_text(json.dumps(model_meta))
             with patch.object(local_ai._ort, 'InferenceSession', FakeSession), patch.object(local_ai, '_create_session', return_value=(None, None)):
@@ -201,7 +205,8 @@ class TestI3(unittest.TestCase):
         self.assertEqual(actual, max(before[0], evidence.bid_value(), expected))
         self.assertEqual(evidence.estimate(), before)
         np.testing.assert_allclose(fake.residual_calibrator.calls[0],
-                                   extract_board_features(self.dist, self.value, evidence.display_range, len(self.facts)))
+                                   extract_r2_features(self.dist, self.value, evidence.display_range,
+                                                       len(self.facts), None))
 
     def test_calibrated_display_respects_the_bid_risk_floor(self):
         risk = replace(self.ev, board_low=1_700_000, board_bid_value=1_850_000)

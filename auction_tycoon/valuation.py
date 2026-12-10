@@ -1507,6 +1507,8 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
     coverage_weight = min(1.0, visible_cells * 3 / BOARD_CAPACITY)
     if whole_count is not None:
         coverage_weight = max(0.6, coverage_weight)
+    # Keep conservative coverage in the bidding simulation and its diagnostics.
+    forecast_coverage = 1.0 if item_priors is not None else coverage_weight
 
     if priced:
         excluded_grades = frozenset(accounted_grades) | absent_grades
@@ -1576,7 +1578,7 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                 if item_priors is not None and limit_density and non_z_density > 75_000:
                     unseen_non_z_price *= 75_000 / non_z_density
                     non_z_density = 75_000.0
-            projected = modeled + np.maximum(unseen_non_z_price + unseen_z_price - existing, 0) * coverage_weight
+            projected = modeled + np.maximum(unseen_non_z_price + unseen_z_price - existing, 0) * forecast_coverage
         else:
             rem_for_geom = remaining_catalog or tuple(row for row in catalog if row.cells <= max_cells)
             packable, compactness = empty_cavity_stats(free_geom, rem_for_geom)
@@ -1600,7 +1602,7 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
                     power = OCCUPANCY_QUANTILE_POWER + min(0.35, max(0, visible_cells - 76) * 0.035)
                 occupancy_target = lo + (phys_max - lo) * (SCENARIO_QUANTILES ** power)
                 non_z_missing = np.maximum(occupancy_target - min_committed, 0.0)
-            projected = modeled + np.maximum(non_z_missing * non_z_density + unseen_z_price - existing, 0) * coverage_weight
+            projected = modeled + np.maximum(non_z_missing * non_z_density + unseen_z_price - existing, 0) * forecast_coverage
 
     plausible = weights >= weights.max() * .01
     premium_range = None
@@ -1775,6 +1777,29 @@ def summarize_scenario_distribution(
         'unseen_z_mean': round(float(np.sum(dist.unseen_z_price * probs))),
         'non_z_density': round(float(dist.non_z_density)),
     }
+
+
+def rival_display_estimate(
+    dist: ScenarioDistribution, board: BoardValue, base: int, rival_highest: int,
+    *, early_final: bool = False, has_large_jump: bool = False, display_floor: int = 0,
+) -> tuple[int, int] | None:
+    """Fuse an observed rival quote into the display estimate and its upper bound."""
+    if base <= 0 or rival_highest <= base * .72 or board.prediction is None:
+        return None
+    likelihood = rival_bid_likelihood(dist, rival_highest, early_final=early_final, has_large_jump=has_large_jump)
+    if likelihood is None:
+        return None
+    posterior = summarize_distribution(dist, extra_weights=likelihood)
+    shift = max(0, (posterior.prediction or 0) - board.prediction)
+    strength = min(1.0, max(0.0, (rival_highest / base - .85) / .05))
+    implied = max(0, rival_highest / .82 - base) * (.50 + .20 * strength)
+    # A quote confirms some upside. On uncertain boards keep a single quote
+    # from replacing a large fraction of the estimate.
+    lift_limit = base * (.04 + .03 * strength) * min(1.0, dist.cells / 85)
+    # The posterior upper bound carries the same positive R2 shift as the baseline.
+    upper = max(base, display_floor, (posterior.upper or 0) + max(0, base - board.prediction))
+    prediction = max(display_floor, min(upper, base + round(min(lift_limit, max(shift, implied)))))
+    return (prediction, upper) if prediction > base else None
 
 
 def summarize_distribution(

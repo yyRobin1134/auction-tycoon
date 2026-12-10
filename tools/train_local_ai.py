@@ -16,6 +16,7 @@ import re
 import subprocess
 import sys
 from time import perf_counter
+from tempfile import TemporaryDirectory
 
 import cv2
 import numpy as np
@@ -25,13 +26,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from auction_tycoon.clue_policy import qualifies_for_final_bid_buffer
-from auction_tycoon.local_ai import (FEATURE_NAMES, R2_DELTA_LIMIT, R2_FEATURE_REVISION, OnnxItemEmbedder, extract_board_features,
+from auction_tycoon.local_ai import (R2_DELTA_LIMIT, R2_FEATURE_NAMES, R2_FEATURE_REVISION, OnnxItemEmbedder, extract_r2_features,
                                     preprocess_crop_tensor, residual_trust)
 from auction_tycoon.item_priors import ItemPriors, load_item_priors
 from auction_tycoon.revealed_matcher import collect_reconciled_crops
 from auction_tycoon.strategy import Evidence
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution
-from tools.data_paths import default_data_dir
+from tools.data_paths import default_data_dir, is_rich_tier_settlement, match_value_exclusions, reconciled_settlements
 
 DEFAULT_CARDS_DIR = ROOT.parent / '图鉴卡片'
 DEFAULT_VENV_PY = ROOT.parent / 'auto' / '.venv' / 'Scripts' / 'python.exe'
@@ -734,18 +735,7 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
 
 
 def _reconciled_settlements(data_dir: Path) -> dict[str, dict] | None:
-    path = data_dir / 'settlements' / 'dataset.jsonl'
-    if not path.is_file():
-        return None
-    records = {}
-    for line in path.read_text(encoding='utf-8').splitlines():
-        if not line.strip():
-            continue
-        row = json.loads(line)
-        match_id = row.get('stamp') or Path(row.get('match_file') or '').stem
-        if match_id and row.get('reconciled') and row.get('residual') == 0:
-            records[match_id] = row
-    return records
+    return reconciled_settlements(data_dir)[0]
 
 
 def _build_tabular_datasets(data_dir: Path, *, item_priors: ItemPriors | None = None,
@@ -792,7 +782,7 @@ def _build_tabular_datasets(data_dir: Path, *, item_priors: ItemPriors | None = 
         guide, ratio = forecast.display_guidance()
         response = (actual, bv.prediction, lower, bv.upper, pos_trust, neg_trust, guide, ratio,
                     max(estimate[1], risk_floor))
-        rows[target].append((extract_board_features(dist, bv, disp, len(facts)), response, match_id))
+        rows[target].append((extract_r2_features(dist, bv, disp, len(facts), risk), response, match_id))
 
     for row in matches_corpus:
         mid = row['name']
@@ -827,7 +817,7 @@ def _build_tabular_datasets(data_dir: Path, *, item_priors: ItemPriors | None = 
             continue
         data = json.loads(mf.read_text('utf-8'))
         sett = (data.get('settlement') or {}) if reconciled is None else reconciled.get(mf.stem, {})
-        if not sett.get('reconciled') or not sett.get('blind_box_value'):
+        if not sett.get('reconciled') or sett.get('residual') != 0 or not is_rich_tier_settlement(sett):
             continue
         actual = int(sett['blind_box_value'])
         snaps = data.get('final_snapshots') or []
@@ -860,49 +850,53 @@ def _r2_display(response: np.ndarray, delta: np.ndarray) -> tuple[np.ndarray, np
     return np.clip(guided, lower, upper), slope
 
 
-def _fit_r2_display(x: np.ndarray, response: np.ndarray, regularization: float):
+def _fit_r2_display(x: np.ndarray, response: np.ndarray, regularization: float, error_power: float):
     from scipy.optimize import minimize
 
     mean = x.mean(axis=0)
     scale = np.maximum(.001, x.std(axis=0))
     design = np.column_stack((np.ones(len(x)), (x - mean) / scale))
     actual = response[:, 0]
+    penalty_weights = np.full(design.shape[1], regularization)
+    penalty_weights[0] = .015
+    row_weights = np.ones(len(x)) / len(x)
 
     def loss(coefficients):
         predicted, slope = _r2_display(response, design @ coefficients)
         error = predicted / actual - 1.0
-        # Smooth absolute percentage error, followed by shrinkage of the fit coefficients.
         smooth = np.sqrt(error ** 2 + .03 ** 2)
         bias = error.mean()
-        penalty = regularization * np.dot(coefficients[1:], coefficients[1:]) + .015 * coefficients[0] ** 2 + 4 * bias ** 2
-        gradient = design.T @ ((error / smooth + 8 * bias) * slope / actual) / len(actual)
-        gradient[0] += .03 * coefficients[0]
-        gradient[1:] += 2 * regularization * coefficients[1:]
-        return smooth.mean() + penalty, gradient
+        penalty = np.dot(penalty_weights, coefficients ** 2) + 4 * bias ** 2
+        sensitivity = row_weights * error_power * error * smooth ** (error_power - 2) + 8 * bias / len(x)
+        gradient = design.T @ (sensitivity * slope / actual) + 2 * penalty_weights * coefficients
+        return row_weights @ (smooth ** error_power) + penalty, gradient
 
     fit = minimize(loss, np.zeros(design.shape[1]), jac=True, method='L-BFGS-B', options={'maxiter': 100, 'ftol': 1e-10})
     return fit.x, mean, scale
 
 
-# Average fits with different coverage signals to reduce the influence of any one
-# uncertain estimate. They share the displayed range and expected grade areas.
+# Blend the scenario, visible composition and screen-range fits. The latter two
+# weigh larger errors more heavily while the scenario fit uses a smoother MAE.
 R2_DISPLAY_FITS = (
-    (.006, ('log_p50', 'std_ratio', 'supported_ratio', 'floor_ratio', 'unseen_ratio',
-            'coverage_ratio', 'inferred_ratio', 'z_cells_ratio', 's_cells_ratio', 'a_cells_ratio',
-            'unseen_z_prob', 'density_norm', 'complete_cats_norm', 'facts_norm',
-            'disp_low_ratio', 'disp_high_ratio')),
-    (.01, ('log_p50', 'std_ratio', 'floor_ratio', 'coverage_ratio', 'inferred_ratio',
-           'z_cells_ratio', 's_cells_ratio', 'a_cells_ratio', 'unseen_z_ratio', 'density_norm',
-           'disp_low_ratio', 'disp_high_ratio')),
+    (.04, 1.0, ('log_p50', 'std_ratio', 'unseen_ratio', 'coverage_ratio', 'z_cells_ratio',
+                 's_cells_ratio', 'a_cells_ratio', 'density_norm', 'disp_low_ratio', 'disp_high_ratio',
+                 'risk_prediction_ratio', 'risk_bid_ratio', 'z_value_ratio', 's_value_ratio', 'seen_z_count',
+                 's_value_per_cell', 'premium_spread_ratio', 'unseen_density_ratio', 'accounted_grades_ratio')),
+    (.004, 1.7, ('log_p50', 'std_ratio', 'floor_ratio', 'coverage_ratio', 'z_cells_ratio', 's_cells_ratio',
+                  'a_cells_ratio', 'risk_prediction_ratio', 'z_value_ratio', 's_value_ratio',
+                  'seen_z_count', 's_value_per_cell')),
+    (.013, 1.7, ('log_p50', 'std_ratio', 'floor_ratio', 'coverage_ratio', 'inferred_ratio',
+                  'z_cells_ratio', 's_cells_ratio', 'a_cells_ratio', 'unseen_z_ratio', 'density_norm',
+                  'disp_low_ratio', 'disp_high_ratio')),
 )
 
 
 def _fit_r2_calibrator(x: np.ndarray, response: np.ndarray):
     coefficients = np.zeros(x.shape[1] + 1)
     mean, scale = x.mean(axis=0), np.maximum(.001, x.std(axis=0))
-    for regularization, features in R2_DISPLAY_FITS:
-        columns = np.array([FEATURE_NAMES.index(feature) for feature in features])
-        fit, _, _ = _fit_r2_display(x[:, columns], response, regularization)
+    for regularization, error_power, features in R2_DISPLAY_FITS:
+        columns = np.array([R2_FEATURE_NAMES.index(feature) for feature in features])
+        fit, _, _ = _fit_r2_display(x[:, columns], response, regularization, error_power)
         coefficients[0] += fit[0]
         coefficients[columns + 1] += fit[1:]
     return coefficients / len(R2_DISPLAY_FITS), mean, scale
@@ -956,12 +950,13 @@ def train_r2_calibrator(datasets: dict, out_dir: Path) -> dict:
         'oof_cal_mape': round(calibrated_mape, 4),
         'oof_bias': round(bias, 4),
         'mape_delta': round(calibrated_mape - base_mape, 4),
-        'regularization': [penalty for penalty, _ in R2_DISPLAY_FITS],
+        'regularization': [penalty for penalty, _, _ in R2_DISPLAY_FITS],
+        'error_powers': [power for _, power, _ in R2_DISPLAY_FITS],
         'train_seconds': round(perf_counter() - t0, 2),
         'model_kb': round(onnx_path.stat().st_size / 1024, 1),
     }
     (out_dir / 'residual_calibrator_meta.json').write_text(json.dumps({
-        **report, 'features': list(FEATURE_NAMES), 'mean': mean.tolist(), 'std': scale.tolist(),
+        **report, 'features': list(R2_FEATURE_NAMES), 'mean': mean.tolist(), 'std': scale.tolist(),
     }, ensure_ascii=False, indent=2), encoding='utf-8')
     return report
 
@@ -976,7 +971,8 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
     for mf in sorted((data_dir / 'matches').glob('*.json')):
         d = json.loads(mf.read_text('utf-8'))
         sett = (d.get('settlement') or {}) if reconciled is None else reconciled.get(mf.stem, {})
-        if sett.get('reconciled') and sett.get('blind_box_value') and sett.get('winner_spend'):
+        if (sett.get('reconciled') and sett.get('residual') == 0
+                and is_rich_tier_settlement(sett) and sett.get('winner_spend')):
             gc = sett.get('grade_counts') or {}
             riv = d.get('rival_summary') or {}
             live_records.append((
@@ -1044,7 +1040,8 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
             SimulationParams, fit_rival_distribution, load_recorded_matches, simulate_case,
         )
         from auction_tycoon.valuation import weighted_percentile
-        live_cases = load_recorded_matches(data_dir / 'matches')
+        live_cases = tuple(c for c in load_recorded_matches(data_dir / 'matches')
+                           if reconciled is not None and c.name in reconciled)
         ds_path = data_dir / 'settlements' / 'dataset.jsonl'
         if len(live_cases) >= 15 and ds_path.is_file():
             catalog = load_catalog()
@@ -1072,7 +1069,14 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
                 rk = RidgeCV(alphas=alphas).fit((bx[tr_i] - mk) / sk, by[tr_i])
                 b_oof[va_i] = np.clip(rk.predict((bx[va_i] - mk) / sk), 0.65, 1.35)
                 held_names = frozenset(live_cases[i].name for i in va_i)
-                fit = fit_rival_distribution((), ds_path, excluded_matches=held_names)
+                # Use only the latest eligible rows, including for the fold's
+                # comparison distribution; the raw dataset remains untouched.
+                with TemporaryDirectory() as temp:
+                    fold_dataset = Path(temp) / 'settlements.jsonl'
+                    fold_dataset.write_text(''.join(json.dumps(row, ensure_ascii=False) + '\n'
+                                                    for name, row in reconciled.items() if name not in held_names),
+                                            encoding='utf-8')
+                    fit = fit_rival_distribution((), fold_dataset)
                 pe_base = SimulationParams(
                     use_rival_signal=True, use_ev_cap=True,
                     normal_ratio_quantiles=fit['normal_ratio_quantiles'],
@@ -1167,6 +1171,9 @@ def train_r3_rival_model(data_dir: Path, matches_corpus: list[dict], out_dir: Pa
 FORECAST_BASELINE_MAPE = .244603
 FORECAST_90_MATCH_TARGET = .2161
 FORECAST_91_MATCH_TARGET = .205
+RICH_TIER_FORECAST_TARGET = .185
+RICH_TIER_FORECAST_BIAS = .025
+RICH_TIER_LOW_COVERAGE_BIAS = .08
 
 
 def forecast_gate_reasons(report: dict) -> list[str]:
@@ -1226,6 +1233,21 @@ def evaluate_auto_gates(data_dir: Path, report: dict) -> tuple[bool, dict[str, o
             reasons.append('R2 calibration must keep the 091256 replay below 10 million')
         if not r1.get('deployment_probes', {}).get('settlement_Z_2x3_1500000', {}).get('match'):
             reasons.append('R1 verified reference settlement_Z_2x3_1500000 did not pass')
+        if report.get('r2_calibrator', {}).get('feature_revision') == R2_FEATURE_REVISION:
+            if len(forecast.get('fold_outcomes', ())) != 5 or display.get('mape', 1) > RICH_TIER_FORECAST_TARGET:
+                reasons.append('rich-tier forecast needs five OOF folds and MAPE <=18.5%')
+            if abs(display.get('bias', 1)) > RICH_TIER_FORECAST_BIAS:
+                reasons.append('rich-tier OOF display bias exceeds 2.5%')
+            low_bias = display.get('cohorts', {}).get('under_40', {}).get('bias')
+            if low_bias is None or abs(low_bias) > RICH_TIER_LOW_COVERAGE_BIAS:
+                reasons.append('rich-tier OOF display bias below 40 cells must be within 8%')
+            final_display = forecast.get('final_display', {})
+            if (final_display.get('mape', 1) > RICH_TIER_FORECAST_TARGET
+                    or abs(final_display.get('bias', 1)) > RICH_TIER_FORECAST_BIAS):
+                reasons.append('rich-tier terminal display with observed rival quotes must pass forecast error gates')
+            replay = forecast.get('replay_094830', {})
+            if not replay.get('rival_used') or not 8_400_000 <= replay.get('final_display', 0) <= 8_700_000:
+                reasons.append('terminal 094830 replay with the 7.1M rival quote must stay within 8.4M–8.7M')
 
     catalog = load_catalog()
     ds_path = data_dir / 'settlements' / 'dataset.jsonl'
@@ -1313,7 +1335,8 @@ def main() -> int:
     else:
         r1 = train_r1_embedder(data_dir, work_dir, cards_dir, Path(args.venv_python), steps=args.steps)
 
-    reconciled_cnt = len(_reconciled_settlements(data_dir) or {})
+    rich_settlements, settlement_counts = reconciled_settlements(data_dir)
+    reconciled_cnt = len(rich_settlements or {})
 
     if args.r1_only:
         report = dict(prior_report)
@@ -1324,6 +1347,7 @@ def main() -> int:
         r3 = train_r3_rival_model(data_dir, corpus, work_dir)
         report = {'r1_embedder': r1, 'r2_calibrator': r2, 'r3_rival': r3}
     report['reconciled_live_count'] = reconciled_cnt
+    report['settlement_counts'] = {**settlement_counts, **match_value_exclusions(data_dir)}
 
     if args.auto_gate:
         if args.forecast_oof:
@@ -1333,9 +1357,12 @@ def main() -> int:
 
             forecast = evaluate(data_dir, calibrate=True)
         report['forecast_oof'] = {key: value for key, value in forecast.items() if key != 'predictions'}
-        replay = next((row for row in forecast.get('predictions', ()) if row['name'] == '20261210_091256'), None)
-        if replay is not None:
-            report['forecast_oof']['replay_091256'] = {key: replay[key] for key in ('actual', 'raw_display', 'calibrated_display', 'r2_used')}
+        replays = {'20261210_091256': 'replay_091256', '20261210_094830': 'replay_094830'}
+        for replay in forecast.get('predictions', ()):
+            key = replays.get(replay['name'])
+            if key is not None:
+                report['forecast_oof'][key] = {name: replay[name] for name in
+                    ('actual', 'raw_display', 'calibrated_display', 'r2_used', 'final_display', 'rival_used') if name in replay}
         passed, gate_info = evaluate_auto_gates(data_dir, report)
         report['auto_gate'] = {**gate_info, 'deployed': passed}
         (work_dir / 'train_report.json').write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
