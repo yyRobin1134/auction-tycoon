@@ -220,18 +220,22 @@ def create_hud(show_hud: bool):
                 except Exception:
                     log.debug("HUD close failed", exc_info=True)
 
-            def make_window(self):
+            def build_window(self, translucent: bool):
                 flags = (Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
                          | Qt.WindowType.Tool | Qt.WindowType.WindowDoesNotAcceptFocus
                          | Qt.WindowType.WindowTransparentForInput)
                 window = QWidget(None, flags)
-                window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+                if translucent:
+                    window.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
                 window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
                 window.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
                 window.setObjectName("auctionHud")
-                window.setStyleSheet("QWidget#auctionHud {background: rgba(22, 26, 34, 225);"
+                background = "rgba(22, 26, 34, 225)" if translucent else "rgb(22, 26, 34)"
+                window.setStyleSheet(f"QWidget#auctionHud {{background: {background};"
                                      "border: 1px solid rgba(255,255,255,45); border-radius: 10px;}"
                                      "QLabel {color: #e8edf5; background: transparent; border: 0;}")
+                if not translucent:
+                    window.setWindowOpacity(0.92)
                 layout = QVBoxLayout(window)
                 layout.setContentsMargins(12, 9, 12, 9)
                 layout.setSpacing(3)
@@ -241,11 +245,24 @@ def create_hud(show_hud: bool):
                     label.setTextFormat(Qt.TextFormat.PlainText)
                     layout.addWidget(label)
                 window.setFixedWidth(340)
-                if not secure(int(window.winId())):
+                return window, labels
+
+            def make_window(self):
+                # A per-pixel alpha layered window rejects WDA_EXCLUDEFROMCAPTURE with
+                # ERROR_INVALID_HANDLE, so fall back to an opaque panel before giving up.
+                for translucent in (True, False):
+                    window, labels = self.build_window(translucent)
+                    if secure(int(window.winId())):
+                        self.window, self.labels = window, labels
+                        break
                     window.close()
                     window.deleteLater()
+                    if translucent:
+                        log.info("HUD capture exclusion unavailable on a translucent window, "
+                                 "retrying with an opaque panel")
+                else:
+                    log.warning("HUD capture exclusion could not be verified, overlay disabled")
                     raise OSError("HUD capture exclusion could not be verified")
-                self.window, self.labels = window, labels
                 self.timer = QTimer(self)
                 self.timer.setInterval(150)
                 self.timer.timeout.connect(self.check_position)
@@ -331,5 +348,5 @@ def create_hud(show_hud: bool):
         bridge.moveToThread(app.thread())
         return bridge
     except Exception:
-        log.debug("HUD unavailable", exc_info=True)
+        log.warning("HUD unavailable", exc_info=True)
         return NullHud()
