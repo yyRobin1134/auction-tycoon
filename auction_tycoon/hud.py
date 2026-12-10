@@ -348,5 +348,5 @@ def create_hud(show_hud: bool):
         bridge.moveToThread(app.thread())
         return bridge
     except Exception:
-        log.debug("HUD unavailable", exc_info=True)
+        log.warning("HUD unavailable", exc_info=True)
         return NullHud()
