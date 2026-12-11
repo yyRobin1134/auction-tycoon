@@ -3,18 +3,24 @@
 The bundled atlas contains only SIFT feature vectors and card attributes.
 Scores are relative feature support, not calibrated probabilities.
 """
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from functools import lru_cache
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
 import cv2
 import numpy as np
 
+from .reviewed_labels import load_reviewed_crop_labels
+
 if TYPE_CHECKING:
     from .board import BoardItem
+
+
+CropReference = tuple[Path, str, str, int, int, int]
 
 
 @dataclass(frozen=True)
@@ -36,6 +42,7 @@ class IncrementalAtlas:
     dimensions: np.ndarray
     prices: np.ndarray
     manifest_sig: str
+    source_paths: np.ndarray
 
 
 @lru_cache(maxsize=1)
@@ -81,8 +88,21 @@ def _match_atlas_arrays(
         dest = np.float32([all_pos[start + m.trainIdx] for m in good])
         transform, inliers = cv2.estimateAffinePartial2D(source, dest, method=cv2.RANSAC,
                                                          ransacReprojThreshold=4)
-        if transform is not None and inliers is not None:
-            yield str(categories[idx]), int(prices[idx]), int(inliers.sum()), len(good)
+        if transform is None or inliers is None or not np.isfinite(transform).all():
+            continue
+        # Multiple descriptor orientations can land on one template pixel.
+        # Require independent locations before accepting the fitted transform.
+        if np.linalg.norm(transform[:, 0]) < .25:
+            continue
+        seen_source, seen_dest = set(), set()
+        for i in sorted(np.flatnonzero(inliers.ravel()), key=lambda j: good[j].distance):
+            q, t = tuple(np.rint(source[i])), tuple(np.rint(dest[i]))
+            if q not in seen_source and t not in seen_dest:
+                seen_source.add(q)
+                seen_dest.add(t)
+        support = len(seen_source)
+        if support >= max(3, min_matches):
+            yield str(categories[idx]), int(prices[idx]), support, len(good)
 
 
 def _atlas_matches(crop: np.ndarray, grade: str, width: int, height: int,
@@ -94,28 +114,37 @@ def _atlas_matches(crop: np.ndarray, grade: str, width: int, height: int,
     yield from _match_atlas_arrays(crop, arrays, grade, width, height, min_features, min_matches)
 
 
-def collect_reconciled_crops(data_dir: Path | None) -> tuple[tuple[Path, str, str, int, int, int], ...]:
-    """仅筛选 dataset.jsonl 中已通过零残差对账且非歧义的结算裁图，防止误标记样本污染特征库。"""
+def collect_reconciled_crops(
+    data_dir: Path | None, *, apply_reviews: bool = True,
+) -> tuple[CropReference, ...]:
+    """Return crop paths and effective labels. A reviewed cell can veto or replace its archival label."""
     if data_dir is None:
         return ()
     dataset_path = data_dir / 'settlements' / 'dataset.jsonl'
     crops_root = data_dir / 'crops'
     if not dataset_path.is_file() or not crops_root.is_dir():
         return ()
-    entries: list[tuple[Path, str, str, int, int, int]] = []
+    entries: list[CropReference] = []
     seen_paths: set[Path] = set()
+    seen_reviewed_cells = set()
     try:
         lines = dataset_path.read_text(encoding='utf-8').splitlines()
     except OSError:
         return ()
+    reviews = load_reviewed_crop_labels(data_dir) if apply_reviews else {}
+    # Each append for a stamp replaces the whole settlement, including failures
+    # and removed cells. Filtering first would resurrect older crop labels.
+    latest = {}
     for line in lines:
         if not line.strip():
             continue
         row = json.loads(line)
-        if not row.get('reconciled', False) or int(row.get('residual', 0) or 0) != 0:
-            continue
         stamp = str(row.get('stamp') or '')
-        if not stamp:
+        if stamp:
+            latest[stamp] = row
+    for stamp, row in latest.items():
+        residual = row.get('residual')
+        if row.get('reconciled') is not True or type(residual) not in (int, float) or residual != 0:
             continue
         for item in row.get('items') or ():
             grade = item.get('grade')
@@ -125,26 +154,44 @@ def collect_reconciled_crops(data_dir: Path | None) -> tuple[tuple[Path, str, st
             h = item.get('height')
             if grade not in ('Z', 'S', 'A', 'B', 'C') or not category or not price or not w or not h:
                 continue
-            if item.get('ambiguous'):
-                continue
+            cell = stamp, item['row'], item['col']
+            if cell in reviews:
+                label = reviews[cell]
+                if label is None or label[2:4] != (int(w), int(h)) or cell in seen_reviewed_cells:
+                    continue
+            else:
+                if item.get('ambiguous'):
+                    continue
+                label = grade, category, int(w), int(h), int(price)
             tag = f'{grade}_{category}_{w}x{h}_{price}'
-            crop_path = crops_root / tag / f'{stamp}_r{item["row"]}c{item["col"]}.png'
+            crop_path = crops_root / tag / f'{stamp}_r{cell[1]}c{cell[2]}.png'
             if crop_path.is_file() and crop_path not in seen_paths:
                 seen_paths.add(crop_path)
-                entries.append((crop_path, grade, category, int(w), int(h), int(price)))
+                if cell in reviews:
+                    seen_reviewed_cells.add(cell)
+                entries.append((crop_path, *label))
     return tuple(entries)
 
 
 def load_incremental_atlas(data_dir: Path | None, *, rebuild: bool = False) -> IncrementalAtlas | None:
     """加载或增量构建基于零残差结算裁图的局内 SIFT 特征库（缓存至 crops/incremental_atlas.npz）。"""
-    entries = collect_reconciled_crops(data_dir)
+    try:
+        entries = collect_reconciled_crops(data_dir)
+    except (OSError, ValueError):
+        # An unreadable review cannot safely resurrect rejected labels from an old cache.
+        return None
     if not entries or data_dir is None:
         return None
     cache_path = data_dir / 'crops' / 'incremental_atlas.npz'
     sig_items = []
-    for crop_path, grade, cat, w, h, price in entries:
-        st = crop_path.stat()
-        sig_items.append([f'{crop_path.parent.name}/{crop_path.name}', st.st_size, st.st_mtime_ns])
+    available = []
+    for crop_path, *label in entries:
+        try:
+            st = crop_path.stat()
+        except OSError:
+            continue
+        sig_items.append([f'{crop_path.parent.name}/{crop_path.name}', st.st_size, st.st_mtime_ns, *label])
+        available.append((crop_path, *label))
     sig = json.dumps(sig_items, ensure_ascii=False, sort_keys=True)
     if not rebuild and cache_path.is_file():
         try:
@@ -153,11 +200,32 @@ def load_incremental_atlas(data_dir: Path | None, *, rebuild: bool = False) -> I
                     return IncrementalAtlas(
                         data['descriptors'], data['positions'], data['offsets'],
                         data['grades'], data['categories'], data['dimensions'],
-                        data['prices'], sig,
+                        data['prices'], sig, data['source_paths'],
                     )
         except (OSError, ValueError, KeyError):
             pass
 
+    atlas = _build_incremental_atlas(available, sig)
+    if atlas is None:
+        return None
+    staging = None
+    try:
+        with NamedTemporaryFile(dir=cache_path.parent, suffix='.npz', delete=False) as stream:
+            staging = Path(stream.name)
+            np.savez(stream, **vars(atlas))
+        staging.replace(cache_path)
+    except OSError:
+        # If another reader holds the previous file, this run can still use the rebuilt atlas.
+        pass
+    finally:
+        if staging is not None:
+            staging.unlink(missing_ok=True)
+    return atlas
+
+
+def _build_incremental_atlas(
+    entries: Iterable[CropReference], sig: str = '',
+) -> IncrementalAtlas | None:
     sift = cv2.SIFT_create(nfeatures=300, contrastThreshold=.015, edgeThreshold=8)
     descs: list[np.ndarray] = []
     poss: list[np.ndarray] = []
@@ -166,8 +234,14 @@ def load_incremental_atlas(data_dir: Path | None, *, rebuild: bool = False) -> I
     categories: list[str] = []
     dims: list[tuple[int, int, int]] = []
     prices: list[int] = []
+    source_paths: list[str] = []
     for crop_path, grade, cat, w, h, price in entries:
-        buf = np.frombuffer(crop_path.read_bytes(), np.uint8)
+        try:
+            buf = np.frombuffer(crop_path.read_bytes(), np.uint8)
+        except OSError:
+            continue
+        if not buf.size:
+            continue
         bgr = cv2.imdecode(buf, cv2.IMREAD_COLOR)
         if bgr is None:
             continue
@@ -184,6 +258,7 @@ def load_incremental_atlas(data_dir: Path | None, *, rebuild: bool = False) -> I
         categories.append(cat)
         dims.append((w, h, w * h))
         prices.append(price)
+        source_paths.append(f'{crop_path.parent.name}/{crop_path.name}')
 
     if not grades:
         return None
@@ -194,14 +269,8 @@ def load_incremental_atlas(data_dir: Path | None, *, rebuild: bool = False) -> I
     arr_cats = np.array(categories, dtype='U16')
     arr_dims = np.array(dims, dtype=np.int32)
     arr_prices = np.array(prices, dtype=np.int64)
-    cache_path.parent.mkdir(parents=True, exist_ok=True)
-    np.savez(
-        cache_path,
-        descriptors=all_desc, positions=all_pos, offsets=arr_offsets,
-        grades=arr_grades, categories=arr_cats, dimensions=arr_dims,
-        prices=arr_prices, manifest_sig=np.array(sig),
-    )
-    return IncrementalAtlas(all_desc, all_pos, arr_offsets, arr_grades, arr_cats, arr_dims, arr_prices, sig)
+    return IncrementalAtlas(all_desc, all_pos, arr_offsets, arr_grades, arr_cats, arr_dims, arr_prices, sig,
+                            np.asarray(source_paths, dtype=str))
 
 
 def _extra_atlas_matches(

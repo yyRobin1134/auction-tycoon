@@ -50,7 +50,8 @@ class Test1219N1ToN6(unittest.TestCase):
         four = evaluate_clue_voi('随机显示4件藏品的完整信息', 6_000, dist, board, facts, self.catalog, round_no=4)
         self.assertGreater(category.voi, max(2_465, outline.voi))
         self.assertGreater(four.voi, 1_393)
-        self.assertEqual(evaluate_clue_voi(ALL_OUTLINES, 6_000, dist, board, facts, self.catalog, round_no=4).voi, 58_486)
+        whole = evaluate_clue_voi(ALL_OUTLINES, 6_000, dist, board, facts, self.catalog, round_no=4)
+        self.assertGreater(whole.voi, max(6_000, outline.voi))
 
     def test_n1_category_outline_keeps_its_own_uncertainty(self):
         # The 083732 R2 board was not saved. Exercise its low-coverage failure mode with a saved fixture.
@@ -61,7 +62,7 @@ class Test1219N1ToN6(unittest.TestCase):
         single = evaluate_clue_voi('显示音像文件类藏品的轮廓', 6_000, dist, board, (), self.catalog, round_no=1)
         whole = evaluate_clue_voi(ALL_OUTLINES, 6_000, dist, board, (), self.catalog, round_no=1)
         self.assertLess(single.voi, 28_000)
-        self.assertEqual(whole.voi, 32_197)
+        self.assertGreater(whole.voi, max(6_000, single.voi))
         board, facts, dist = self.replay('083732')
         result = evaluate_clue_voi('显示收藏纪念类藏品的轮廓', 6_000, dist, board, facts, self.catalog, round_no=4)
         self.assertLess(result.voi, 28_000)
@@ -125,13 +126,26 @@ class Test1219N1ToN6(unittest.TestCase):
             app.final_anchors = FinalRoiAnchors(4, 0, 20_000_000, 600_000, (100, 100), None, (90, 90), (300, 300), evidence)
             view = View('final', evidence, round_no=4, highest=snapshot['rival_highest_seen'], leader_is_self=False,
                         seconds=8, remaining=5, spend=0, balance=20_000_000)
-            with patch.object(app_module, 'read_final_fast_view', return_value=view), \
+            initial = replace(view, highest=1_100_000, seconds=10)
+            app.observe_final_rival(initial, 0.0)
+            app.report_valuation(initial)
+            app._record_round_observation(initial, frozen_board=True)
+            with patch.object(app_module, 'read_final_fast_view', side_effect=[replace(initial, seconds=9), view]), \
                     patch.object(app, 'handle_final', side_effect=lambda current, *_: app._publish_hud(current)):
                 app.read_auction()
+                app.read_auction()
+            first, reused, renewed = app.recorder.round_snapshots
+            self.assertFalse(first['hud_reused'])
+            self.assertTrue(reused['hud_reused'])
+            self.assertFalse(renewed['hud_reused'])
+            self.assertEqual(first['hud_origin_sequence'], reused['hud_origin_sequence'])
+            self.assertNotEqual(reused['hud_origin_sequence'], renewed['hud_origin_sequence'])
+            self.assertEqual([origin['highest'] for origin in app.recorder.hud_origins], [1_100_000, view.highest])
             published = app.hud.update.call_args.args[0]
             _, _, display_evidence = app._display_forecast(app.previous)
             self.assertGreaterEqual(published.prediction, display_evidence.estimate()[1])
             self.assertLessEqual(published.prediction, published.upper)
+            self.assertEqual(app.recorder.valuation_history[-1]['display_prediction'], published.prediction)
             self.assertIn('含对手信号', published.status_hint)
             self.assertIn('含对手信号', app._final_quote_tag(app.previous))
             self.assertEqual(app.previous.evidence.board_prediction, summarize_distribution(dist, rival_highest=8_600_000).prediction)

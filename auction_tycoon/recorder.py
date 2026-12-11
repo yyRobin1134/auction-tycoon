@@ -2,25 +2,44 @@ from dataclasses import asdict
 from datetime import datetime
 import json
 from pathlib import Path
+from typing import Callable
 
 from .board import BoardItem
+from .clue_frames import ClueFrameTrace
 from .facts import Fact
+from .hud import HudSnapshot
+from .record_version import version_fields
 from .screen import ClueCard, View
 from .settlement import SettlementSummary
-from .strategy import Limits
+from .strategy import MAX_FINAL_BIDS, Limits, final_bid_window
 from .valuation import BoardValue, ScenarioDistribution, summarize_scenario_distribution
 
 
 class MatchRecorder:
     """自动记录单局拍卖的线索选择、扣费退款、盘面估价、终拍报价与结算结果。"""
 
-    def __init__(self, limits: Limits) -> None:
+    def __init__(self, limits: Limits, *, asset_revisions: dict | None = None) -> None:
         self.began_at = datetime.now()
         self.stamp = self.began_at.strftime('%Y%m%d_%H%M%S')
         self.limits = asdict(limits)
+        self.asset_revisions = dict(asset_revisions or {})
+        self.rounds_reached: set[int] = set()
+        self.round_snapshots: list[dict] = []
+        self._primary_rounds: set[int] = set()
+        self._decision_context: tuple | None = None
+        self._decision_sequence = 0
+        self.hud_origins: list[dict] = []
+        self._hud_input: tuple | None = None
+        self._round_input = None
+        self._round_facts: tuple[Fact, ...] = ()
+        self._last_action_states: dict = {}
         self.clue_events: list[dict] = []
         self.clue_settlements: list[dict] = []
+        self.clue_actions: list[dict] = []
+        self.clue_frames = ClueFrameTrace()
         self.final_snapshots: list[dict] = []
+        self.final_decisions: list[dict] = []
+        self._own_final_clicks = 0
         self.our_bids: list[dict] = []
         self.rival_bids: list[dict] = []
         self.early_final = False
@@ -32,6 +51,9 @@ class MatchRecorder:
         self.settlement: dict | None = None
         self._last_clue_signature: tuple | None = None
         self._last_final_signature: tuple | None = None
+        self._scenario_source: ScenarioDistribution | None = None
+        self._scenario_rival: int | None = None
+        self._scenario_summary: dict | None = None
         self._last_rival_highest: int | None = None
         self._last_val_sig: tuple | None = None
         self._seen_anomaly_keys: set[tuple] = set()
@@ -80,25 +102,123 @@ class MatchRecorder:
     def record_valuation_snapshot(
         self, phase: str, round_no: int | None, board_value: BoardValue | None, known_facts: tuple[Fact, ...],
         trigger: str = '', *, exact_priced: int | None = None, display_prediction: int | None = None,
+        hud: HudSnapshot | None = None, rival_signal_used: bool = False,
     ) -> None:
         if board_value is None:
             return
+        shown = _shown_valuation(hud, display_prediction, rival_signal_used)
         sig = (
             phase, round_no, board_value.items, board_value.cells, board_value.priced,
-            exact_priced, board_value.prediction, display_prediction, board_value.bid_value, len(known_facts),
+            exact_priced, board_value.prediction, shown, board_value.bid_value, len(known_facts),
         )
         if sig == self._last_val_sig:
             return
         self._last_val_sig = sig
         summary = _valuation_summary(board_value, known_facts, exact_priced=exact_priced,
-                                     display_prediction=display_prediction) or {}
+                                     display_prediction=shown['prediction']) or {}
         self.valuation_history.append({
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
             'phase': phase,
             'round_no': round_no,
             'trigger': trigger,
+            'hud_origin_sequence': len(self.hud_origins) or None,
+            'hud': shown,
             **summary,
         })
+
+    def record_hud_origin(
+        self, view: View, board: tuple[BoardItem, ...], facts: tuple[Fact, ...], hud: HudSnapshot, *,
+        rival_signal_used: bool, rival_highest: int | None,
+    ) -> None:
+        shown = _shown_valuation(hud, None, rival_signal_used)
+        quote = (view.highest, view.own_offer, view.leader_is_self, rival_highest)
+        actions = {row['id']: row['status'] for row in self.clue_actions}
+        events = (len(self.clue_actions), len(self.clue_settlements), len(self.snipe_events),
+                  self._own_final_clicks)
+        state = (view.round_no, view.phase, board, facts, view.evidence.display_range,
+                 quote, events, actions, shown)
+        if state == self._hud_input:
+            return
+        self._hud_input = state
+        self.hud_origins.append({
+            'sequence': len(self.hud_origins) + 1,
+            'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
+            'phase': view.phase, 'round_no': view.round_no, 'hud': shown,
+            'board': [asdict(item) for item in board], 'facts': [asdict(fact) for fact in facts],
+            'display_range': view.evidence.display_range,
+            'highest': view.highest, 'own_offer': view.own_offer, 'leader_is_self': view.leader_is_self,
+            'rival_highest_seen': rival_highest, 'clue_actions_before': events[0],
+            'clue_settlements_before': events[1], 'snipe_events_before': events[2], 'own_clicks_before': events[3],
+            'clue_action_states': actions,
+        })
+
+    def record_round_state(
+        self, view: View, board: tuple[BoardItem, ...], facts: tuple[Fact, ...], hud: HudSnapshot, *,
+        stable: bool, rival_signal_used: bool = False, scenario_dist: ScenarioDistribution | None = None,
+        reuse_hud: bool = False, rival_highest: int | None = None,
+    ) -> None:
+        round_no = view.round_no
+        if round_no is None or round_no < 1 or view.phase not in ('buy', 'public', 'clue', 'final'):
+            return
+        self.rounds_reached.add(round_no)
+        if not stable:
+            return
+        shown = _shown_valuation(hud, None, rival_signal_used)
+        actions = {row['id']: row['status'] for row in self.clue_actions}
+        rival_highest = max(rival_highest or 0, self.rival_max_bid() or 0,
+                            (view.highest or 0) if view.leader_is_self is False else 0) or None
+        origin = len(self.hud_origins) or None
+        round_quote = (view.highest, view.own_offer, view.leader_is_self, rival_highest)
+        exact_prices = frozenset((item.row, item.col, item.exact_price)
+                                 for item in board if item.exact_price is not None)
+        # A later action, a disclosed fact, or a different final quote starts another decision.
+        context = (round_no, view.phase, frozenset(facts), exact_prices, view.evidence.display_range, actions,
+                   len(self.clue_settlements), len(self.snipe_events), self._own_final_clicks,
+                   round_quote if view.phase == 'final' else None)
+        if context != self._decision_context:
+            self._decision_context = context
+            self._decision_sequence += 1
+        state = (round_no, view.phase, board, facts, view.evidence.display_range,
+                 round_quote, view.spend, view.balance, view.remaining, shown, reuse_hud, origin,
+                 self._decision_sequence)
+        if state == self._round_input:
+            return
+        self._round_input = state
+        primary = round_no not in self._primary_rounds
+        self._primary_rounds.add(round_no)
+        before_bid = (
+            self._own_final_clicks == 0 and view.remaining == MAX_FINAL_BIDS
+            and view.highest is not None and (view.highest == 0 or view.leader_is_self is False)
+            and view.leader_is_self is not True and not (view.own_offer or 0)
+        )
+        sampled_prices = {}
+        if scenario_dist is not None:
+            for index, item in enumerate(scenario_dist.sampled):
+                sampled_prices[item.row, item.col] = sorted({int(p) for p in scenario_dist.raw_prices[:, index]})
+        self.round_snapshots.append({
+            'match_id': self.stamp, 'sequence': len(self.round_snapshots) + 1,
+            'at': datetime.now().strftime('%H:%M:%S.%f')[:-3], 'primary': primary,
+            'decision_sequence': self._decision_sequence, 'hud_origin_sequence': origin,
+            'before_own_final_bid': before_bid if view.phase == 'final' else None,
+            'own_clicks_before': self._own_final_clicks, 'clue_actions_before': len(actions),
+            'clue_action_states': actions, 'clue_settlements_before': len(self.clue_settlements),
+            'snipe_events_before': len(self.snipe_events),
+            'round_no': round_no, 'phase': view.phase, 'seconds': view.seconds,
+            'highest': view.highest, 'starting': view.starting, 'remaining': view.remaining,
+            'own_offer': view.own_offer, 'leader_is_self': view.leader_is_self,
+            'rival_highest_seen': rival_highest,
+            'spend': view.spend, 'balance': view.balance,
+            'display_range': view.evidence.display_range, 'hud': shown, 'hud_reused': reuse_hud,
+            'board': [{**asdict(item), 'scenario_candidate_prices': sampled_prices.get((item.row, item.col))}
+                      for item in board],
+            'facts': [asdict(fact) for fact in facts],
+            'facts_added': [asdict(fact) for fact in facts if fact not in self._round_facts],
+            'facts_removed': [asdict(fact) for fact in self._round_facts if fact not in facts],
+            'clue_action_updates': {key: value for key, value in actions.items()
+                                    if self._last_action_states.get(key) != value},
+        })
+        self._round_facts = facts
+        self._last_action_states = actions
 
     def record_clue_round(
         self,
@@ -108,15 +228,17 @@ class MatchRecorder:
         board_value: BoardValue | None,
         known_facts: tuple[Fact, ...],
         extra_rankings: dict[str, object] | None = None,
-    ) -> None:
+        *, decision_state: dict | Callable[[], dict] | None = None, context_key: tuple | None = None,
+    ) -> int | None:
         if not view.clue_cards:
-            return
+            return None
         cards_sig = tuple((c.slot, c.text, c.price, c.highest, c.status) for c in view.clue_cards)
-        sig = (view.phase, view.round_no, cards_sig, selected_slot, tuple(sorted(reasons.items())))
+        sig = (view.phase, view.round_no, cards_sig, selected_slot, tuple(sorted(reasons.items())), context_key)
         if sig == self._last_clue_signature:
-            return
+            return len(self.clue_events)
         self._last_clue_signature = sig
         entry = {
+            'sequence': len(self.clue_events) + 1,
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
             'phase': view.phase,
             'round_no': view.round_no,
@@ -137,7 +259,36 @@ class MatchRecorder:
         }
         if extra_rankings:
             entry['extra_rankings'] = extra_rankings
+        if decision_state is not None:
+            entry['decision_state'] = decision_state() if callable(decision_state) else decision_state
         self.clue_events.append(entry)
+        return entry['sequence']
+
+    def record_clue_action(self, view: View, slot: int, title: str, offer: int, evaluation: object | None,
+                           *, candidate_event_sequence: int | None = None) -> str:
+        """Freeze the evaluation at the successful click, not at a later refresh."""
+        action_id = f'clue-{len(self.clue_actions) + 1}'
+        get = evaluation.get if isinstance(evaluation, dict) else lambda key, default=None: getattr(evaluation, key, default)
+        voi = get('voi') if evaluation is not None and get('supported', True) else None
+        self.clue_actions.append({
+            'id': action_id, 'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
+            'phase': view.phase, 'round_no': view.round_no, 'slot': slot,
+            'title': title, 'offer': offer, 'voi': voi, 'status': 'pending',
+            'candidate_event_sequence': candidate_event_sequence,
+        })
+        self.clue_frames.mark(f'{view.phase}_action', action_id=action_id)
+        return action_id
+
+    def supersede_clue_action(self, action_id: str | None) -> None:
+        """Mark an earlier accepted quote replaced only after a later one is accepted."""
+        action = next((row for row in self.clue_actions if row['id'] == action_id), None)
+        if action is not None and action['status'] == 'pending':
+            action['status'] = 'superseded'
+
+    def reject_clue_action(self, action_id: str | None) -> None:
+        action = next((row for row in self.clue_actions if row['id'] == action_id), None)
+        if action is not None and action['status'] == 'pending':
+            action['status'] = 'rejected'
 
     def record_clue_settlement(
         self,
@@ -145,12 +296,15 @@ class MatchRecorder:
         round_no: int | None,
         title: str | None,
         offer: int,
-        charged: int,
-        released: int,
+        charged: int | None,
+        released: int | None,
         board_value: BoardValue | None,
         known_facts: tuple[Fact, ...],
+        *, action_id: str | None = None, outcome: str | None = None,
     ) -> None:
-        self.clue_settlements.append({
+        if outcome not in (None, 'won', 'lost', 'unknown'):
+            raise ValueError('invalid clue settlement outcome')
+        row = {
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
             'kind': kind,
             'round_no': round_no,
@@ -159,7 +313,18 @@ class MatchRecorder:
             'charged': charged,
             'released': released,
             'valuation': _valuation_summary(board_value, known_facts),
-        })
+        }
+        if action_id is not None:
+            row['action_id'] = action_id
+        if outcome is not None:
+            row['outcome'] = outcome
+        self.clue_settlements.append(row)
+        if outcome == 'won':
+            self.clue_frames.mark(f'{kind}_settlement', action_id=action_id,
+                                  settlement_index=len(self.clue_settlements))
+        action = next((item for item in self.clue_actions if item['id'] == action_id), None)
+        if action is not None:
+            action.update(status=outcome or 'unknown', charged=charged, released=released)
 
     def record_final_state(
         self,
@@ -173,6 +338,8 @@ class MatchRecorder:
         scenario_dist: ScenarioDistribution | None = None,
         *,
         round_no: int | None = None,
+        hud: HudSnapshot | None = None,
+        rival_signal_used: bool = False,
     ) -> None:
         effective_round = view.round_no if view.round_no is not None else round_no
         if effective_round is not None and effective_round < 4:
@@ -185,19 +352,33 @@ class MatchRecorder:
                 'amount': view.highest,
             })
         rival_max = self.rival_max_bid()
-        sig = (view.highest, view.leader_is_self, view.remaining, cap, basis, spend,
-               board_value.prediction if board_value else None, rival_max)
+        est = view.evidence.estimate()
+        shown = _shown_valuation(hud, est[1] if est is not None else None, rival_signal_used)
+        origin = len(self.hud_origins) or None
+        sig = (effective_round, view.highest, view.leader_is_self, view.own_offer, view.remaining,
+               view.seconds, view.starting, view.draft, view.confirm is not None, cap, basis, spend, view.balance,
+               board_value.prediction if board_value else None, rival_max, shown, origin, self._own_final_clicks)
         if sig == self._last_final_signature:
             return
         self._last_final_signature = sig
+        if scenario_dist is not self._scenario_source or rival_max != self._scenario_rival:
+            self._scenario_summary = summarize_scenario_distribution(scenario_dist, rival_max)
+            self._scenario_source = scenario_dist
+            self._scenario_rival = rival_max
         exact_cnt = sum(item.exact_price is not None for item in board)
-        est = view.evidence.estimate()
-        display_pred = est[1] if est is not None else None
         entry = {
+            'sequence': len(self.final_snapshots) + 1,
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
             'round_no': effective_round,
             'early_final': self.early_final,
             'seconds': view.seconds,
+            'starting': view.starting,
+            'draft': view.draft,
+            'confirm_visible': view.confirm is not None,
+            'confirmation_window': 1 <= view.seconds <= final_bid_window(MAX_FINAL_BIDS)
+                                   if view.seconds is not None else None,
+            'hud_origin_sequence': origin,
+            'own_clicks_before': self._own_final_clicks,
             'highest': view.highest,
             'leader_is_self': view.leader_is_self,
             'own_offer': view.own_offer,
@@ -208,13 +389,27 @@ class MatchRecorder:
             'basis': basis,
             'display_range': list(view.evidence.display_range) if view.evidence.display_range else None,
             'valuation': _valuation_summary(board_value, known_facts, exact_priced=exact_cnt,
-                                            display_prediction=display_pred),
-            'scenario_summary': summarize_scenario_distribution(scenario_dist, rival_max),
+                                            display_prediction=shown['prediction']),
+            'hud': shown,
+            'scenario_summary': self._scenario_summary,
             'rival_highest_seen': rival_max,
             'board': [asdict(item) for item in board],
             'facts': [asdict(fact) for fact in known_facts],
         }
         self.final_snapshots.append(entry)
+
+    def record_final_decision(
+        self, reason: str, target: int | None, *, can_confirm: bool = False, submitted: bool = False,
+    ) -> None:
+        if not self.final_snapshots:
+            return
+        entry = {'snapshot_sequence': self.final_snapshots[-1]['sequence'], 'reason': reason,
+                 'target': target, 'can_confirm': can_confirm, 'submitted': submitted}
+        last = self.final_decisions[-1] if self.final_decisions else {}
+        if submitted:
+            self._own_final_clicks += 1
+        if submitted or any(last.get(key) != value for key, value in entry.items()):
+            self.final_decisions.append({**entry, 'at': datetime.now().strftime('%H:%M:%S.%f')[:-3]})
 
     def record_snipe(self, action: str, round_no: int | None, cost: int | None, cap: int | None) -> None:
         self.snipe_events.append({
@@ -231,6 +426,7 @@ class MatchRecorder:
 
     def record_settlement(self, summary: SettlementSummary) -> None:
         self.settlement = {
+            **version_fields(),
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
             'outcome': summary.outcome,
             'blind_box_value': summary.blind_box_value,
@@ -270,17 +466,27 @@ class MatchRecorder:
             'ratio_to_value': round(rival_max / actual, 4) if (rival_max and actual) else None,
         }
         return {
+            'match_id': self.stamp,
+            'match_format_version': 4,
+            **version_fields(),
+            'asset_revisions': self.asset_revisions,
+            'rounds_reached': sorted(self.rounds_reached),
+            'round_snapshots': self.round_snapshots,
+            'hud_origins': self.hud_origins,
             'began_at': self.began_at.isoformat(timespec='seconds'),
             'ended_at': datetime.now().isoformat(timespec='seconds'),
             'limits': self.limits,
             'clue_events': self.clue_events,
             'clue_settlements': self.clue_settlements,
+            'clue_actions': self.clue_actions,
+            'clue_frame_windows': self.clue_frames.windows,
             'valuation_history': self.valuation_history,
             'highest_bindings': self.highest_bindings,
             'snipe_events': self.snipe_events,
             'fact_anomalies': self.fact_anomalies,
             'fact_raw_tokens': self.fact_raw_tokens,
             'final_snapshots': self.final_snapshots,
+            'final_decisions': self.final_decisions,
             'our_bids': self.our_bids,
             'rival_bids': rival_trace,
             'rival_max_bid': rival_max,
@@ -302,6 +508,14 @@ class MatchRecorder:
         return out
 
 
+def _shown_valuation(hud: HudSnapshot | None, fallback: int | None, rival_used: bool) -> dict:
+    if hud is None:
+        return {'prediction': fallback, 'raw_prediction': None, 'low': None, 'upper': None,
+                'r2_used': None, 'rival_signal_used': None, 'source': 'legacy_evidence'}
+    return {'prediction': hud.prediction, 'raw_prediction': hud.raw_prediction, 'low': hud.low, 'upper': hud.upper,
+            'r2_used': hud.r2_used, 'r2_prediction': hud.r2_prediction, 'rival_signal_used': rival_used, 'source': 'hud'}
+
+
 def render_match_review(payload: dict) -> str:
     """生成单局自动复盘摘要：估值跃迁、线索 VOI 收益、OCR 异常、终拍限价与事后最优对比。"""
     settlement = payload.get('settlement') or {}
@@ -320,6 +534,7 @@ def render_match_review(payload: dict) -> str:
         f'# 拍卖大亨对局复盘（{payload.get("began_at", "")}）',
         '',
         '## 1. 结算总览',
+        f'- 插件版本：{settlement.get("plugin_version") or "未知"}（版本序号 {settlement.get("plugin_version_code") or "未知"}）',
         f'- 结果：**{outcome}** | 盲盒实值：**{actual_text}** | 获拍总支出：**{spend_text}** | 己方净盈亏：**{pnl_text}**',
         f'- 明细对账：**{reconcile_text}** | 观测对手最高出价：{rival_max_text}',
         '',
@@ -366,22 +581,41 @@ def render_match_review(payload: dict) -> str:
 
     lines.extend(['', '## 3. 线索购买与竞拍回报（VOI vs 实付）'])
     clue_settles = payload.get('clue_settlements') or []
-    if clue_settles:
-        best_voi_by_title: dict[str, dict] = {}
-        for ev in payload.get('clue_events') or []:
-            for entry in (ev.get('extra_rankings') or {}).get('voi', ()):
-                title_k = entry.get('text', '')
-                prev_e = best_voi_by_title.get(title_k)
-                if prev_e is None or entry.get('voi', 0) > prev_e.get('voi', 0):
-                    best_voi_by_title[title_k] = entry
+    actions = {row.get('id'): row for row in payload.get('clue_actions') or [] if row.get('id')}
+    if clue_settles or actions:
         for cs in clue_settles:
             title = cs.get('title') or '未知'
-            charged = int(cs.get('charged') or 0)
-            voi_info = best_voi_by_title.get(title)
-            voi_str = f'VOI={voi_info["voi"]:,} / 实付净值={voi_info["voi"] - charged:+,}' if voi_info else 'VOI 未记录'
+            charged = cs.get('charged')
+            charged_text = f'{charged:,}' if charged is not None else '未知'
+            action = actions.get(cs.get('action_id'))
+            voi = action.get('voi') if action else None
+            if action is None and not cs.get('action_id'):
+                voi = _legacy_clue_voi(payload.get('clue_events') or [], cs)
+            outcome = cs.get('outcome') or _legacy_clue_outcome(cs)
+            label = {'won': '已拿到', 'lost': '未拿到', 'unknown': '结果未确认'}.get(outcome, '结果未确认')
+            voi_str = f'VOI={voi:,}' if voi is not None else 'VOI 未记录'
+            if outcome == 'won' and voi is not None and charged is not None:
+                net = f'{voi - charged:+,}'
+            elif outcome == 'lost' and charged is not None:
+                net = f'{-charged:+,}'
+            else:
+                net = '未知'
             lines.append(
-                f'- 第{cs.get("round_no") or "?"}回合 {cs.get("kind")}：`{title}`，实扣 **{charged:,}**（出价 {cs.get("offer", 0):,}），{voi_str}'
+                f'- 第{cs.get("round_no") or "?"}回合 {cs.get("kind")}：`{title}`，{label}，'
+                f'实扣 **{charged_text}**（出价 {cs.get("offer", 0):,}），{voi_str} / 实付净值={net}'
             )
+        settled_ids = {row.get('action_id') for row in clue_settles}
+        for action_id, action in actions.items():
+            if action_id in settled_ids:
+                continue
+            label = {'superseded': '已被后续报价替代', 'rejected': '报价被拒绝'}.get(
+                action.get('status'), '结果未确认')
+            voi = action.get('voi')
+            voi_str = f'VOI={voi:,}' if voi is not None else 'VOI 未记录'
+            net = '+0' if action.get('status') == 'rejected' else '未知'
+            lines.append(f'- 第{action.get("round_no") or "?"}回合 {action.get("phase", "")}：'
+                         f'`{action.get("title") or "未知"}`，{label}，出价 {action.get("offer", 0):,}，'
+                         f'{voi_str} / 实付净值={net}')
     else:
         lines.append('- 无线索扣费记录')
 
@@ -425,6 +659,38 @@ def render_match_review(payload: dict) -> str:
     else:
         lines.append('- 无终拍快照')
     return '\n'.join(lines) + '\n'
+
+
+def _legacy_clue_outcome(row: dict) -> str:
+    """Old files did not persist an outcome: infer only unambiguous paid cases."""
+    offer, charged, released = (row.get(key) for key in ('offer', 'charged', 'released'))
+    if offer is None or charged is None:
+        return 'unknown'
+    if offer > 0 and charged == offer:
+        return 'won'
+    if offer > 0 and charged == 0 and released is not None and released >= offer:
+        return 'lost'
+    return 'unknown'
+
+
+def _legacy_clue_voi(events: list[dict], settlement: dict) -> int | None:
+    """Use legacy rankings only when a single selected snapshot matches."""
+    candidates = []
+    for event in events:
+        if (event.get('phase') != settlement.get('kind')
+                or event.get('round_no') is None or event.get('round_no') != settlement.get('round_no')
+                or not event.get('at') or not settlement.get('at') or event['at'] > settlement['at']):
+            continue
+        slot = event.get('selected_slot')
+        if slot is None:
+            continue
+        matches = [row for row in (event.get('extra_rankings') or {}).get('voi', ())
+                   if row.get('slot') == slot and row.get('text') == settlement.get('title')
+                   and row.get('price') == settlement.get('offer') and row.get('supported', True)
+                   and isinstance(row.get('voi'), int)]
+        if len(matches) == 1:
+            candidates.append((event['at'], matches[0]['voi']))
+    return candidates[0][1] if len(candidates) == 1 else None
 
 
 def _valuation_summary(

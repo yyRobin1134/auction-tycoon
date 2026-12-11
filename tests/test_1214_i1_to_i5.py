@@ -232,7 +232,7 @@ class TestI3(unittest.TestCase):
             self.assertIs(app.report_forecast[0], self.dist)
             self.assertIs(app.scenario_dist, self.dist)
             self.assertIsNot(app.report_forecast[2], self.dist)
-            self.assertEqual(app.recorder.valuation_history[-1]['display_prediction'], raw_estimate[1])
+            self.assertEqual(app.recorder.valuation_history[-1]['display_prediction'], app.hud_valuation.prediction)
             self.assertEqual(app.recorder.valuation_history[-1]['prediction'], self.value.prediction)
             self.assertEqual(view.evidence.estimate(), raw_estimate)
             self.assertEqual(view.evidence.bid_value(), raw_bid)

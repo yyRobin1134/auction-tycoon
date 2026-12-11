@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from .record_version import asset_revision
 from .strategy import BOARD_CAPACITY, Evidence
 
 if TYPE_CHECKING:
@@ -309,6 +310,7 @@ class LocalAiBundle:
     meta: dict | None = None
     # Loaded from the same directory as the R2 model, independent of train_report selection.
     r2_meta: dict | None = None
+    asset_revisions: dict | None = None
 
     @classmethod
     def load(cls, data_dir: Path | None, *, allow_bundled: bool = True) -> 'LocalAiBundle':
@@ -334,10 +336,13 @@ class LocalAiBundle:
                 meta = None
 
         embedder = None
+        revisions = {}
         if (emb_dir := _pick('item_embedder.onnx', 'item_embeddings.npz')) is not None:
             sess, prov = _create_session(emb_dir / 'item_embedder.onnx')
             if sess is not None and prov is not None:
                 embedder = OnnxItemEmbedder(sess, prov, emb_dir / 'item_embeddings.npz')
+                for name in ('item_embedder.onnx', 'item_embeddings.npz'):
+                    revisions[name] = asset_revision(emb_dir / name)
 
         calibrator = None
         r2_meta: dict | None = None
@@ -360,6 +365,8 @@ class LocalAiBundle:
                     (-R2_DELTA_LIMIT, R2_DELTA_LIMIT),
                 )
                 r2_meta = cmeta
+                for path in (model_file, meta_file):
+                    revisions[path.name] = asset_revision(path)
                 break
             except Exception:
                 calibrator = None
@@ -375,10 +382,12 @@ class LocalAiBundle:
                     np.asarray(rmeta['std'], dtype=np.float32),
                     (0.65, 1.35),
                 )
+                for name in ('rival_predictor.onnx', 'rival_predictor_meta.json'):
+                    revisions[name] = asset_revision(riv_dir / name)
             except Exception:
                 rival_pred = None
 
-        return cls(embedder, calibrator, rival_pred, meta, r2_meta)
+        return cls(embedder, calibrator, rival_pred, meta, r2_meta, revisions)
 
 
 def calibrated_display_prediction(

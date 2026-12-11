@@ -29,6 +29,7 @@ class HudSnapshot:
     remaining_bids: int | None = None
     clue_budget_left: int | float | None = None
     status_hint: str = ""
+    r2_prediction: int | None = None
 
 
 def format_hud_amount(value: int | float | None) -> str:

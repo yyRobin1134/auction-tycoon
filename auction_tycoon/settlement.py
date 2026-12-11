@@ -8,7 +8,9 @@ from typing import TYPE_CHECKING
 import cv2
 import numpy as np
 
+from .catalog_geometry import verify_catalog_geometry
 from .revealed_matcher import _atlas_matches
+from .record_version import version_fields
 from .screen import MONEY, Text, amount, clean, inside, player_badge
 
 if TYPE_CHECKING:
@@ -112,8 +114,19 @@ def _classify_settlement_grade(rim: np.ndarray, full: np.ndarray) -> str:
     return '?'
 
 
+def _disputed_exact_price(
+    price: int, support: int, scores: dict[tuple[str, int], tuple[int, int]],
+) -> bool:
+    # A weak exact-orientation winner can meet the lead threshold only because
+    # a close, different-price rotated candidate was left out of the comparison.
+    return (price >= 500_000 and 8 <= support <= 9
+            and any(other_price != price and other_support >= .8 * support and other_total > 0
+                    and other_support / other_total >= .60
+                    for (_, other_price), (other_support, other_total) in scores.items()))
+
+
 def segment_settlement_items(
-    image: np.ndarray, *, match_items: bool = True, embedder=None,
+    image: np.ndarray, *, match_items: bool = True, embedder=None, diagnostics: list[dict] | None = None,
 ) -> tuple[int, tuple[SettlementItem, ...]]:
     """从 1920×1080 结算界面右侧的 12×10 网格切分每件已揭晓藏品并可选做 SIFT 匹配。"""
     if not isinstance(image, np.ndarray) or image.shape != (1080, 1920, 3) or image.dtype != np.uint8:
@@ -198,6 +211,11 @@ def segment_settlement_items(
             price: int | None = None
             confidence = 0.0
             ambiguous = True
+            price_conflict = False
+            audit = {'row': r0, 'col': c0, 'width': w, 'height': h, 'grade': grade,
+                     'sift_candidates': [], 'r1': None,
+                     'r1_attempted': False, 'r1_used': False,
+                     'catalog_geometry_attempted': False, 'catalog_geometry': None} if diagnostics is not None else None
             if match_items and grade in ('Z', 'S', 'A', 'B', 'C'):
                 x1, y1 = round(GRID_X0 + c0 * GRID_DX), round(GRID_Y0 + r0 * GRID_DY)
                 x2, y2 = round(GRID_X0 + (c0 + w) * GRID_DX) - 4, round(GRID_Y0 + (r0 + h) * GRID_DY) - 4
@@ -210,6 +228,9 @@ def segment_settlement_items(
                 exact_scores: dict[tuple[str, int], tuple[int, int]] = {}
                 for cand_w, cand_h in ((w, h),) if w == h else ((w, h), (h, w)):
                     for cat, p_val, sup, tot in _atlas_matches(crop, grade, cand_w, cand_h, min_features=6, min_matches=3):
+                        if audit is not None:
+                            audit['sift_candidates'].append({'category': cat, 'price': p_val, 'support': sup,
+                                                             'total': tot, 'width': cand_w, 'height': cand_h})
                         key = (cat, p_val)
                         cand = (sup, tot)
                         if cand > scores.get(key, (0, 0)):
@@ -231,16 +252,45 @@ def segment_settlement_items(
                     rival = ordered[1][1][0] if len(ordered) > 1 else 0
                     confidence = support / total if total else 0.0
                     ambiguous = not (support >= 8 and confidence >= 0.60 and support >= 1.8 * rival and support - rival >= 4)
+                    price_conflict = exact_trusted and _disputed_exact_price(price, support, scores)
+                    ambiguous |= price_conflict
+                emb = None
                 if embedder is not None and (price is None or ambiguous):
+                    if audit is not None:
+                        audit['r1_attempted'] = True
                     raw_crop = image[y1:y2, x1:x2]
                     emb = embedder.match_crop(raw_crop, grade, w, h, min_similarity=0.80, min_margin=0.08)
                     if emb is None:
                         emb = embedder.match_crop(raw_crop, grade, w, h, min_similarity=0.74, min_margin=0.20)
-                    if emb is not None and (price is None or emb.margin >= 0.12 or emb.similarity >= 0.85):
+                    if (emb is not None and (price is None or emb.margin >= 0.12 or emb.similarity >= 0.85)
+                            and (not price_conflict or (emb.category, emb.price) == (category, price))):
                         category = emb.category
                         price = emb.price
                         confidence = max(confidence, emb.similarity)
                         ambiguous = emb.margin < 0.14
+                        if audit is not None:
+                            audit['r1_used'] = True
+                if ambiguous and (price_conflict or any(p >= 500_000 for _, p in scores)):
+                    verified = verify_catalog_geometry(image[y1:y2, x1:x2], grade, w, h)
+                    if audit is not None:
+                        audit['catalog_geometry_attempted'] = True
+                        audit['catalog_geometry'] = asdict(verified) if verified is not None else None
+                    if (verified is not None
+                            and (emb is None or emb.margin < .14
+                                 or (emb.category, emb.price) == (verified.category, verified.price))):
+                        category, price = verified.category, verified.price
+                        confidence = verified.support / verified.matches
+                        ambiguous = False
+                if audit is not None and embedder is not None:
+                    # Capture even a below-threshold result without changing the actual decision.
+                    raw_emb = embedder.match_crop(image[y1:y2, x1:x2], grade, w, h,
+                                                  min_similarity=-1.0, min_margin=-1.0)
+                    audit['r1'] = asdict(raw_emb) if raw_emb is not None else None
+            if audit is not None:
+                audit['sift_price_conflict'] = price_conflict
+                audit['pre_reconciliation'] = {'grade': grade, 'category': category, 'price': price,
+                                               'confidence': round(confidence, 4), 'ambiguous': ambiguous}
+                diagnostics.append(audit)
             items.append(SettlementItem(r0, c0, w, h, grade, category, price, round(confidence, 4), ambiguous))
     total_cells = sum(sum(row) for row in occ)
     return total_cells, tuple(sorted(items, key=lambda item: (item.row, item.col)))
@@ -248,6 +298,7 @@ def segment_settlement_items(
 
 def parse_settlement_summary(
     raw_words: list[Text], image: np.ndarray | None, *, match_items: bool = True, embedder=None,
+    diagnostics: list[dict] | None = None,
 ) -> SettlementSummary:
     words = [Text(clean(word.value), word.x, word.y) for word in raw_words]
     title_words = inside(words, 750, 135, 1180, 272)
@@ -273,7 +324,7 @@ def parse_settlement_summary(
             rival_pnls.append(pnl)
 
     total_cells, items = (
-        segment_settlement_items(image, match_items=match_items, embedder=embedder)
+        segment_settlement_items(image, match_items=match_items, embedder=embedder, diagnostics=diagnostics)
         if image is not None else (0, ())
     )
     grade_counts = tuple(sorted(Counter(item.grade for item in items if item.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
@@ -347,16 +398,15 @@ def reconcile_settlement(
     max_changes: int = 3,
     confidence_cutoff: float = 0.75,
 ) -> SettlementSummary:
-    """结合图鉴候选价与局内确认线索对结算明细做对账校验，消除歧义样本污染。"""
+    """对齐整盒总价，保留仅由对账推定的单件标签的歧义。"""
     if not summary.ready or summary.blind_box_value is None or not summary.items:
         return replace(summary, reconciled=False, residual=summary.blind_box_value or 0)
-    if any(item.price is None for item in summary.items):
-        current_sum = sum(item.price or 0 for item in summary.items)
-        return replace(summary, reconciled=False, residual=summary.blind_box_value - current_sum)
-
     current_sum = sum(item.price or 0 for item in summary.items)
     gap = summary.blind_box_value - current_sum
-    if gap == 0 and _passes_known_facts(summary.items, summary.total_cells, known_facts):
+    missing = sum(item.price is None for item in summary.items)
+    if missing > max_changes:
+        return replace(summary, reconciled=False, residual=gap)
+    if missing == 0 and gap == 0 and _passes_known_facts(summary.items, summary.total_cells, known_facts):
         grades = tuple(sorted(Counter(i.grade for i in summary.items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
         return replace(summary, grade_counts=grades, reconciled=True, residual=0)
 
@@ -416,9 +466,12 @@ def reconcile_settlement(
             updated = list(base_items)
             for idx, gr, cat, price, _ in changes:
                 old = updated[idx]
-                updated[idx] = replace(old, grade=gr, category=cat, price=price, ambiguous=False)
+                # The selected assignment fits the totals. It supplies no new visual evidence for the cell.
+                updated[idx] = replace(old, grade=gr, category=cat, price=price, ambiguous=True)
             res_items = tuple(updated)
-            if not _passes_known_facts(res_items, summary.total_cells, known_facts, rel_tol=rel_tol):
+            if any(item.price is None for item in res_items) or not _passes_known_facts(
+                res_items, summary.total_cells, known_facts, rel_tol=rel_tol,
+            ):
                 return None
             grades = tuple(sorted(Counter(i.grade for i in res_items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
             return replace(summary, items=res_items, grade_counts=grades, reconciled=True, residual=0)
@@ -430,7 +483,7 @@ def reconcile_settlement(
             penalty = sum(c[4] for c in changes)
             return penalty, solved
 
-        for target_k in range(1, max_changes + 1):
+        for target_k in range(max(1, missing), max_changes + 1):
             solutions: list[tuple[int, SettlementSummary]] = []
             if target_k == 1:
                 for idx, opts in candidates_per_item:
@@ -498,7 +551,7 @@ def reconcile_settlement(
         if solved := _search_reconcile(allow_cross, tol):
             return solved
 
-    if gap == 0 and _passes_known_facts(summary.items, summary.total_cells, known_facts, rel_tol=0.02):
+    if missing == 0 and gap == 0 and _passes_known_facts(summary.items, summary.total_cells, known_facts, rel_tol=0.02):
         grades = tuple(sorted(Counter(i.grade for i in summary.items if i.grade in ('Z', 'S', 'A', 'B', 'C')).items()))
         return replace(summary, grade_counts=grades, reconciled=True, residual=0)
 
@@ -539,6 +592,7 @@ def save_settlement_sample(
 
     record = {
         'stamp': stamp,
+        **version_fields(),
         'image': str(image_path),
         'outcome': summary.outcome,
         'blind_box_value': summary.blind_box_value,

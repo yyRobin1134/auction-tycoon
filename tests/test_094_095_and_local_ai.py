@@ -152,11 +152,12 @@ class Test094095AndLocalAi(unittest.TestCase):
         self.assertTrue(plan.used_voi)
         self.assertTrue(plan.voi_evals[1].supported)
         self.assertEqual(plan.voi_evals[1].kind, 'size_4_per_item')
-        self.assertIsNone(plan.chosen)
+        self.assertEqual(plan.chosen, clues[0])
+        self.assertGreater(plan.voi_evals[0].net_value, 0)
 
         # 同时验证兜底逆向淘汰防线：当所有已建模卡均净值为负时，不可建模且低优先级(<=2)卡限价被压到 <=3,000。
         sat_clues = (
-            Clue(0, '所有占格恰好为4格的藏品,其平均单件价值为', 6_000, (100, 100)),
+            Clue(0, '所有占格恰好为4格的藏品,其平均单件价值为', 15_000, (100, 100)),
             Clue(1, '未收录冷门机制的平均特征', 6_000, (101, 100)),
             Clue(2, '随机显示1件藏品的品类', 6_000, (102, 100)),
         )

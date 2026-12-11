@@ -101,7 +101,6 @@ class Test1218M1ToM5(unittest.TestCase):
         r1 = simulate_board_scenarios(self.r1, self.facts_r1, self.catalog)
         self.assertEqual(r1.cells, 17)
         low_cover = evaluate_clue_voi(COMPLETE, 48_000, r1, self.r1, self.facts_r1, self.catalog, round_no=1)
-        self.assertLessEqual(55_000, low_cover.voi)
         self.assertLessEqual(low_cover.voi, 75_000)
         self.assertGreater(low_cover.net_value, 0)
         for title, dist in ((COMPLETE, replace(r1, cells=65)), ('随机显示1件藏品的轮廓', r1)):

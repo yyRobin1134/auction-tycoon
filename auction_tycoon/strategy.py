@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from collections.abc import Mapping
 from typing import Literal
 
+import numpy as np
+
 
 ENTRY_FEE = 100_000
 BID_STEP = 500_000
@@ -184,13 +186,34 @@ def clue_rejection(clue: Clue, priority: int, price_limit: int | None, remaining
     return None
 
 
+def next_bid_price(highest: int | None, starting: int | None = STARTING_BID,
+                   own_highest: int | None = None) -> int | None:
+    """Return the next executable quote. Zero means nobody has bid yet."""
+    if highest is None or highest < 0:
+        return None
+    if highest == 0:
+        return starting if starting is not None and starting > 0 else None
+    if highest == own_highest:
+        return None
+    return highest + BID_STEP
+
+
+def scenario_rival_quotes(rival_bids: np.ndarray, *, rival_highest: int | None = None) -> np.ndarray:
+    """Floor modeled rival ceilings to legal quotes and respect any observed quote."""
+    anchor = rival_highest if rival_highest and rival_highest >= STARTING_BID else STARTING_BID
+    bids = anchor + (rival_bids - anchor) // BID_STEP * BID_STEP
+    return np.maximum(np.where(rival_bids >= anchor, bids, 0), rival_highest or 0)
+
+
+def scenario_bid_prices(rival_bids: np.ndarray, *, rival_highest: int | None = None) -> np.ndarray:
+    """Return the minimum winning quote for each modeled rival ceiling."""
+    quotes = scenario_rival_quotes(rival_bids, rival_highest=rival_highest)
+    return np.where(quotes > 0, quotes + BID_STEP, STARTING_BID)
+
+
 def next_bid(highest: int | None, starting: int | None, cap: int | None,
              remaining: int | None, own_highest: int | None) -> int | None:
-    if highest is None or cap is None or not remaining:
+    if cap is None or remaining is None or remaining <= 0:
         return None
-    if highest > 0 and highest == own_highest:
-        return None
-    target = highest + BID_STEP if highest else starting
-    if target is None or target <= 0 or target > cap:
-        return None
-    return target
+    target = next_bid_price(highest, starting, own_highest)
+    return target if target is not None and target <= cap else None

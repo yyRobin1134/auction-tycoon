@@ -150,7 +150,8 @@ class Test1210E1ToE5(unittest.TestCase):
             self.assertIsNone(app.pending_purchase)
             self.assertEqual(len(app.recorder.clue_settlements), 1)
             cs = app.recorder.clue_settlements[0]
-            self.assertEqual((cs['kind'], cs['round_no'], cs['offer'], cs['charged']), ('buy', 2, 6_000, 6_000))
+            self.assertEqual((cs['kind'], cs['round_no'], cs['offer'], cs['charged']), ('buy', 2, 6_000, None))
+            self.assertEqual(cs['outcome'], 'won')
 
             # Clue-phase transient spend count-up (27,539) must not abort offer before following_buy settles
             app.highest_outline_offer = HighestOutlineOffer(
@@ -234,9 +235,9 @@ class Test1210E1ToE5(unittest.TestCase):
                 ClueCard(1, c1_over.text, c1_over.price, c1_over.highest, 'available'),
                 ClueCard(2, c2.text, c2.price, c2.highest, 'available'),
             )
-            v1 = View('clue', Evidence(), round_no=1, seconds=12, spend=6_000, balance=200_000,
+            v1 = View('clue', Evidence(), round_no=1, seconds=12, spend=6_000, balance=12_600_000,
                       clues=(c0, c1_over, c2), clue_cards=cards)
-            v2 = View('clue', Evidence(), round_no=1, seconds=11, spend=6_000, balance=200_000,
+            v2 = View('clue', Evidence(), round_no=1, seconds=11, spend=6_000, balance=12_600_000,
                       clues=(c0, c1_over, c2), clue_cards=cards)
 
             app.handle_clue(v2, v1, monotonic())

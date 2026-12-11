@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 from collections import defaultdict
+from collections.abc import Iterator
 from dataclasses import replace
 import json
 import os
@@ -29,7 +30,7 @@ from auction_tycoon.clue_policy import qualifies_for_final_bid_buffer
 from auction_tycoon.local_ai import (R2_DELTA_LIMIT, R2_FEATURE_NAMES, R2_FEATURE_REVISION, OnnxItemEmbedder, extract_r2_features,
                                     preprocess_crop_tensor, residual_trust)
 from auction_tycoon.item_priors import ItemPriors, load_item_priors
-from auction_tycoon.revealed_matcher import collect_reconciled_crops
+from auction_tycoon.revealed_matcher import CropReference, collect_reconciled_crops
 from auction_tycoon.strategy import Evidence
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios, summarize_distribution
 from tools.data_paths import default_data_dir, is_rich_tier_settlement, match_value_exclusions, reconciled_settlements
@@ -345,6 +346,13 @@ def _torch_imports():
     return torch, nn, F
 
 
+def load_r1_settlement_samples(data_dir: Path) -> Iterator[tuple[CropReference, np.ndarray]]:
+    """Yield the effective crop reference and pixels admitted to R1 training."""
+    for reference in collect_reconciled_crops(data_dir):
+        if (crop := _read_rgb_utf8(reference[0])) is not None:
+            yield reference, crop
+
+
 def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: Path, steps: int = 750) -> dict:
     torch, nn, F = _torch_imports()
     from auction_tycoon.simulator import _parse_board
@@ -413,12 +421,9 @@ def train_r1_embedder(data_dir: Path, out_dir: Path, cards_dir: Path, venv_py: P
         cat_unique, cat_total = 0, 329
 
     # 融合实盘 zero-residual crops/（将多图类别各保留 1 张结算实拍图作为真实跨域留出集）
-    entries = collect_reconciled_crops(data_dir)
     crops_by_key: dict[tuple[str, str, int, int, int], list[np.ndarray]] = defaultdict(list)
-    for path, grade, cat, w, h, price in entries:
-        rgb = _read_rgb_utf8(path)
-        if rgb is not None:
-            crops_by_key[(grade, cat, w, h, price)].append(rgb)
+    for (_, grade, cat, w, h, price), rgb in load_r1_settlement_samples(data_dir):
+        crops_by_key[(grade, cat, w, h, price)].append(rgb)
 
     fused_crop_count = 0
     for key, crop_imgs in sorted(crops_by_key.items()):

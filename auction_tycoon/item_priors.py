@@ -20,15 +20,19 @@ class ItemPriors:
         return ITEM_PRIOR_ALPHA + self.counts.get((grade, category, width, height, price), 0)
 
 
+def counted_item_key(item: dict) -> ItemKey | None:
+    if (item.get('ambiguous') or not item.get('category') or not item.get('price')
+            or not item.get('width') or not item.get('height')):
+        return None
+    return item['grade'], item['category'], item['width'], item['height'], item['price']
+
+
 def count_items(settlements: Iterable[dict]) -> ItemPriors:
     counts: Counter[ItemKey] = Counter()
     for settlement in settlements:
         for item in settlement['items']:
-            if (item.get('ambiguous') or not item.get('category') or not item.get('price')
-                    or not item.get('width') or not item.get('height')):
-                continue
-            key = (item['grade'], item['category'], item['width'], item['height'], item['price'])
-            counts[key] += 1
+            if (key := counted_item_key(item)) is not None:
+                counts[key] += 1
     return ItemPriors(MappingProxyType(counts))
 
 

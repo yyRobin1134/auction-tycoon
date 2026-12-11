@@ -1,6 +1,6 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -12,15 +12,16 @@ from .facts import (COMPLEMENT, Fact, clue_scope, clue_title_key, grade_reveal_d
                     is_highest_complete_clue, is_highest_grade_question,
                     is_highest_shape_clue, is_highest_value_reveal_clue, match_max_cells_clue, parse_fact_detail,
                     question_metric, scoped_reveal)
-from .strategy import BID_STEP, Clue, ENTRY_FEE, STARTING_BID, clue_reveal_count
+from .strategy import BID_STEP, Clue, ENTRY_FEE, STARTING_BID, clue_reveal_count, scenario_bid_prices, scenario_rival_quotes
 from .screen import CATEGORIES
 from .valuation import (GRADE_ORDER, GRADE_PRIOR_COUNTS, SCENARIOS, Collectible, ScenarioDistribution,
                         complete_scope_dimensions, final_bid_tail_limit, matches, weighted_percentile)
 
-# 18 局去重结算样本的对手获拍支出分位与 对手支出/盲盒实值 比例分位（兼顾溢价陷阱风险）。
+# 18 局去重结算样本的对手获拍总支出分位。建模时先扣已知入场费得到报价。
 RIVAL_SPEND_QUANTILES: tuple[float, ...] = (
     3_500_000.0, 3_800_000.0, 4_350_000.0, 5_550_000.0, 5_740_000.0, 6_050_000.0, 7_150_000.0,
 )
+RIVAL_QUOTE_QUANTILES = tuple(total - ENTRY_FEE for total in RIVAL_SPEND_QUANTILES)
 RIVAL_RATIO_QUANTILES: tuple[float, ...] = (0.60, 0.69, 0.72, 0.84, 0.89, 1.15, 1.27)
 VOI_LOSS_WEIGHT = 2.0
 VOI_BID_GRID = np.concatenate(([0.0], np.arange(STARTING_BID, 12_600_000 + BID_STEP, BID_STEP, dtype=float)))
@@ -60,6 +61,14 @@ class VoiContext:
     bid_ceiling: int
     catalog: tuple[Collectible, ...]
 
+    @property
+    def bid_choices(self) -> int:
+        return int(np.searchsorted(VOI_BID_GRID, max(0, self.bid_ceiling), side='right'))
+
+    @property
+    def can_gain_from_bidding(self) -> bool:
+        return bool(np.any((self.pnl[:, 1:self.bid_choices] > self.pnl[:, :1]) & (self.weights[:, None] > 0)))
+
 
 def _is_highest_grade_query(line: str) -> bool:
     if '价值' in line or '占格' in line:
@@ -81,25 +90,27 @@ def _unclipped_values(dist: ScenarioDistribution) -> np.ndarray:
 def _pnl_matrix(
     values: np.ndarray, cost: int,
     *, z_present: np.ndarray | None = None,
-    rival_spends: tuple[float, ...] = RIVAL_SPEND_QUANTILES,
+    rival_quotes: tuple[float, ...] = RIVAL_QUOTE_QUANTILES,
     rival_ratios: tuple[float, ...] = RIVAL_RATIO_QUANTILES,
 ) -> np.ndarray:
     """按整盒能否稳定跨过对手竞争上沿（5M–5.8M）评估期望收益矩阵，同时识别 Z 与高 S 右尾。"""
     ratios = np.asarray(rival_ratios, dtype=float)
-    base_spends = np.asarray(rival_spends, dtype=float)
-    r_cond = np.clip(values[:, None] * ratios[None, :], STARTING_BID, 12_500_000.0)
+    base_quotes = np.asarray(rival_quotes, dtype=float)
+    r_cond = np.clip(values[:, None] * ratios[None, :], 0, 12_500_000.0)
     # 高价值右尾（>5.5M，无论来自 Z 还是多 S/高 S）都会吸引对手跟进到更高竞价走廊。
     right_tail_pressure = 1.0 + 0.06 * np.tanh((values - 5_500_000.0) / 1_200_000.0)
     if z_present is not None:
         right_tail_pressure = np.where(z_present, np.maximum(right_tail_pressure, 1.03), right_tail_pressure)
-    r_uncond = np.clip(base_spends[None, :] * right_tail_pressure[:, None], STARTING_BID, 10_000_000.0)
+    r_uncond = np.clip(base_quotes[None, :] * right_tail_pressure[:, None], 0, 10_000_000.0)
     rivals = np.concatenate([r_cond, r_uncond], axis=1)
-    pass_comp = np.maximum(0.0, (rivals - values[:, None]) // 4.0)
-    pay = np.maximum(STARTING_BID, rivals)
+    quotes = scenario_rival_quotes(rivals)
+    rival_total = quotes + np.where(quotes > 0, ENTRY_FEE, 0)
+    pass_comp = np.maximum(0.0, (rival_total - values[:, None]) // 4.0)
+    pay = scenario_bid_prices(rivals)
     win_raw = values[:, None] - pay - cost
     win_u = np.where(win_raw < -cost, -cost + VOI_LOSS_WEIGHT * (win_raw + cost), win_raw)
     lose_u = pass_comp - cost
-    won = VOI_BID_GRID[:, None, None] >= rivals[None, :, :]
+    won = VOI_BID_GRID[:, None, None] >= pay[None, :, :]
     return np.where(won, win_u[None, :, :], lose_u[None, :, :]).mean(axis=2).T
 
 
@@ -204,23 +215,33 @@ def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ..
 def _eval_partition_cv(
     context: VoiContext, keys: list[object], n_folds: int = 4,
     *, full_outline: ScenarioDistribution | None = None, bid_ceiling: int | None = None,
-    pooled_bid_weight: float = 0.0,
+    pooled_bid_weight: float = 0.0, random_answers: bool = False,
 ) -> int:
     """采用分层 K 折交叉验证评估分组决策增益，消除小样本桶选档位造成的过拟合虚高。"""
     weights = context.weights
     total_w = float(weights.sum())
     if total_w <= 0:
         return 0
-    buckets: dict[object, list[int]] = defaultdict(list)
+    buckets: dict[object, list[tuple[int, float]]] = defaultdict(list)
     for idx, key in enumerate(keys):
-        buckets[key].append(idx)
+        if random_answers:
+            for answer, count in Counter(key).items():
+                buckets[answer].append((idx, count / len(key)))
+        else:
+            buckets[key].append((idx, 1.0))
     if len(buckets) <= 1 and full_outline is None:
         return 0
+    groups = [(key, np.fromiter((idx for idx, _ in members), dtype=int),
+               np.fromiter((probability for _, probability in members), dtype=float))
+              for key, members in buckets.items()]
     pnl = context.pnl
     folds = np.arange(len(context.values)) % n_folds
     base_cv = after_cv = 0.0
-    ceiling_choices = (len(VOI_BID_GRID) if bid_ceiling is None
-                       else int(np.searchsorted(VOI_BID_GRID, max(0, bid_ceiling), side='right')))
+    ceiling_choices = context.bid_choices
+    if bid_ceiling is not None:
+        ceiling_choices = min(ceiling_choices, int(np.searchsorted(VOI_BID_GRID, max(0, bid_ceiling), side='right')))
+    if ceiling_choices <= 1:
+        return 0
     if full_outline is not None:
         occupied = (np.maximum(full_outline.used_cells, full_outline.cells) + full_outline.accounted_cells
                     + full_outline.non_z_missing + full_outline.unseen_z_cells)
@@ -231,7 +252,7 @@ def _eval_partition_cv(
             return ceiling_choices
         cap = final_bid_tail_limit(full_outline, train_weights, projected, context.cost, context.bid_ceiling,
                                    context.profit_floor, 0, coverage_cells=coverage)
-        return int(np.searchsorted(VOI_BID_GRID, cap, side='right'))
+        return min(ceiling_choices, int(np.searchsorted(VOI_BID_GRID, max(0, cap), side='right')))
 
     for fold in range(n_folds):
         val_mask = folds == fold
@@ -245,15 +266,14 @@ def _eval_partition_cv(
         pooled_pnl = w_tr @ pnl[:, :before_choices]
         b0 = int(np.argmax(pooled_pnl))
         base_cv += float(w_val @ pnl[:, b0])
-        for idxs in buckets.values():
-            arr = np.asarray(idxs, dtype=int)
-            g_tr = w_tr[arr]
-            g_val = w_val[arr]
+        for key, arr, probability in groups:
+            g_tr = w_tr[arr] * probability
+            g_val = w_val[arr] * probability
             if float(g_val.sum()) <= 0:
                 continue
             bg = b0
             group_weight = float(g_tr.sum())
-            if group_weight >= tr_sum * 0.05:
+            if (not random_answers or key is not None) and group_weight >= tr_sum * 0.05:
                 after_choices = before_choices
                 if full_outline is not None:
                     post_weights = np.zeros_like(w_tr)
@@ -559,6 +579,27 @@ def _scoped_reveal_keys(
         partitions.append(_quantile_bins(value, context.weights, 7))
     whole_box = dist if axis == 'all' else None
     return max(partitions, key=lambda keys: _eval_reveal_partition(context, keys, whole_box, outline='outline' in fields))
+
+
+def _max_cells_value_answers(dist: ScenarioDistribution) -> list[tuple[int | None, ...]]:
+    """Possible price answers for a uniformly chosen largest item in each scenario."""
+    answers = []
+    for cells, prices, z_count, z_cells, z_price, non_z_cells in zip(
+            dist.item_cells, dist.corrected, dist.unseen_z_count, dist.unseen_z_cells,
+            dist.unseen_z_price, dist.non_z_missing):
+        targets = [(int(size), round(float(price)) if price > 0 else None)
+                   for size, price in zip(cells, prices) if size > 0]
+        largest_visible = int(max(cells, default=0))
+        if z_count > 0:
+            size = round(float(z_cells / z_count))
+            if size >= 6:
+                targets.extend([(size, round(float(z_price / z_count)))] * max(1, round(float(z_count))))
+        if largest_visible < 9 <= dist.max_cells and non_z_cells > 12:
+            targets.append((9, round(dist.non_z_density * 9)))
+        largest = max((size for size, _ in targets), default=0)
+        prices = [price for size, price in targets if size == largest]
+        answers.append(tuple(sorted(prices, key=lambda price: price or 0)) or (None,))
+    return answers
 
 
 def _partition_keys_for_clue(
@@ -1289,26 +1330,10 @@ def _partition_keys_for_clue(
         return _quantile_bins(vals, context.weights, max_bins=7), 'highest_grade_value', True
 
     if re.search(r'(?:占格最多|占用格数最多|最大占格)(?:的)?藏品(?:的)?价值', line):
-        max_board_c = int(dist.item_cells.max()) if dist.item_cells.shape[1] else 0
-        if (all(item.exact_price is not None for item in board if item.cells == max_board_c)
-                and dist.max_cells <= max_board_c and float(dist.unseen_z_count.sum()) == 0.0
-                and max_board_c > 0):
-            return None, 'max_cells_value_known', True
-        keys = []
-        for s in range(SCENARIOS):
-            c_arr = dist.item_cells[s] if dist.item_cells.shape[1] else np.zeros(0, dtype=int)
-            p_arr = dist.corrected[s] if dist.corrected.shape[1] else np.zeros(0)
-            b_max_c = int(c_arr.max()) if c_arr.size else 0
-            b_idxs = np.flatnonzero(c_arr == b_max_c) if b_max_c > 0 else np.zeros(0, dtype=int)
-            b_val = float(p_arr[b_idxs[0]]) if b_idxs.size else 0.0
-            uz_c = round(float(dist.unseen_z_cells[s] / max(1, dist.unseen_z_count[s]))) if dist.unseen_z_count[s] > 0 else 0
-            if uz_c >= max(b_max_c, 6) and dist.unseen_z_count[s] > 0:
-                val = float(dist.unseen_z_price[s] / dist.unseen_z_count[s])
-            elif b_max_c < 9 and dist.non_z_missing[s] > 12:
-                val = float(dist.non_z_density * 9.0)
-            else:
-                val = b_val
-            keys.append(round(val / 250_000))
+        answers = _max_cells_value_answers(dist)
+        if all(price is None for row in answers for price in row):
+            return None, 'max_cells_value_unknown', True
+        keys = [tuple(None if price is None else round(price / 250_000) for price in row) for row in answers]
         return keys, 'max_cells_value', True
 
     return None, 'other', False
@@ -1463,10 +1488,14 @@ def evaluate_clue_voi(
     if dist.whole_value is not None or not dist.priced:
         return VoiEvaluation(title, 'unready', 0, -price, '盘面未具备线索估值前提', supported=False)
     ctx = context or build_voi_context(dist, catalog, cost)
+    if not ctx.can_gain_from_bidding:
+        return VoiEvaluation(title, 'bid_unactionable', 0, -price, '可出价档位内无可改善的终拍动作', supported=True)
     keys, kind, supported = _partition_keys_for_clue(title, dist, board, known_facts, ctx, revealed_hv_fields,
                                                     round_no=round_no)
     if not supported:
         return VoiEvaluation(title, kind, 0, -price, '暂未纳入 VOI 模型，沿用规则兜底', supported=False)
+    if kind == 'max_cells_value_unknown':
+        return VoiEvaluation(title, kind, 0, -price, '无法从当前盘面建立最大占格藏品价格分布', supported=True)
     if keys is None:
         return VoiEvaluation(title, kind, 0, -price, '该项信息已明确，VOI 为 0', supported=True)
     if isinstance(keys[0], list):
@@ -1477,7 +1506,8 @@ def evaluate_clue_voi(
             voi = _eval_reveal_partition(ctx, keys, dist, outline='outline' in reveal[1])
         else:
             quantity_card = re.fullmatch(r'grade_[SABC]_(?:count|cells)', kind) is not None
-            voi = _eval_partition_cv(ctx, keys, pooled_bid_weight=0.20 if quantity_card else 0.0)
+            voi = _eval_partition_cv(ctx, keys, pooled_bid_weight=0.20 if quantity_card else 0.0,
+                                     random_answers=kind == 'max_cells_value')
     pairing_bonus = _pairing_option_bonus(title, voi, dist, known_facts, ctx, round_no)
     coverage_bonus = _early_coverage_option_bonus(title, kind, dist, ctx, round_no)
     voi += pairing_bonus + coverage_bonus
@@ -1496,6 +1526,7 @@ def rank_clues_by_voi(
     known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
     cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None, revealed_hv_fields: frozenset[str] = frozenset(),
     profit_floor: int = 500_000, bid_ceiling: int = int(VOI_BID_GRID[-1]),
+    bid_ceilings: Mapping[int, int] | None = None,
 ) -> dict[int, VoiEvaluation]:
     """批量评估一轮候选线索的 VOI 与净值，返回按 slot 索引的结果。"""
     if not clues or dist.whole_value is not None or not dist.priced:
@@ -1505,7 +1536,8 @@ def rank_clues_by_voi(
         }
     ctx = build_voi_context(dist, catalog, cost, profit_floor=profit_floor, bid_ceiling=bid_ceiling)
     return {
-        c.slot: evaluate_clue_voi(c.text, c.price, dist, board, known_facts, catalog, cost, ctx, round_no=round_no,
+        c.slot: evaluate_clue_voi(c.text, c.price, dist, board, known_facts, catalog, cost,
+                                 replace(ctx, bid_ceiling=bid_ceilings[c.slot]) if bid_ceilings else ctx, round_no=round_no,
                                  revealed_hv_fields=revealed_hv_fields)
         for c in clues
     }

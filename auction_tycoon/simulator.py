@@ -8,12 +8,15 @@ import numpy as np
 from .board import BoardItem
 from .clue_policy import qualifies_for_final_bid_buffer
 from .facts import Fact
-from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, FINAL_BID_BUFFER, STARTING_BID, Evidence
+from .strategy import (
+    BID_STEP, BOARD_CAPACITY, ENTRY_FEE, FINAL_BID_BUFFER, STARTING_BID, Evidence,
+    next_bid_price, scenario_bid_prices, scenario_rival_quotes,
+)
 from .valuation import (
     BoardValue, Collectible, ScenarioDistribution, final_bid_tail_limit, rival_bid_likelihood, simulate_board_scenarios,
     summarize_distribution, weighted_percentile,
 )
-from .voi import RIVAL_RATIO_QUANTILES, RIVAL_SPEND_QUANTILES, VOI_BID_GRID
+from .voi import RIVAL_QUOTE_QUANTILES, RIVAL_RATIO_QUANTILES
 
 
 @dataclass(frozen=True)
@@ -120,7 +123,7 @@ def load_backtest_cases(path: Path) -> tuple[BacktestCase, ...]:
             facts=_parse_facts(row.get('facts', [])),
             display_range=disp,
             spend=int(row.get('spend') or 0),
-            balance=int(row.get('balance') or 20_000_000),
+            balance=int(row['balance']) if row.get('balance') is not None else 20_000_000,
             actual=int(row['actual']),
             outcome=row.get('outcome', 'unknown'),
             winner_spend=row.get('winner_spend'),
@@ -144,6 +147,11 @@ def load_recorded_matches(matches_dir: Path) -> tuple[BacktestCase, ...]:
             continue
         final = snaps[-1]
         total_spend = int(final.get('spend') or ENTRY_FEE)
+        if settlement.get('outcome') == 'won' and total_spend == settlement.get('winner_spend'):
+            own_quote = final.get('own_offer') or (final.get('highest') if final.get('leader_is_self') else None)
+            if own_quote is not None and total_spend - own_quote >= ENTRY_FEE:
+                # An older recording can capture the winning payment before the screen leaves the auction.
+                total_spend -= own_quote
         clue_spend = max(0, total_spend - ENTRY_FEE)
         disp = tuple(final['display_range']) if final.get('display_range') else None
         rival_sum = data.get('rival_summary') or {}
@@ -154,17 +162,22 @@ def load_recorded_matches(matches_dir: Path) -> tuple[BacktestCase, ...]:
                 mono_rivals.append(amt)
         large_jump = (any((b - a) >= 1_000_000 for a, b in zip(mono_rivals, mono_rivals[1:]))
                       if len(mono_rivals) >= 2 else bool(rival_sum.get('has_large_jump')))
+        rival_quote = data.get('rival_max_bid')
+        if rival_quote is None:
+            rival_quote = max(mono_rivals, default=final.get('rival_highest_seen'))
+        if rival_quote is None and final.get('leader_is_self') is False:
+            rival_quote = final.get('highest')
         cases.append(BacktestCase(
             name=path.stem,
             board=_parse_board(final.get('board', [])),
             facts=_parse_facts(final.get('facts', [])),
             display_range=disp,
             spend=clue_spend,
-            balance=int(final.get('balance') or 20_000_000),
+            balance=int(final['balance']) if final.get('balance') is not None else 20_000_000,
             actual=int(settlement['blind_box_value']),
             outcome=str(settlement.get('outcome') or 'unknown'),
             winner_spend=settlement.get('winner_spend'),
-            rival_max_bid=data.get('rival_max_bid'),
+            rival_max_bid=rival_quote,
             own_pnl=settlement.get('own_pnl'),
             early_final=bool(rival_sum.get('early_final') or final.get('early_final')),
             has_large_jump=large_jump,
@@ -173,13 +186,18 @@ def load_recorded_matches(matches_dir: Path) -> tuple[BacktestCase, ...]:
 
 
 def _infer_rival_bid(case: BacktestCase, cost: int) -> int | None:
-    if case.winner_spend is None:
+    if case.rival_max_bid is not None or case.winner_spend is None:
         return case.rival_max_bid
     if case.outcome == 'won':
-        return max(STARTING_BID, case.winner_spend - cost - BID_STEP)
-    if case.rival_max_bid is not None:
-        return case.rival_max_bid
-    return round((case.winner_spend - ENTRY_FEE - 40_000) / 100_000) * 100_000
+        # Archives with no rival trace retain the one-step assumption for our historical winning quote.
+        own_quote = case.winner_spend - cost
+        return own_quote - BID_STEP if own_quote > STARTING_BID else 0
+    return _infer_opponent_quote(case.winner_spend)
+
+
+def _infer_opponent_quote(winner_spend: int) -> int:
+    """Upper bound the old archive quote when only the opponent's total is known."""
+    return _grid_floor(winner_spend - ENTRY_FEE)
 
 
 _ARCHIVE_NORMAL_RATIOS: tuple[float, ...] = (0.62, 0.66, 0.67, 0.69, 0.93, 0.98)
@@ -216,7 +234,10 @@ def fit_rival_distribution(
                 continue
             reconciled_live += 1
             actual = row.get('blind_box_value') or 0
-            rival = row.get('rival_max_bid') or row.get('winner_spend')
+            rival = row.get('rival_max_bid')
+            winner_spend = row.get('winner_spend')
+            if rival is None and winner_spend is not None and row.get('outcome') in ('lost', 'compensated'):
+                rival = _infer_opponent_quote(winner_spend)
             if rival and actual > 0:
                 spends.append(int(rival))
                 r_val = round(rival / actual, 4)
@@ -229,7 +250,7 @@ def fit_rival_distribution(
         qs = [round(float(np.quantile(spends, q))) for q in q_grid]
         r_qs = [round(float(np.quantile(ratios, q)), 4) for q in q_grid] if ratios else list(RIVAL_RATIO_QUANTILES)
     else:
-        qs = [int(x) for x in RIVAL_SPEND_QUANTILES]
+        qs = [int(x) for x in RIVAL_QUOTE_QUANTILES]
         r_qs = list(RIVAL_RATIO_QUANTILES)
     normal_qs = tuple(round(float(np.quantile(sorted(normal_ratios), q)), 4) for q in q_grid)
     early_qs = tuple(round(float(np.quantile(sorted(early_ratios), q)), 4) for q in q_grid)
@@ -251,7 +272,7 @@ def ev_optimal_bid_cap(
     *,
     profit_floor: int = 500_000,
     max_tail_loss: int = 0,
-    rival_spends: tuple[float, ...] = RIVAL_SPEND_QUANTILES,
+    rival_spends: tuple[float, ...] = RIVAL_QUOTE_QUANTILES,
     rival_ratios: tuple[float, ...] = RIVAL_RATIO_QUANTILES,
     rival_highest: int | None = None,
     estimate_ceiling: int | None = None,
@@ -296,33 +317,22 @@ def ev_optimal_bid_cap(
         scale = (1.0 - rival_ratio_shift) + rival_ratio_shift * (center / max(0.35, med_q))
         cond_ratios = tuple(float(np.clip(q * scale, 0.55, 1.48)) for q in cond_ratios)
 
-    r_cond = np.clip(values[:, None] * np.asarray(cond_ratios, dtype=float)[None, :], STARTING_BID, 12_500_000.0)
-    r_uncond = np.broadcast_to(np.asarray(rival_spends, dtype=float)[None, :], r_cond.shape)
-    rivals = np.concatenate([r_cond, r_uncond], axis=1)
-    if rival_highest is not None and rival_highest >= STARTING_BID:
-        rivals = np.maximum(rivals, float(rival_highest))
-    pass_comp = np.maximum(0.0, (rivals - values[:, None]) // 4.0)
+    r_cond = np.clip(values[:, None] * np.asarray(cond_ratios, dtype=float)[None, :], 0, 12_500_000.0)
+    r_uncond = np.broadcast_to(np.asarray(rival_spends, dtype=float)[None, :], (len(values), len(rival_spends)))
+    rival_ceilings = np.concatenate([r_cond, r_uncond], axis=1)
+    rival_quotes = scenario_rival_quotes(rival_ceilings, rival_highest=rival_highest)
+    pay = scenario_bid_prices(rival_ceilings, rival_highest=rival_highest)
+    opponent_total = np.where(rival_quotes > 0, rival_quotes + ENTRY_FEE, 0)
+    pass_comp = np.maximum(0.0, (opponent_total - values[:, None]) // 4.0)
+    lose_pnl = pass_comp - cost
+    win_pnl = values[:, None] - pay - cost
 
-    candidates = [int(cand) for cand in VOI_BID_GRID if 0 < int(cand) <= hard_tail_limit]
-    if hard_tail_limit >= STARTING_BID:
-        ht_int = int(hard_tail_limit)
-        if ht_int not in candidates:
-            candidates.append(ht_int)
-        tail_floor = _grid_floor(ht_int)
-        for step in range(tail_floor + 100_000, ht_int + 1, 100_000):
-            if step not in candidates:
-                candidates.append(step)
-        candidates.sort()
+    candidates = [int(quote) for quote in np.unique(pay) if quote <= hard_tail_limit]
 
     best_cap = 0
-    best_ev = float(np.sum(probs[:, None] * (pass_comp - cost)) / rivals.shape[1])
+    best_ev = float(np.sum(probs * lose_pnl.mean(axis=1)))
     for c in candidates:
-        # 赢牌实付按当前挡位估计（至多不超过 c），评估边际加价期望收益；仅当严格提升 EV 时才加档。
-        pay = np.minimum(float(c), np.maximum(float(STARTING_BID), rivals))
-        win_pnl = values[:, None] - pay - cost
-        lose_pnl = pass_comp - cost
-        won = float(c) >= rivals
-        sc_ev = np.where(won, win_pnl, lose_pnl).mean(axis=1)
+        sc_ev = np.where(c >= pay, win_pnl, lose_pnl).mean(axis=1)
         ev = float(np.sum(probs * sc_ev))
         p10_win_pnl = weighted_percentile(values - c - cost, weights, 0.10)
         if p10_win_pnl < -max_tail_loss:
@@ -336,18 +346,18 @@ def ev_optimal_bid_cap(
             return STARTING_BID
     elif best_cap == 0 and rival_highest is not None and STARTING_BID <= rival_highest < hard_tail_limit:
         # 低位未超尾险封顶且 p10 显著盈余时，保留安全格点封顶防过早退场（33 局+15 局回测 unsafe=0）。
-        next_bid_price = int(_grid_floor(rival_highest) + BID_STEP)
-        c_safe = int(_grid_floor(min(balance, int(hard_tail_limit))))
-        if (next_bid_price <= c_safe and balance >= next_bid_price
+        next_quote = next_bid_price(rival_highest)
+        c_safe = _grid_floor(min(balance, int(hard_tail_limit)), starting=next_quote or STARTING_BID)
+        if (next_quote is not None and next_quote <= c_safe
                 and weighted_percentile(values, weights, 0.10) - c_safe - cost - profit_floor >= STARTING_BID):
             return c_safe
     return best_cap
 
 
-def _grid_floor(cap: int) -> int:
-    if cap < STARTING_BID:
+def _grid_floor(cap: int, starting: int = STARTING_BID) -> int:
+    if cap < starting:
         return 0
-    return STARTING_BID + (cap - STARTING_BID) // BID_STEP * BID_STEP
+    return starting + (cap - starting) // BID_STEP * BID_STEP
 
 
 def simulate_case(
@@ -356,7 +366,8 @@ def simulate_case(
 ) -> BacktestCaseResult:
     """给定终拍策略参数，模拟单局出价上限、拍得成败与实际收益。"""
     cost = ENTRY_FEE + case.spend
-    rival_high = _infer_rival_bid(case, cost) if params.use_rival_signal else None
+    rival_quote = _infer_rival_bid(case, cost)
+    rival_high = rival_quote if params.use_rival_signal else None
     if dist is not None:
         bv = summarize_distribution(
             dist, bid_percentile=params.bid_percentile, spread_discount=params.spread_discount,
@@ -415,25 +426,18 @@ def simulate_case(
         cap = ev_cap if ev_cap is not None else max(0, min(case.balance, basis - cost - params.profit))
     else:
         cap = max(0, min(case.balance, basis - cost - params.profit))
-    grid_cap = _grid_floor(cap)
+    grid_start = STARTING_BID + ((rival_quote or STARTING_BID) - STARTING_BID) % BID_STEP
+    grid_cap = _grid_floor(cap, starting=grid_start)
     unsafe = grid_cap >= STARTING_BID and grid_cap > case.actual - cost
 
     if case.winner_spend is None or case.outcome not in ('won', 'lost', 'compensated'):
         return BacktestCaseResult(case.name, grid_cap, False, None, None, pred_est, rel_err, unsafe)
 
-    if case.outcome == 'won':
-        clear_ref = case.winner_spend - cost
-        if grid_cap >= clear_ref:
-            pnl = case.actual - cost - clear_ref
-            return BacktestCaseResult(case.name, grid_cap, True, clear_ref, pnl, pred_est, rel_err, unsafe)
-        return BacktestCaseResult(case.name, grid_cap, False, None, -cost, pred_est, rel_err, unsafe)
-
-    rival_bid = case.rival_max_bid or round((case.winner_spend - ENTRY_FEE - 40_000) / 100_000) * 100_000
-    needed = rival_bid + BID_STEP
-    if grid_cap >= needed:
+    needed = next_bid_price(rival_quote)
+    if needed is not None and grid_cap >= needed:
         pnl = case.actual - cost - needed
         return BacktestCaseResult(case.name, grid_cap, True, needed, pnl, pred_est, rel_err, unsafe)
-    comp = max(0, (case.winner_spend - case.actual) // 4)
+    comp = 0 if case.outcome == 'won' else max(0, (case.winner_spend - case.actual) // 4)
     return BacktestCaseResult(case.name, grid_cap, False, None, -cost + comp, pred_est, rel_err, unsafe)
 
 

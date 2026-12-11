@@ -28,8 +28,8 @@ def is_rich_tier_settlement(row: dict) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= RICH_TIER_MIN_VALUE
 
 
-def reconciled_settlements(data_dir: Path) -> tuple[dict[str, dict] | None, dict[str, int]]:
-    """Return latest zero-residual rich-tier rows and counts, without editing source data."""
+def reconciled_settlements(data_dir: Path, *, include_low_value: bool = False) -> tuple[dict[str, dict] | None, dict[str, int]]:
+    """Return latest zero-residual rows, defaulting to the rich-tier analysis cohort."""
     path = data_dir / 'settlements' / 'dataset.jsonl'
     counts = {'reconciled_total': 0, 'rich_tier': 0, 'excluded_low_value': 0, 'excluded_invalid_value': 0}
     if not path.is_file():
@@ -48,11 +48,13 @@ def reconciled_settlements(data_dir: Path) -> tuple[dict[str, dict] | None, dict
         counts['reconciled_total'] += 1
         if is_rich_tier_settlement(row):
             records[stamp] = row
+            counts['rich_tier'] += 1
         else:
             value = row.get('blind_box_value')
             valid = type(value) in (int, float) and math.isfinite(value) and value > 0
             counts['excluded_low_value' if valid else 'excluded_invalid_value'] += 1
-    counts['rich_tier'] = len(records)
+            if valid and include_low_value:
+                records[stamp] = row
     return records, counts
 
 

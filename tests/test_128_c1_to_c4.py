@@ -18,7 +18,7 @@ from auction_tycoon.simulator import (
     SimulationParams, _parse_board, _parse_facts, compare_strategies, ev_optimal_bid_cap,
     load_backtest_cases, load_recorded_matches, simulate_case,
 )
-from auction_tycoon.strategy import BID_STEP
+from auction_tycoon.strategy import BID_STEP, STARTING_BID
 from auction_tycoon.valuation import load_catalog, simulate_board_scenarios
 from auction_tycoon.voi import evaluate_clue_voi
 from tools.data_paths import configured_data_path
@@ -76,7 +76,8 @@ class Test128C1ToC4(unittest.TestCase):
                 if name in by_name:
                     c = by_name[name]
                     d = simulate_board_scenarios(c.board, c.facts, self.catalog)
-                    self.assertGreaterEqual(ev_optimal_bid_cap(d, 100_000 + c.spend, c.balance), floor_cap, name)
+                    legal_floor = STARTING_BID + (floor_cap - STARTING_BID) // BID_STEP * BID_STEP
+                    self.assertGreaterEqual(ev_optimal_bid_cap(d, 100_000 + c.spend, c.balance), legal_floor, name)
             if '20261206_231430' in by_name:
                 r2314 = simulate_case(by_name['20261206_231430'], self.catalog, ev_params)
                 self.assertTrue(r2314.won)

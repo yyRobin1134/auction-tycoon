@@ -7,7 +7,7 @@ from .facts import (COMPLEMENT, METRIC_NAMES, Fact, assessed_clue, clue_scope, c
                     is_highest_complete_clue, is_highest_grade_question, is_highest_shape_clue,
                     is_highest_value_reveal_clue, match_highest_item_cells, match_max_cells_clue, question_metric,
                     scoped_reveal)
-from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, Clue, Phase, choose_clue, clue_reveal_count, clue_sort_key
+from .strategy import BID_STEP, BOARD_CAPACITY, ENTRY_FEE, STARTING_BID, Clue, Phase, choose_clue, clue_reveal_count, clue_sort_key
 from .valuation import (BoardValue, Collectible, ScenarioDistribution, catalog_rates, complete_scope_dimensions,
                         highest_outline_candidates, highest_outline_information, highest_value_information,
                         known_scope_amount, max_price_limit, possible_highest_grades, weighted_percentile)
@@ -274,6 +274,29 @@ def _is_opening_map_clue(title: str, priority: int, ev: VoiEvaluation | None) ->
     return reveal is not None and 'outline' in reveal[1]
 
 
+def expected_opening_unknowns(title: str, board: tuple[BoardItem, ...],
+                              dist: ScenarioDistribution) -> float | None:
+    """Expected count of targets with a missing requested field in a random opening card."""
+    line = clue_title_key(title)
+    if '随机显示' not in line:
+        return None
+    complete = '完整信息' in line or '完整情报' in line
+    fields = {'轮廓': 'outline_confirmed', '品质': 'grade', '品类': 'category'}
+    requested = tuple(field for label, field in fields.items() if complete or label in line)
+    if complete:
+        requested += ('revealed', 'exact_price')
+    if not requested:
+        return 0.0
+    if 'count' in dist.whole:
+        hidden = max(0, dist.whole['count'] - len(board))
+    else:
+        weights = dist.weights
+        hidden = float((dist.non_z_missing / 3.2 + dist.unseen_z_count) @ weights) / (float(weights.sum()) or 1)
+    unknown = hidden + sum(any(not getattr(item, field) for field in requested) for item in board)
+    total = len(board) + hidden
+    return min(total, clue_reveal_count(line)) * unknown / total if total else 0.0
+
+
 def select_clue_plan(
     clues: tuple[Clue, ...], eligible: tuple[Clue, ...], visible: int,
     board: tuple[BoardItem, ...], known_facts: tuple[Fact, ...], board_value: BoardValue | None,
@@ -282,6 +305,7 @@ def select_clue_plan(
     decision_cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None, phase: Phase | None = None,
     revealed_hv_fields: frozenset[str] = frozenset(),
     profit_floor: int = 500_000, bid_ceiling: int = int(VOI_BID_GRID[-1]),
+    bid_balance: int | None = None,
 ) -> ClueSelectionPlan:
     """同时生成 VOI 排序与旧规则排序；优先采用 VOI > 报价 并按净值排序，缺失情景时回退旧规则。"""
     assessments = {
@@ -301,12 +325,22 @@ def select_clue_plan(
         }
         for row in legacy_ordered
     )
+    bid_ceilings = None
+    if bid_balance is not None:
+        bid_ceilings = {}
+        for row in clues:
+            existing_offer = reserved if row.slot == tracked_slot else 0
+            bid_ceilings[row.slot] = min(bid_ceiling, max(0, bid_balance - max(0, row.price - existing_offer)))
+        eligible = tuple(row for row in eligible if bid_ceilings[row.slot] >= STARTING_BID)
     voi_evals = (
         rank_clues_by_voi(clues, scenario_dist, board, known_facts, catalog, cost=decision_cost, round_no=round_no,
-                         revealed_hv_fields=revealed_hv_fields, profit_floor=profit_floor, bid_ceiling=bid_ceiling)
+                         revealed_hv_fields=revealed_hv_fields, profit_floor=profit_floor, bid_ceiling=bid_ceiling,
+                         bid_ceilings=bid_ceilings)
         if scenario_dist is not None and scenario_dist.priced and scenario_dist.whole_value is None
         else {}
     )
+    if voi_evals:
+        eligible = tuple(row for row in eligible if voi_evals[row.slot].kind != 'bid_unactionable')
     has_s_highest = any(f.scope == 'grade' and f.group == 'S' and f.metric == 'highest_grade' for f in known_facts)
     confirmed_no_z = (
         scenario_dist is not None and scenario_dist.whole_value is None
@@ -358,6 +392,11 @@ def select_clue_plan(
     )
 
     used_voi = bool(voi_evals) and any(ev.supported for ev in voi_evals.values())
+    if bid_ceiling < STARTING_BID or (voi_evals and all(ev.kind == 'bid_unactionable' for ev in voi_evals.values())):
+        reason = '可出价档位内无可改善的终拍动作'
+        unavailable = {row.text: (0, reason, 0) for row in clues}
+        blocked = {row.text: 0 for row in clues}
+        return ClueSelectionPlan(None, unavailable, voi_evals, blocked, blocked, None, voi_ranking, legacy_ranking, used_voi)
     if not used_voi:
         fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
         priorities = {title: rating for title, (rating, _, _) in assessments.items()}
@@ -394,6 +433,9 @@ def select_clue_plan(
         l_prio, l_reason, l_limit = assessments[row.text]
         ev = voi_evals[row.slot]
         opening_eligible = opening_blind_floor and row.price <= opening_floor_cap and _is_opening_map_clue(row.text, l_prio, ev)
+        novelty = expected_opening_unknowns(row.text, board, scenario_dist) if opening_eligible else None
+        opening_eligible = opening_eligible and (novelty is None or novelty >= 1.0)
+        novelty_reason = f'，预计补到 {novelty:.1f} 件未知属性' if novelty is not None else ''
         if l_prio == 0:
             priorities[row.text] = 0
             sort_keys[row.slot] = (0, 0, -row.price, -row.slot)
@@ -424,7 +466,7 @@ def select_clue_plan(
                 if floor_lim > lim:
                     lim = floor_lim
                     priorities[row.text] = max(priorities[row.text], l_prio)
-                    reason_txt = f'{reason_txt}｜第1回合极低覆盖开图保底（限价 {lim:,}）'
+                    reason_txt = f'{reason_txt}｜第1回合极低覆盖开图保底（限价 {lim:,}{novelty_reason}）'
             if r4_rational_cap and lim > min(ev.voi, 12_000):
                 lim = min(lim, ev.voi, 12_000)
                 reason_txt = f'{reason_txt}｜第4轮常规盒竞拍理性封顶 {lim:,}'
@@ -449,7 +491,7 @@ def select_clue_plan(
             priorities[row.text] = l_prio
             price_limits[row.text] = capped
             if opening_eligible:
-                enriched[row.text] = (l_prio, f'{l_reason}（第1回合极低覆盖开图保底，限价 {capped:,}）', capped)
+                enriched[row.text] = (l_prio, f'{l_reason}（第1回合极低覆盖开图保底，限价 {capped:,}{novelty_reason}）', capped)
             elif low_value_late_stop:
                 enriched[row.text] = (l_prio, f'{l_reason}（确认无Z低值盒第{round_no}轮早停省预算，限价 {capped:,}）', capped)
             elif 'VOI 不可建模' not in l_reason:

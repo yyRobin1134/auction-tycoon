@@ -10,4 +10,6 @@
 
 `python -m unittest discover -s tests` 使用仓库内的测试数据。需要额外验证本地对局时，将环境变量 `AUCTION_TYCOON_DATA_DIR` 指向一条龙的 `plugin_data/auction_tycoon` 目录。训练和评估也读取该变量，并支持用 `--data-dir` 指定数据目录。
 
+自己的对局结算样本和复盘保存在本机。
+
 Copyright (C) 2026 yyRobin1134. 本项目代码按 GPL-3.0-only 授权。

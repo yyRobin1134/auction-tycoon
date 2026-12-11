@@ -109,7 +109,7 @@ class Test127B1ToB4(unittest.TestCase):
         fixed = rec.items[1]
         self.assertEqual(fixed.category, '音像文件')
         self.assertEqual(fixed.price, 1_500_000)
-        self.assertFalse(fixed.ambiguous)
+        self.assertTrue(fixed.ambiguous)
 
         # 2) Same-dimension tied cross-category candidates keep ambiguous=True and never write/collect dirty Z crops
         tied_1x1_z = [
@@ -145,6 +145,8 @@ class Test127B1ToB4(unittest.TestCase):
             # Ambiguous Z crop must NOT be written into crops/ or collected
             self.assertFalse((data_dir / 'crops').exists() and any((data_dir / 'crops').rglob('*.png')))
             self.assertEqual(collect_reconciled_crops(data_dir), ())
+            save_settlement_sample(data_dir, '20261206_180001', blank, rec)
+            self.assertFalse(any((data_dir / 'crops').rglob('*r6c7.png')))
 
             # Even if stale dirty Z crop existed before, reconcile_dataset_file removes it when ambiguous
             dirty = data_dir / 'crops' / 'Z_日用服饰_1x1_777000'
