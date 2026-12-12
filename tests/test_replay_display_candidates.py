@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from tools.replay_display_candidates import _forward_cases, _matching_hud, _metrics, display_candidates
+from tools.replay_display_candidates import _forward_cases, _matching_hud, _metrics, display_candidates, sparse_display_candidates
 
 
 def variants(*, base=6_000_000, r2=6_500_000, online=6_500_000, p90=9_000_000,
@@ -15,6 +15,18 @@ def variants(*, base=6_000_000, r2=6_500_000, online=6_500_000, p90=9_000_000,
 
 
 class TestReplayDisplayCandidates(unittest.TestCase):
+    def test_fixed_sparse_candidates_keep_their_input_gates_and_tie_rounding(self):
+        self.assertEqual(sparse_display_candidates(7_100_000, 59, 8_000_000, 7_200_000, 9_100_002, False, None),
+                         (7_600_000, 7_600_000))
+        self.assertEqual(sparse_display_candidates(7_100_001, 59, 8_000_000, 7_200_000, 9_100_003, False, None),
+                         (7_600_002, 7_600_002))
+        self.assertEqual(sparse_display_candidates(7_100_000, 60, 8_000_000, 7_200_000, 9_100_000, True, 7_000_000),
+                         (7_100_000, 7_100_000))
+        self.assertEqual(sparse_display_candidates(9_000_000, 31, 6_800_000, 4_000_000, 10_000_000, True, 7_600_000),
+                         (9_000_000, 7_600_000))
+        self.assertEqual(sparse_display_candidates(9_000_000, 31, 6_800_000, 4_000_000, 10_000_000, True, None),
+                         (9_000_000, 9_000_000))
+
     def test_aa26_protection_still_applies_after_aa27_exception(self):
         estimates, conditions = display_candidates(variants(), 60, 7_000_000, 8_000_000, 6_100_000)
         self.assertTrue(conditions['aa26_protected'])

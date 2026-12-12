@@ -1,5 +1,5 @@
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
 import numpy as np
@@ -30,13 +30,14 @@ _NON_Z_GRADES = ('C', 'B', 'A', 'S')
 
 @dataclass(frozen=True)
 class VoiEvaluation:
-    """单张候选线索的信息价值（VOI）评估结果。"""
+    """竞拍 VOI 与独立估值分数。估值分数为绝对误差的预计减少量，可为负。"""
     title: str
     kind: str
     voi: int
     net_value: int
     reason: str
     supported: bool = True
+    valuation_error_reduction: int | None = None
 
 
 @dataclass(frozen=True)
@@ -212,6 +213,21 @@ def build_voi_context(dist: ScenarioDistribution, catalog: tuple[Collectible, ..
     )
 
 
+def _partition_groups(
+    keys: Iterable, *, random_answers: bool,
+) -> list[tuple[object, np.ndarray, np.ndarray]]:
+    buckets: dict[object, list[tuple[int, float]]] = defaultdict(list)
+    for idx, key in enumerate(keys):
+        if random_answers:
+            for answer, count in Counter(key).items():
+                buckets[answer].append((idx, count / len(key)))
+        else:
+            buckets[key].append((idx, 1.0))
+    return [(key, np.fromiter((idx for idx, _ in members), dtype=int),
+             np.fromiter((probability for _, probability in members), dtype=float))
+            for key, members in buckets.items()]
+
+
 def _eval_partition_cv(
     context: VoiContext, keys: list[object], n_folds: int = 4,
     *, full_outline: ScenarioDistribution | None = None, bid_ceiling: int | None = None,
@@ -222,18 +238,9 @@ def _eval_partition_cv(
     total_w = float(weights.sum())
     if total_w <= 0:
         return 0
-    buckets: dict[object, list[tuple[int, float]]] = defaultdict(list)
-    for idx, key in enumerate(keys):
-        if random_answers:
-            for answer, count in Counter(key).items():
-                buckets[answer].append((idx, count / len(key)))
-        else:
-            buckets[key].append((idx, 1.0))
-    if len(buckets) <= 1 and full_outline is None:
+    groups = _partition_groups(keys, random_answers=random_answers)
+    if len(groups) <= 1 and full_outline is None:
         return 0
-    groups = [(key, np.fromiter((idx for idx, _ in members), dtype=int),
-               np.fromiter((probability for _, probability in members), dtype=float))
-              for key, members in buckets.items()]
     pnl = context.pnl
     folds = np.arange(len(context.values)) % n_folds
     base_cv = after_cv = 0.0
@@ -288,6 +295,38 @@ def _eval_partition_cv(
                 bg = int(np.argmax(group_pnl))
             after_cv += float(g_val @ pnl[arr, bg])
     return round(max(0.0, (after_cv - base_cv) / total_w))
+
+
+def _valuation_gain_cv(context: VoiContext, keys: list[object]) -> int:
+    """Score the held-out absolute error of the prior and answer-conditioned scenario medians."""
+    multiple_draws = isinstance(keys[0], list)
+    # A shopper learns the answer, and the identity of the model's simulated draw remains latent.
+    groups = _partition_groups(zip(*keys) if multiple_draws else keys, random_answers=multiple_draws)
+    if len(groups) <= 1:
+        return 0
+    weights = context.weights
+    values = context.values
+    folds = np.arange(len(values)) % 4
+    gain = tested_weight = 0.0
+    for fold in range(4):
+        valid = folds == fold
+        train_weights = weights * ~valid
+        test_weights = weights * valid
+        train_mass = float(train_weights.sum())
+        if train_mass <= 0 or float(test_weights.sum()) <= 0:
+            continue
+        prior = weighted_percentile(values, train_weights, 0.50)
+        prior_errors = np.abs(values - prior)
+        for answer, members, probability in groups:
+            group_test = test_weights[members] * probability
+            mass = float(group_test.sum())
+            tested_weight += mass
+            group_train = train_weights[members] * probability
+            if answer is None or mass <= 0 or float(group_train.sum()) < train_mass * 0.05:
+                continue
+            updated = weighted_percentile(values[members], group_train, 0.50)
+            gain += float(group_test @ (prior_errors[members] - np.abs(values[members] - updated)))
+    return round(gain / tested_weight) if tested_weight else 0
 
 
 def _eval_reveal_partition(
@@ -1478,6 +1517,46 @@ def _pairing_option_bonus(
     return min(cap, round(0.09 * max(0, total_voi - base_voi)))
 
 
+def _whole_valuation_answer_keys(metric: str, dist: ScenarioDistribution, context: VoiContext) -> list[object]:
+    """Model the card's units when the bidding proxy uses occupancy or whole-box value."""
+    area = np.maximum(dist.used_cells, dist.cells) + dist.accounted_cells + dist.non_z_missing + dist.unseen_z_cells
+    missing_non_z_count = np.rint((context.nz_cells_grade / context.nz_avg_cells).sum(axis=1))
+    hidden_accounted_count = np.rint(dist.accounted_cells / 3.2)
+    count = len(dist.sampled) + hidden_accounted_count + missing_non_z_count + dist.unseen_z_count
+    cells = dist.whole.get('cells', area)
+    count = dist.whole.get('count', count)
+    if metric in ('per_cell', 'per_item'):
+        denominator = np.broadcast_to(cells if metric == 'per_cell' else count, context.values.shape)
+        rates = np.divide(context.values, denominator, out=np.zeros_like(context.values), where=denominator > 0)
+        return _adaptive_value_bins(rates, context.weights)
+    quantity = cells if metric == 'cells' else count
+    return _material_quantile_bins(np.broadcast_to(quantity, context.values.shape), context.weights,
+                                   minimum_span=2.0, max_bins=5)
+
+
+def _numeric_valuation_gain(
+    scope: tuple[str, str], metric: str, keys: list[object] | None, kind: str,
+    supported: bool, dist: ScenarioDistribution, context: VoiContext,
+) -> int | None:
+    if not supported:
+        return None
+    if keys is None:
+        return 0
+    axis, group = scope
+    expected_kind = '_'.join(part for part in (axis, group, metric) if part)
+    if kind != expected_kind:
+        return None
+    if axis == 'all' and metric != 'total':
+        keys = _whole_valuation_answer_keys(metric, dist, context)
+    if metric == 'count' and axis in ('category', 'size'):
+        # Their current decision proxy exposes cells, so keep the count score unmodeled.
+        return None
+    if axis == 'grade' and group == 'Z' and isinstance(keys[0], list):
+        # The fallbacks here observe simulated value with noise, without modeling an actual answer.
+        return None
+    return _valuation_gain_cv(context, keys)
+
+
 def evaluate_clue_voi(
     title: str, price: int, dist: ScenarioDistribution, board: tuple[BoardItem, ...],
     known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
@@ -1488,20 +1567,30 @@ def evaluate_clue_voi(
     if dist.whole_value is not None or not dist.priced:
         return VoiEvaluation(title, 'unready', 0, -price, '盘面未具备线索估值前提', supported=False)
     ctx = context or build_voi_context(dist, catalog, cost)
-    if not ctx.can_gain_from_bidding:
-        return VoiEvaluation(title, 'bid_unactionable', 0, -price, '可出价档位内无可改善的终拍动作', supported=True)
+    line = clue_title_key(title)
+    scope = clue_scope(line) if '随机' not in line else None
+    metric = question_metric(line) if scope is not None else None
+    can_gain_from_bidding = ctx.can_gain_from_bidding
+    unavailable_reason = '可出价档位内无可改善的终拍动作'
+    if not can_gain_from_bidding and metric is None:
+        return VoiEvaluation(title, 'bid_unactionable', 0, -price, unavailable_reason)
     keys, kind, supported = _partition_keys_for_clue(title, dist, board, known_facts, ctx, revealed_hv_fields,
                                                     round_no=round_no)
+    valuation_gain = _numeric_valuation_gain(scope, metric, keys, kind, supported, dist, ctx) if metric and scope else None
+    if not can_gain_from_bidding:
+        return VoiEvaluation(title, 'bid_unactionable', 0, -price, unavailable_reason,
+                             valuation_error_reduction=valuation_gain)
     if not supported:
         return VoiEvaluation(title, kind, 0, -price, '暂未纳入 VOI 模型，沿用规则兜底', supported=False)
     if kind == 'max_cells_value_unknown':
         return VoiEvaluation(title, kind, 0, -price, '无法从当前盘面建立最大占格藏品价格分布', supported=True)
     if keys is None:
-        return VoiEvaluation(title, kind, 0, -price, '该项信息已明确，VOI 为 0', supported=True)
+        return VoiEvaluation(title, kind, 0, -price, '该项信息已明确，VOI 为 0',
+                             valuation_error_reduction=valuation_gain)
     if isinstance(keys[0], list):
         voi = round(sum(_eval_partition_cv(ctx, draw) for draw in keys) / len(keys))
     else:
-        reveal = scoped_reveal(clue_title_key(title))
+        reveal = scoped_reveal(line)
         if reveal and reveal[0] == ('all', ''):
             voi = _eval_reveal_partition(ctx, keys, dist, outline='outline' in reveal[1])
         else:
@@ -1518,7 +1607,8 @@ def evaluate_clue_voi(
     if coverage_bonus:
         components.append(f'早期覆盖期权 +{coverage_bonus:,}')
     suffix = f'（含{"、".join(components)}）' if components else ''
-    return VoiEvaluation(title, kind, voi, net, f'VOI {voi:,}{suffix}，净值 {net:+,}', supported=True)
+    return VoiEvaluation(title, kind, voi, net, f'VOI {voi:,}{suffix}，净值 {net:+,}',
+                         valuation_error_reduction=valuation_gain)
 
 
 def rank_clues_by_voi(

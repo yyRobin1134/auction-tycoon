@@ -45,7 +45,7 @@ def limit_partial_reveal(priority: int, reason: str, fields: int, clue_budget: i
         limit = min(MULTIPLE_ATTRIBUTES_LIMIT, clue_budget // 4)
     else:
         limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 5)
-    return priority, f'{reason}，信息限价 {limit:,}', limit
+    return priority, f'{reason}，规则参考限价 {limit:,}', limit
 
 
 def assess_highest_complete(
@@ -98,14 +98,14 @@ def assess_highest_value_clue(
         return 0, '最高价值藏品的该项信息已无额外收益', None
     if complete:
         limit = min(clue_budget * 3 // 5, max(gain // 4, z_spread // 10, MULTIPLE_ATTRIBUTES_LIMIT))
-        return max(priority, 5), f'{reason}（预计缩小单件误差 {gain:,}，信息限价 {limit:,}）', limit
+        return max(priority, 5), f'{reason}（预计缩小单件误差 {gain:,}，规则参考限价 {limit:,}）', limit
     if 'outline' in reveal_fields:
         limit = min(clue_budget * 2 // 5, max(gain // 4, z_spread // 10))
         if limit < MULTIPLE_ATTRIBUTES_LIMIT and gain > 0:
             limit = min(clue_budget // 4, max(limit, MULTIPLE_ATTRIBUTES_LIMIT))
-        return max(priority, 4), f'锁定最高价值藏品轮廓与属性（预计缩小单件误差 {gain:,}，信息限价 {limit:,}）', limit
+        return max(priority, 4), f'锁定最高价值藏品轮廓与属性（预计缩小单件误差 {gain:,}，规则参考限价 {limit:,}）', limit
     limit = min(clue_budget // 4, max(gain // 4, z_spread // 16))
-    return (priority if limit else 0), f'缩小最高价值藏品范围（预计缩小误差 {gain:,}，信息限价 {limit:,}）', limit
+    return (priority if limit else 0), f'缩小最高价值藏品范围（预计缩小误差 {gain:,}，规则参考限价 {limit:,}）', limit
 
 
 def assess_random_reveal(
@@ -146,7 +146,7 @@ def assess_random_reveal(
               and not any(item.exact_price is not None for item in solid)):
             rating = max(rating, 4)
             limit = min(MULTIPLE_ATTRIBUTES_LIMIT, clue_budget // 4)
-            reason = f'已见藏品多有品质和品类，尚无单件定价，优先揭示实物图案，信息限价 {limit:,}'
+            reason = f'已见藏品多有品质和品类，尚无单件定价，优先揭示实物图案，规则参考限价 {limit:,}'
     detail = '、'.join(f'{field}已确认 {known[field]} 件' for field in fields)
     reason = f'{reason}（{detail}）' if detail else reason
     if complete:
@@ -194,21 +194,21 @@ def assess_clue(
             return 0, f'最高品质已确定为 {grades[0]} 级', None
         z_spread = board_z_spread(board_value)
         limit = min(clue_budget // 5, max(SINGLE_ATTRIBUTE_LIMIT, z_spread // 25))
-        return priority, f'{reason}，信息限价 {limit:,}', limit
+        return priority, f'{reason}，规则参考限价 {limit:,}', limit
     if max_cells_match := match_max_cells_clue(line):
         if max_cells_match[1] is not None:
             return 0, f'卡面已显示最大占格 {max_cells_match[1]} 格', None
     if is_highest_shape_clue(title):
         gain = highest_outline_information(board, known_facts, catalog)
         limit = gain // 4
-        return priority if limit else 0, f'预计缩小单件估价误差 {gain:,}，信息限价 {limit:,}', limit
+        return priority if limit else 0, f'预计缩小单件估价误差 {gain:,}，规则参考限价 {limit:,}', limit
     if is_highest_complete_clue(line):
         return assess_highest_complete(board, known_facts, catalog, scoped_metrics)
     if single_cells := match_highest_item_cells(line):
         if single_cells[1] is not None:
             return 0, f'卡面已显示单件占格 {single_cells[1]} 格', None
         limit = min(SINGLE_HIGHEST_CELLS_LIMIT, clue_budget // 10)
-        return 1, f'仅确认随机单件的占格，无法定位藏品，信息限价 {limit:,}', limit
+        return 1, f'仅确认随机单件的占格，无法定位藏品，规则参考限价 {limit:,}', limit
     if '最高价值' in line:
         return assess_highest_value_clue(line, priority, reason, board, known_facts, board_value, catalog, clue_budget)
     metric = question_metric(line)
@@ -229,13 +229,13 @@ def assess_clue(
             typical, _ = catalog_rates(catalog, axis, group)
             if other in known:
                 limit = min(int(typical) // 20 if high_grade else clue_budget // 20, clue_budget // 10)
-                return 1, f'已有{METRIC_NAMES[other]} {known[other]}，仅补{METRIC_NAMES[metric]}，信息限价 {limit:,}', limit
+                return 1, f'已有{METRIC_NAMES[other]} {known[other]}，仅补{METRIC_NAMES[metric]}，规则参考限价 {limit:,}', limit
             limit = clue_budget // (4 if high_grade else 10)
             if high_grade:
                 limit = min(limit, int(typical) // 20)
             if group == 'Z' and z_spread > 0:
                 limit = min(clue_budget // 3, max(limit, z_spread // 16))
-            return (3 if high_grade or scope == whole else 2), f'仅确认{METRIC_NAMES[metric]}，信息限价 {limit:,}', limit
+            return (3 if high_grade or scope == whole else 2), f'仅确认{METRIC_NAMES[metric]}，规则参考限价 {limit:,}', limit
     if scope in (('grade', 'S'), ('grade', 'Z')) and '轮廓' in line:
         return priority, reason, None
     if '随机显示' in line:
@@ -244,7 +244,7 @@ def assess_clue(
         fields = sum(label in line for label in ('轮廓', '品质', '品类'))
         return limit_partial_reveal(priority, reason, fields, clue_budget)
     fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
-    return priority, f'{reason}，信息限价 {fallback_limit:,}', fallback_limit
+    return priority, f'{reason}，规则参考限价 {fallback_limit:,}', fallback_limit
 
 
 @dataclass(frozen=True)
@@ -314,17 +314,6 @@ def select_clue_plan(
         for row in clues
     }
     legacy_ordered = sorted(clues, key=lambda row: clue_sort_key(row, assessments[row.text][0]), reverse=True)
-    legacy_ranking = tuple(
-        {
-            'slot': row.slot,
-            'text': row.text,
-            'price': row.price,
-            'priority': assessments[row.text][0],
-            'limit': assessments[row.text][2],
-            'reason': assessments[row.text][1],
-        }
-        for row in legacy_ordered
-    )
     bid_ceilings = None
     if bid_balance is not None:
         bid_ceilings = {}
@@ -378,53 +367,95 @@ def select_clue_plan(
         ),
         reverse=True,
     ) if voi_evals else []
-    voi_ranking = tuple(
-        {
-            'slot': row.slot,
-            'text': row.text,
-            'price': row.price,
-            'kind': voi_evals[row.slot].kind,
-            'voi': voi_evals[row.slot].voi,
-            'net_value': voi_evals[row.slot].net_value,
-            'supported': voi_evals[row.slot].supported,
-        }
-        for row in voi_ordered
-    )
-
     used_voi = bool(voi_evals) and any(ev.supported for ev in voi_evals.values())
+    adjustments: dict[int, list[str]] = {row.slot: [] for row in clues}
+    reasons = {row.text: assessments[row.text][1] for row in clues}
+
+    def finish(chosen: Clue | None, priorities: dict[str, int], price_limits: dict[str, int],
+               sort_keys: dict[int, tuple[int, ...]] | None = None) -> ClueSelectionPlan:
+        details: dict[int, dict[str, object]] = {}
+        enriched = {}
+        execution_reasons = {}
+        for row in clues:
+            priority = priorities[row.text]
+            reference_limit = assessments[row.text][2]
+            policy_limit = price_limits.get(row.text)
+            budget_limit = max(0, min(clue_budget * min(priority, 5) // 5, remaining + reserved))
+            execution_limit = min(policy_limit, budget_limit) if policy_limit is not None else budget_limit
+            ev = voi_evals.get(row.slot)
+            if ((bid_ceilings is not None and bid_ceilings[row.slot] < STARTING_BID)
+                    or (ev is not None and ev.kind == 'bid_unactionable')):
+                execution_limit = 0
+            valuation_gain = ev.valuation_error_reduction if ev is not None else None
+            parts = [reasons[row.text], *adjustments[row.slot]]
+            if valuation_gain is not None:
+                parts.append(f'预计绝对估价误差改善 {valuation_gain:+,}')
+            parts.append(f'执行限价 {execution_limit:,}（预算限价 {budget_limit:,}）')
+            execution_reasons[row.slot] = '｜'.join(parts)
+            enriched[row.text] = (priority, execution_reasons[row.slot], policy_limit)
+            details[row.slot] = {
+                'slot': row.slot,
+                'text': row.text,
+                'price': row.price,
+                'legacy_reference_limit': reference_limit,
+                'policy_limit': policy_limit,
+                'budget_limit': budget_limit,
+                'execution_limit': execution_limit,
+                'strategy_adjustments': adjustments[row.slot],
+                'valuation_error_reduction': valuation_gain,
+            }
+        voi_ranking = tuple(
+            {
+                **details[row.slot],
+                'kind': voi_evals[row.slot].kind,
+                'voi': voi_evals[row.slot].voi,
+                'net_value': voi_evals[row.slot].net_value,
+                'supported': voi_evals[row.slot].supported,
+                'reason': execution_reasons[row.slot],
+            }
+            for row in voi_ordered
+        )
+        legacy_ranking = tuple(
+            {
+                **details[row.slot],
+                'priority': assessments[row.text][0],
+                'limit': assessments[row.text][2],
+                'reason': assessments[row.text][1],
+            }
+            for row in legacy_ordered
+        )
+        return ClueSelectionPlan(chosen, enriched, voi_evals, priorities, price_limits,
+                                 sort_keys, voi_ranking, legacy_ranking, used_voi)
+
     if bid_ceiling < STARTING_BID or (voi_evals and all(ev.kind == 'bid_unactionable' for ev in voi_evals.values())):
-        reason = '可出价档位内无可改善的终拍动作'
-        unavailable = {row.text: (0, reason, 0) for row in clues}
+        for row in clues:
+            reasons[row.text] = f'可出价档位内无可改善的终拍动作｜{reasons[row.text]}'
         blocked = {row.text: 0 for row in clues}
-        return ClueSelectionPlan(None, unavailable, voi_evals, blocked, blocked, None, voi_ranking, legacy_ranking, used_voi)
+        return finish(None, blocked, blocked)
     if not used_voi:
         fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
         priorities = {title: rating for title, (rating, _, _) in assessments.items()}
         price_limits = {}
-        enriched_fallback = dict(assessments)
         for row in clues:
-            l_prio, l_reason, l_limit = assessments[row.text]
+            l_prio, _, l_limit = assessments[row.text]
             ev = voi_evals.get(row.slot)
             if ev is not None and not ev.supported and l_prio > 0:
                 capped = min(l_limit, fallback_limit) if l_limit is not None else fallback_limit
                 price_limits[row.text] = capped
-                if 'VOI 不可建模' not in l_reason:
-                    enriched_fallback[row.text] = (l_prio, f'{l_reason}（VOI 不可建模，按兜底限价 {capped:,}）', capped)
+                adjustments[row.slot].append('VOI 不可建模，按兜底限价执行')
             elif l_limit is not None:
                 price_limits[row.text] = l_limit
             if low_value_late_stop and l_prio > 0:
                 prev_lim = price_limits.get(row.text)
                 price_limits[row.text] = min(prev_lim, late_stop_cap) if prev_lim is not None else late_stop_cap
-                enriched_fallback[row.text] = (l_prio, f'{enriched_fallback[row.text][1]}（确认无Z低值盒第{round_no}轮早停省预算，限价 {price_limits[row.text]:,}）', price_limits[row.text])
+                adjustments[row.slot].append(f'确认无Z低值盒第{round_no}轮早停省预算')
         chosen = choose_clue(eligible, remaining, clue_budget, tracked_slot, reserved,
                              priorities=priorities, price_limits=price_limits)
-        return ClueSelectionPlan(chosen, enriched_fallback, voi_evals, priorities, price_limits,
-                                 None, voi_ranking, legacy_ranking, False)
+        return finish(chosen, priorities, price_limits)
 
     priorities = {}
     price_limits = {}
     sort_keys: dict[int, tuple[int, ...]] = {}
-    enriched = dict(assessments)
     fallback_limit = min(SINGLE_ATTRIBUTE_LIMIT, clue_budget // 10)
     all_modeled_negative = used_voi and not any(ev.supported and ev.net_value > 0 for ev in voi_evals.values())
     opening_blind_floor = bool(round_no == 1 and visible < 20 and all_modeled_negative and not low_value_late_stop)
@@ -442,7 +473,7 @@ def select_clue_plan(
         elif ev.supported:
             priorities[row.text] = min(5, max(l_prio, 1 + ev.voi // 20_000)) if ev.net_value > 0 else max(1, l_prio)
             lim = min(clue_budget, ev.voi)
-            reason_txt = f'{ev.reason}｜{l_reason}'
+            reasons[row.text] = f'{ev.reason}｜{l_reason}'
             if (phase == 'clue' and round_no is not None and round_no <= 2 and visible < 45
                     and ev.voi >= 15_000 and not low_value_late_stop):
                 margin = min(6_000, ev.voi // 4)
@@ -450,7 +481,7 @@ def select_clue_plan(
                 if boosted > lim:
                     delta = boosted - lim
                     lim = boosted
-                    reason_txt = f'{reason_txt}｜第{round_no}轮核心竞拍防抢 +{delta:,}（限价 {lim:,}）'
+                    adjustments[row.slot].append(f'第{round_no}轮核心竞拍防抢 +{delta:,}')
             if (phase == 'clue' and round_no in (3, 4) and not low_value_late_stop
                     and not r4_rational_cap and not confirmed_no_z and p80_val >= 6_000_000
                     and ev.kind in ('grade_Z_count', 'grade_Z_cells', 'grade_Z_total')
@@ -460,25 +491,27 @@ def select_clue_plan(
                 if boosted > lim:
                     delta = boosted - lim
                     lim = boosted
-                    reason_txt = f'{reason_txt}｜第{round_no}轮决胜核心防抢 +{delta:,}（限价 {lim:,}）'
+                    adjustments[row.slot].append(f'第{round_no}轮决胜核心防抢 +{delta:,}')
             if opening_eligible:
                 floor_lim = min(l_limit, opening_floor_cap) if l_limit is not None else opening_floor_cap
                 if floor_lim > lim:
+                    delta = floor_lim - lim
                     lim = floor_lim
                     priorities[row.text] = max(priorities[row.text], l_prio)
-                    reason_txt = f'{reason_txt}｜第1回合极低覆盖开图保底（限价 {lim:,}{novelty_reason}）'
+                    adjustments[row.slot].append(f'第1回合极低覆盖开图保底 +{delta:,}{novelty_reason}')
             if r4_rational_cap and lim > min(ev.voi, 12_000):
-                lim = min(lim, ev.voi, 12_000)
-                reason_txt = f'{reason_txt}｜第4轮常规盒竞拍理性封顶 {lim:,}'
+                capped = min(ev.voi, 12_000)
+                delta = lim - capped
+                lim = capped
+                adjustments[row.slot].append(f'第4轮常规盒竞拍理性封顶 -{delta:,}')
             if low_value_late_stop and ev.net_value < 20_000:
                 lim = min(lim, late_stop_cap)
-                reason_txt = f'{reason_txt}｜确认无Z低值盒第{round_no}轮早停限价 {lim:,}'
+                adjustments[row.slot].append(f'确认无Z低值盒第{round_no}轮早停省预算')
             price_limits[row.text] = lim
             sort_keys[row.slot] = (
                 2, ev.net_value, ev.voi, 1 if '随机' not in row.text else 0,
                 clue_reveal_count(row.text), l_prio, -row.price, -row.slot,
             )
-            enriched[row.text] = (priorities[row.text], reason_txt, lim)
         else:
             # 消除兜底逆向淘汰：若同轮已建模卡片净值全为负，低优先级未建模冷门卡不再放行高额兜底。
             if opening_eligible:
@@ -491,14 +524,13 @@ def select_clue_plan(
             priorities[row.text] = l_prio
             price_limits[row.text] = capped
             if opening_eligible:
-                enriched[row.text] = (l_prio, f'{l_reason}（第1回合极低覆盖开图保底，限价 {capped:,}{novelty_reason}）', capped)
+                adjustments[row.slot].append(f'第1回合极低覆盖开图保底{novelty_reason}')
             elif low_value_late_stop:
-                enriched[row.text] = (l_prio, f'{l_reason}（确认无Z低值盒第{round_no}轮早停省预算，限价 {capped:,}）', capped)
-            elif 'VOI 不可建模' not in l_reason:
-                enriched[row.text] = (l_prio, f'{l_reason}（VOI 不可建模，按兜底限价 {capped:,}）', capped)
+                adjustments[row.slot].append(f'确认无Z低值盒第{round_no}轮早停省预算')
+            else:
+                adjustments[row.slot].append('VOI 不可建模，按兜底限价执行')
             sort_keys[row.slot] = (1, *clue_sort_key(row, l_prio))
 
     chosen = choose_clue(eligible, remaining, clue_budget, tracked_slot, reserved,
                          priorities=priorities, price_limits=price_limits, sort_keys=sort_keys)
-    return ClueSelectionPlan(chosen, enriched, voi_evals, priorities, price_limits,
-                             sort_keys, voi_ranking, legacy_ranking, True)
+    return finish(chosen, priorities, price_limits, sort_keys)

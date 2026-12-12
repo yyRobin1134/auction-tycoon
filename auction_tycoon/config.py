@@ -11,6 +11,15 @@ class AuctionConfig(ApplicationConfig):
         super().__init__(APP_ID, instance_idx, group_id)
 
     @property
+    def match_count(self) -> int:
+        count = self.get('match_count', 1)
+        return count if type(count) is int and 1 <= count <= 99 else 1
+
+    @property
+    def convert_collectibles(self) -> bool:
+        return self.get('convert_collectibles', False) is True
+
+    @property
     def auto_actions(self) -> bool:
         return self.limits.auto_actions
 

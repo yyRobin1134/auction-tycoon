@@ -1,13 +1,19 @@
 from dataclasses import asdict
 from datetime import datetime
+import base64
 import json
 from pathlib import Path
 from typing import Callable
 
+import cv2
+import numpy as np
+
 from .board import BoardItem
-from .clue_frames import ClueFrameTrace
+from .clue_frames import ClueFrameTrace, board_crop
+from .fact_precision import average_precision
 from .facts import Fact
 from .hud import HudSnapshot
+from .terminal_shadow import shadow_prediction
 from .record_version import version_fields
 from .screen import ClueCard, View
 from .settlement import SettlementSummary
@@ -38,6 +44,7 @@ class MatchRecorder:
         self.clue_actions: list[dict] = []
         self.clue_frames = ClueFrameTrace()
         self.final_snapshots: list[dict] = []
+        self._terminal_tiles: dict[int, np.ndarray] = {}
         self.final_decisions: list[dict] = []
         self._own_final_clicks = 0
         self.our_bids: list[dict] = []
@@ -45,6 +52,7 @@ class MatchRecorder:
         self.early_final = False
         self.fact_anomalies: list[dict] = []
         self.fact_raw_tokens: dict[str, dict[str, list[str]]] = {}
+        self.fact_display_precision: dict[str, dict[str, list[dict]]] = {}
         self.valuation_history: list[dict] = []
         self.highest_bindings: list[dict] = []
         self.snipe_events: list[dict] = []
@@ -59,13 +67,26 @@ class MatchRecorder:
         self._seen_anomaly_keys: set[tuple] = set()
         self._written = False
 
-    def record_fact_raw(self, group: tuple[str, str, str], value: int, raw_token: str, grouped: bool) -> None:
+    def record_fact_raw(self, group: tuple[str, str, str], value: int, raw_token: str, grouped: bool,
+                        *, source_text: str = '', screen_sequence: int | None = None) -> None:
         key = '|'.join(group)
         bucket = self.fact_raw_tokens.setdefault(key, {})
         label = f'{raw_token}({"grouped" if grouped else "bare"})' if raw_token else str(value)
         tokens = bucket.setdefault(str(value), [])
         if label not in tokens and len(tokens) < 6:
             tokens.append(label)
+        if group[2] not in ('per_item', 'per_cell') or not raw_token:
+            return
+        metadata = self.fact_display_precision.setdefault(key, {}).setdefault(str(value), [])
+        prior = next((row for row in metadata if (row['raw_token'], row['source_text']) == (raw_token, source_text)), None)
+        if prior is not None:
+            if screen_sequence != prior['last_screen_sequence']:
+                prior['last_screen_sequence'] = screen_sequence
+                prior['observations'] += 1
+        elif len(metadata) < 6 and (precision := average_precision(raw_token)) is not None:
+            metadata.append({'raw_token': raw_token, 'source_text': source_text, **precision.as_record(),
+                             'first_screen_sequence': screen_sequence, 'last_screen_sequence': screen_sequence,
+                             'observations': 1})
 
     def record_fact_anomaly(self, kind: str, fact: Fact, raw_text: str, detail: str) -> None:
         sig = (kind, fact.scope, fact.group, fact.metric, fact.value, raw_text, detail)
@@ -233,7 +254,8 @@ class MatchRecorder:
         if not view.clue_cards:
             return None
         cards_sig = tuple((c.slot, c.text, c.price, c.highest, c.status) for c in view.clue_cards)
-        sig = (view.phase, view.round_no, cards_sig, selected_slot, tuple(sorted(reasons.items())), context_key)
+        sig = (view.phase, view.round_no, cards_sig, selected_slot, tuple(sorted(reasons.items())), context_key,
+               len(self.clue_settlements))
         if sig == self._last_clue_signature:
             return len(self.clue_events)
         self._last_clue_signature = sig
@@ -260,7 +282,25 @@ class MatchRecorder:
         if extra_rankings:
             entry['extra_rankings'] = extra_rankings
         if decision_state is not None:
-            entry['decision_state'] = decision_state() if callable(decision_state) else decision_state
+            state = decision_state() if callable(decision_state) else decision_state
+            entry['decision_state'] = state
+            if callable(decision_state) and context_key is not None:
+                board = state['board']
+                observed = max(1, len(board))
+                previous = next((row for row in reversed(self.clue_settlements)
+                                 if row.get('outcome') == 'won' and row.get('charged') is not None), None)
+                entry['selection_context'] = {
+                    'visible_items': len(board),
+                    'grade_known_share': sum(item['grade'] is not None for item in board) / observed,
+                    'category_known_share': sum(item['category'] is not None for item in board) / observed,
+                    'exact_price_count': sum(item['exact_price'] is not None for item in board),
+                    'previous_confirmed_acquisition': ({key: previous.get(key) for key in
+                                                        ('action_id', 'kind', 'round_no', 'title', 'charged')}
+                                                       if previous else None),
+                    'round_public_observations': [fact for snapshot in self.round_snapshots
+                                                  if snapshot['phase'] == 'public' and snapshot['round_no'] == view.round_no
+                                                  for fact in snapshot['facts_added']],
+                }
         self.clue_events.append(entry)
         return entry['sequence']
 
@@ -340,6 +380,9 @@ class MatchRecorder:
         round_no: int | None = None,
         hud: HudSnapshot | None = None,
         rival_signal_used: bool = False,
+        screen_sequence: int | None = None,
+        board_source_sequence: int | None = None,
+        observed_outlines: tuple[tuple[tuple[int, int], ...], ...] | None = None,
     ) -> None:
         effective_round = view.round_no if view.round_no is not None else round_no
         if effective_round is not None and effective_round < 4:
@@ -357,7 +400,8 @@ class MatchRecorder:
         origin = len(self.hud_origins) or None
         sig = (effective_round, view.highest, view.leader_is_self, view.own_offer, view.remaining,
                view.seconds, view.starting, view.draft, view.confirm is not None, cap, basis, spend, view.balance,
-               board_value.prediction if board_value else None, rival_max, shown, origin, self._own_final_clicks)
+               board_value.prediction if board_value else None, rival_max, shown, origin, self._own_final_clicks,
+               board_source_sequence)
         if sig == self._last_final_signature:
             return
         self._last_final_signature = sig
@@ -368,6 +412,9 @@ class MatchRecorder:
         exact_cnt = sum(item.exact_price is not None for item in board)
         entry = {
             'sequence': len(self.final_snapshots) + 1,
+            'screen_sequence': screen_sequence,
+            'board_source_sequence': board_source_sequence,
+            'observed_outlines': observed_outlines,
             'at': datetime.now().strftime('%H:%M:%S.%f')[:-3],
             'round_no': effective_round,
             'early_final': self.early_final,
@@ -396,7 +443,25 @@ class MatchRecorder:
             'board': [asdict(item) for item in board],
             'facts': [asdict(fact) for fact in known_facts],
         }
+        entry['terminal_shadow'] = shadow_prediction(entry) if view.evidence.whole_total is None else None
         self.final_snapshots.append(entry)
+
+    def record_terminal_board_crop(self, screenshot: np.ndarray, source: int) -> None:
+        """Retain the first and latest independently read terminal board, for local blind review."""
+        crop = board_crop(screenshot)
+        if crop is None or source in self._terminal_tiles:
+            return
+        if len(self._terminal_tiles) == 2:
+            self._terminal_tiles.popitem()
+        self._terminal_tiles[source] = crop.copy()
+
+    def _terminal_board_images(self) -> list[dict]:
+        images = []
+        for source, crop in self._terminal_tiles.items():
+            ok, data = cv2.imencode('.png', cv2.cvtColor(crop, cv2.COLOR_RGB2BGR))
+            if ok:
+                images.append({'board_source_sequence': source, 'png': base64.b64encode(data).decode('ascii')})
+        return images
 
     def record_final_decision(
         self, reason: str, target: int | None, *, can_confirm: bool = False, submitted: bool = False,
@@ -467,7 +532,7 @@ class MatchRecorder:
         }
         return {
             'match_id': self.stamp,
-            'match_format_version': 4,
+            'match_format_version': 5,
             **version_fields(),
             'asset_revisions': self.asset_revisions,
             'rounds_reached': sorted(self.rounds_reached),
@@ -485,7 +550,9 @@ class MatchRecorder:
             'snipe_events': self.snipe_events,
             'fact_anomalies': self.fact_anomalies,
             'fact_raw_tokens': self.fact_raw_tokens,
+            'fact_display_precision': self.fact_display_precision,
             'final_snapshots': self.final_snapshots,
+            'terminal_board_images': self._terminal_board_images(),
             'final_decisions': self.final_decisions,
             'our_bids': self.our_bids,
             'rival_bids': rival_trace,

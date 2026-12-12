@@ -15,9 +15,14 @@ MAX_SNIPE_FEE = 150_000
 SNIPE_MIN_PROFIT = 1_500_000
 
 
-def final_bid_window(remaining: int) -> int:
-    """Seconds left at which to submit an available bid."""
-    return 3 if remaining > 0 else 0
+def final_bid_window(remaining: int, target: int | None = None, cap: int | None = None) -> int:
+    """Let rivals consume clock extensions when our remaining bids are scarce."""
+    if remaining <= 0:
+        return 0
+    if target is not None and cap is not None and target < cap:
+        if remaining <= 3 or cap - target >= remaining * BID_STEP:
+            return 2
+    return 3
 
 Phase = Literal['buy', 'public', 'clue', 'final', 'settlement', 'unknown']
 

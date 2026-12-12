@@ -1,4 +1,4 @@
-"""Replay fixed AA23–AA30 terminal display candidates against local recordings."""
+"""Replay fixed terminal display candidates against local recordings."""
 
 import argparse
 from collections import defaultdict
@@ -29,11 +29,13 @@ HIGH_ACTUAL = 10_000_000
 SCREEN_P90_GATE = 10_000_000
 VISIBLE_CELL_GATE = 60
 FIT_VERSION = 1
-PREDICTIONS = ('aa22_baseline', 'aa23', 'aa24', 'aa25', 'aa26', 'aa27', 'aa28', 'aa29_high', 'aa29', 'aa30')
+AA43_SELECTION_CUTOFF = '20261211_225131'
+PREDICTIONS = ('aa22_baseline', 'aa23', 'aa24', 'aa25', 'aa26', 'aa27', 'aa28', 'aa29_high', 'aa29', 'aa30',
+               'aa39', 'aa43')
 PAIRS = tuple((variant, PREDICTIONS[0]) for variant in PREDICTIONS[1:]) + (
     ('aa25', 'aa24'), ('aa26', 'aa25'), ('aa27', 'aa26'), ('aa28', 'aa27'),
     ('aa29_high', 'aa28'), ('aa29', 'aa28'), ('aa29', 'aa29_high'), ('aa30', 'aa29'),
-    ('aa30', 'recorded_hud'),
+    ('aa30', 'recorded_hud'), ('aa39', 'aa30'), ('aa43', 'aa39'), ('aa43', 'aa30'),
 )
 
 
@@ -45,10 +47,23 @@ def _half_up(numerator, divisor=2):
     return (numerator + divisor // 2) // divisor
 
 
-def display_candidates(variants, cells, quote, game_upper, snapshot_prediction):
+def sparse_display_candidates(aa30, cells, base, p10, p90, dashed_z, quote):
+    """Apply AA39 and AA43 once, using only finite integer values from the observed frame."""
+    base, p10, p90, quote = map(_positive, (base, p10, p90, quote))
+    aa39 = aa30
+    if (cells < VISIBLE_CELL_GATE and base and p10 and p90 and p10 <= p90 and min(base, p90) > aa30
+            and base >= PRICE_GATE and (aa30 < p10 or aa30 >= HIGH_ACTUAL)):
+        aa39 = round((3 * aa30 + p90) / 4)
+    aa43 = aa39
+    if dashed_z and base and quote and max(base, quote) < aa39:
+        aa43 = max(base, quote)
+    return aa39, aa43
+
+
+def display_candidates(variants, cells, quote, game_upper, snapshot_prediction, *, dashed_z=False):
     baseline = variants['baseline']
     base, r2, online = baseline['base'], baseline['r2'], baseline['rival']
-    p90 = baseline['scenario_p10_p90'][1]
+    p10, p90 = baseline['scenario_p10_p90']
     non_z, components = variants['non_z']['rival'], variants['components']['rival']
     high_base = base >= PRICE_GATE
     sparse = cells < VISIBLE_CELL_GATE
@@ -85,8 +100,10 @@ def display_candidates(variants, cells, quote, game_upper, snapshot_prediction):
     aa30 = aa29
     if not protected and quote and quote >= PRICE_GATE and game_upper and min(quote, game_upper) > aa29:
         aa30 = min(quote, game_upper)
-    return dict(zip(PREDICTIONS, (online, aa23, aa24, aa25, aa26, aa27, aa28, aa29_high, aa29, aa30))), {
+    aa39, aa43 = sparse_display_candidates(aa30, cells, base, p10, p90, dashed_z, quote)
+    return dict(zip(PREDICTIONS, (online, aa23, aa24, aa25, aa26, aa27, aa28, aa29_high, aa29, aa30, aa39, aa43))), {
         'high_base': high_base, 'sparse': sparse, 'aa26_protected': protected, 'aa27_exception': exception,
+        'aa39_applied': aa39 != aa30, 'aa43_applied': aa43 != aa39,
     }
 
 
@@ -121,13 +138,14 @@ def _candidate_row(stamp, archive, variants, cells, quote):
     frame = archive['final_snapshots'][-1]
     interval = _game_range(frame)
     snapshot_prediction = _positive((frame.get('valuation') or {}).get('prediction'))
+    dashed_z = any(item.get('grade') == 'Z' and item.get('outline_confirmed') is False for item in frame['board'])
     predictions, conditions = display_candidates(variants, cells, quote, interval[1] if interval else None,
-                                                 snapshot_prediction)
+                                                 snapshot_prediction, dashed_z=dashed_z)
     predictions['recorded_hud'], hud_gap = _matching_hud(frame, archive.get('hud_origins') or [])
     return {
         'match': stamp, 'frame': {key: frame.get(key) for key in ('sequence', 'at', 'seconds', 'own_clicks_before',
                                                                   'hud_origin_sequence')},
-        'input': {'visible_cells': cells, 'observed_quote': quote, 'game_display_range': interval,
+        'input': {'visible_cells': cells, 'observed_quote': quote, 'game_display_range': interval, 'dashed_z': dashed_z,
                   'snapshot_valuation_prediction': snapshot_prediction,
                   'baseline': variants['baseline'], 'non_z': variants['non_z']['rival'],
                   'components': variants['components']['rival'],
@@ -194,11 +212,16 @@ def _freeze_fit(data_dir, history, catalog):
     }
 
 
-def _forward_cases(data_dir, fit, catalog):
+def frozen_terminal_models(fit):
     priors = ItemPriors(MappingProxyType({tuple(row[:-1]): row[-1] for row in fit['counts']}))
     r2 = _FoldR2(**{name: np.asarray(vector) for name, vector in fit['r2'].items()})
     components = HiddenComponentModel(**{name: np.asarray(vector) for name, vector in fit['components'].items()},
                                       training_counts=fit['training']['label_counts'])
+    return priors, r2, components
+
+
+def _forward_cases(data_dir, fit, catalog):
+    priors, r2, components = frozen_terminal_models(fit)
     settlements, _ = reconciled_settlements(data_dir, include_low_value=True)
     settlements = settlements or {}
     rows, skipped = [], []
@@ -241,6 +264,10 @@ def evaluate(data_dir, history, fit, catalog):
         row = _candidate_row(stamp, archive, source['variant'], source['visible_cells'], source['observed_quote'])
         historical.append({**row, 'actual': source['actual'], 'fold': fold_by_match[stamp]})
     forward, skipped = _forward_cases(data_dir, fit, catalog)
+    post_selection = [row for row in forward if row['match'] > AA43_SELECTION_CUTOFF]
+    def applications(rows):
+        return {name: sum(row['conditions'][f'{name}_applied'] for row in rows) for name in ('aa39', 'aa43')}
+
     return {
         'development_cutoff': history['development_cutoff'], 'training': fit['training'],
         'notes': [
@@ -249,12 +276,15 @@ def evaluate(data_dir, history, fit, catalog):
             'A zero own offer and a missing own offer are equivalent for HUD pairing only when the opponent leads '
             'and no own final click was observed. This does not establish pre-bid timing.',
             'Verified local sub-million settlements are listed separately from rich-tier metrics.',
+            'AA39 and AA43 were chosen after inspecting the development records through the AA43 selection cutoff.',
             'All candidates use the last recorded terminal frame and its captured quote prefix. '
             'The frame does not establish pre-bid timing.',
             'Only error summaries use settlement totals. These candidates have no effect on the plugin.',
         ],
-        'history': {'cases': historical, 'summary': _metrics(historical)},
-        'forward': {'cases': forward, 'summary': _metrics(forward), 'skipped': skipped},
+        'history': {'cases': historical, 'summary': _metrics(historical), 'applications': applications(historical)},
+        'forward': {'cases': forward, 'summary': _metrics(forward), 'skipped': skipped, 'applications': applications(forward)},
+        'post_aa43_selection': {'cutoff': AA43_SELECTION_CUTOFF, 'cases': post_selection,
+                                'summary': _metrics(post_selection), 'applications': applications(post_selection)},
     }
 
 

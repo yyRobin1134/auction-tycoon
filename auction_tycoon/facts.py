@@ -25,6 +25,7 @@ class ParsedFact:
     fact: Fact
     grouped: bool
     raw_token: str
+    source_text: str = ''
 
 
 _GROUPED_TOKEN = re.compile(r'^[1-9][0-9]{0,2}(?:[,.][0-9]{3})+$')
@@ -210,7 +211,8 @@ def parse_fact_details(raw: str) -> tuple[ParsedFact, ...]:
             return ()
         value = amount(match[1], allow_decimal=metric in ('per_item', 'per_cell'))
         if value is not None and (not unit or value <= BOARD_CAPACITY):
-            return (ParsedFact(Fact(*key, metric, value), _is_grouped_token(match[1]), match[1]),)
+            source_text = raw if metric in ('per_item', 'per_cell') else ''
+            return (ParsedFact(Fact(*key, metric, value), _is_grouped_token(match[1]), match[1], source_text),)
     highest_grade = re.search(
         r'(?:最高品质|品质最高|最高稀有度|稀有度最高)(?:的)?(?:藏品)?(?:为|是|[:=])([zsabc])(?:级)?$',
         line,

@@ -1,0 +1,141 @@
+"""Bounded auction sessions. Only act on repeated, unambiguous OCR observations."""
+from dataclasses import dataclass
+
+from .screen import Text, clean
+
+
+def research_page(text):
+    return '研究站' in text and '选择物品' in text and '竞拍硬币' in text
+
+
+def read_research_next(words, image, read_line):
+    """Full-screen OCR sometimes misses the white label beside the green check."""
+    text = ''.join(clean(w.value) for w in words)
+    if not research_page(text) or '下一步' in text:
+        return
+    anchors = [w for w in words if clean(w.value) == '前往仓库' and 600 < w.x < 900 and w.y >= 720]
+    if len(anchors) != 1:
+        return
+    anchor = anchors[0]
+    x, y = anchor.x + 450, anchor.y
+    label = read_line(image[y-32:y+32, x-85:x+85], threshold=0.5)
+    if clean(label or '') == '下一步':
+        words.append(Text('下一步', x, y))
+
+
+@dataclass
+class AuctionSession:
+    target: int
+    convert: bool = False
+    completed: int = 0
+    playing: bool = False
+    last_action: str = ''
+    candidate: tuple | None = None
+    clicked_at: float | None = None
+    requeued: bool = False
+
+    def clicked(self, name, now):
+        self.last_action = name
+        self.clicked_at = now
+        self.candidate = None
+        self.requeued = False
+
+    def finish(self):
+        if not self.playing:
+            return False
+        self.completed += 1
+        self.playing = False
+        self.clicked('settled', None)
+        return self.completed < self.target
+
+    def observe(self, words, phase, now=None):
+        action = self._action(words, phase)
+        previous, self.candidate = self.candidate, action
+        if not action or not previous or action[0] != previous[0]:
+            return None
+        elapsed = now - self.clicked_at if now is not None and self.clicked_at is not None else 0
+        if action[0] == self.last_action and not (
+                action[0] in ('匹配', '开始', '准备', '重新匹配') and (self.requeued or elapsed >= 6)):
+            return None
+        if self.last_action == '准备' and action[0] in ('选择富豪场', '匹配', '开始') and elapsed < 4:
+            return None
+        if max(abs(a - b) for a, b in zip(action[1], previous[1])) <= 16:
+            return action
+
+    def _action(self, words, phase):
+        if self.playing or self.completed >= self.target:
+            return None
+        rows = [(clean(w.value), w.point) for w in words]
+        text = ''.join(t for t, _ in rows)
+
+        def button(name, labels, min_y=550, min_x=0):
+            points = [p for t, p in rows if t in labels and p[1] >= min_y and p[0] >= min_x]
+            if len(points) == 1:
+                return name, points[0]
+
+        if phase == 'settlement':
+            if self.last_action == 'settled':
+                return button('下一步', ('下一步',), 760)
+            return None
+        if phase != 'unknown' or any(x in text for x in ('不足', '购买', '充值', '退出游戏')):
+            return None
+        if self.convert and self.last_action in ('转换', '确认转换', '下一步', ''):
+            coins = [p for t, p in rows if t == '竞拍硬币']
+            if len(coins) == 1:
+                x, y = coins[0]
+                title = any(t == '获得' and abs(px - x) < 100 and py < y for t, (px, py) in rows)
+                confirm = button('确认硬币到账', ('确认', '确定'), y + 30)
+                if title and confirm and abs(confirm[1][0] - x) < 140:
+                    return confirm
+        if research_page(text):
+            if self.convert and self.last_action in ('', 'settled', '下一步'):
+                return button('转换', ('下一步',), 720, 960)
+            if self.convert and self.last_action == '转换':
+                return button('确认转换', ('确认', '确定', '确认转换', '确认转化'))
+            return None
+        if self.last_action in ('下一步', '转换') and ('藏品' in text or (
+                self.last_action == '转换' and '物品' in text and '竞拍硬币' in text)) and any(
+                x in text for x in ('转换', '转化', '折算', '出售')):
+            if self.convert:
+                return button('确认转换' if self.last_action == '转换' else '转换',
+                              ('确认', '确定', '确认转换', '确认出售', '全部转换', '下一步'))
+            return None
+        joined = self.last_action in ('匹配', '开始', '确认入场', '准备', '重新匹配', '关闭匹配提示')
+        if joined:
+            retry = button('重新匹配', ('重新匹配', '再次匹配', '继续匹配'), 400)
+            if retry:
+                return retry
+            if any(x in text for x in ('拒绝匹配', '拒绝了匹配', '匹配失败', '匹配已取消',
+                                       '未确认匹配', '拒绝了邀请', '拒绝加入', '准备超时')):
+                return button('关闭匹配提示', ('确定', '确认', '知道了'), 400)
+        if '已准备' in text or '取消准备' in text:
+            return None
+        if '取消匹配' in text or '匹配中' in text:
+            if self.last_action == '准备':
+                self.requeued = True
+            return None
+        rich = '富豪场' in text
+        other = '大众场' in text or '新贵场' in text
+        fee = text.replace(',', '').replace('.', '')
+        if '入场费' in text and '100000' not in fee and '10万' not in fee:
+            return None
+        if joined or (rich and not other):
+            ready = button('准备', ('准备', '准备就绪', '确认准备'), 450)
+            if ready and not (other and not rich):
+                return ready
+        if joined and rich and '入场费' in text:
+            confirm = button('确认入场', ('确认', '确定', '确认入场'))
+            if confirm:
+                return confirm
+        if any(t in ('拒绝', '准备', '取消', '确认', '确定') for t, _ in rows):
+            return None
+        if not rich:
+            return None
+        match = button('匹配', ('匹配', '开始匹配', '快速匹配', '匹配对手'), 500)
+        start = button('开始', ('开始拍卖', '开始竞拍', '开始游戏', '进入拍卖',
+                              '开始挑战', '开始对局', '进入游戏', '开始'), 650, 960)
+        if not match and not start:
+            return None
+        if self.last_action not in ('选择富豪场', '匹配', '开始') and other:
+            return button('选择富豪场', ('富豪场',), 0)
+        return match or start

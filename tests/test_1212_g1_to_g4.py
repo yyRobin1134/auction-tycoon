@@ -122,3 +122,32 @@ class Test1212G1ToG4(unittest.TestCase):
         return View('final', Evidence(whole_total=4_600_000), round_no=4, seconds=seconds, spend=12_000,
                     balance=6_000_000, highest=1_100_000, starting=STARTING_BID, draft=draft,
                     remaining=5, leader_is_self=False, add=(100, 100), subtract=(150, 100), confirm=(300, 100))
+
+    def test_reserve_last_bid_during_extensions(self):
+        with TemporaryDirectory() as directory:
+            app, clicks = _make_app(self.catalog, Path(directory))
+            now = monotonic()
+            view = replace(self.final_view(3), remaining=1)
+            for second, offset in [(3, 0), (3, 1.6), (2, 1.75), (2, 1.95), (2, 2.15)]:
+                frame = replace(view, seconds=second)
+                app.handle_final(frame, frame, now + offset)
+                self.assertEqual(clicks, [])
+                self.assertEqual(app.final_remaining, 1)
+            app.handle_final(frame, frame, now + 2.25)
+            self.assertEqual(clicks, [view.confirm])
+            self.assertEqual(app.final_remaining, 0)
+            self.assertEqual(app.recorder.final_snapshots[-1]['bid_window_seconds'], 2)
+
+    def test_slow_capture_does_not_delay_last_bid(self):
+        with TemporaryDirectory() as directory:
+            app, clicks = _make_app(self.catalog, Path(directory))
+            view = replace(self.final_view(2), remaining=1)
+            app.handle_final(view, view, monotonic())
+            self.assertEqual(clicks, [view.confirm])
+
+    def test_december_bid_windows(self):
+        from auction_tycoon.strategy import final_bid_window
+        self.assertEqual(final_bid_window(5, 600_000, 7_600_000), 2)
+        self.assertEqual(final_bid_window(1, 6_100_000, 7_600_000), 2)
+        self.assertEqual(final_bid_window(1, 6_600_000, 6_600_000), 3)
+        self.assertEqual(final_bid_window(0, 6_100_000, 7_600_000), 0)

@@ -13,6 +13,13 @@ _WINDOW_SECONDS = 2.5
 _BOARD_PHASES = ('buy', 'clue', 'public', 'final')
 
 
+def board_crop(rgb: np.ndarray) -> np.ndarray | None:
+    """Return only the calibrated auction board from a client RGB frame."""
+    if rgb.shape == (1080, 1920, 3) and rgb.dtype == np.uint8:
+        return rgb[237:918, 267:1080]
+    return None
+
+
 class ClueFrameTrace:
     def __init__(self) -> None:
         self.windows: list[dict] = []
@@ -35,7 +42,7 @@ class ClueFrameTrace:
     def observe(self, rgb: np.ndarray, captured_at: float, sequence: int, phase: str, round_no: int | None,
                 *, outline_stable: bool, hud_origin_sequence: int | None,
                 stable_outlines: tuple[tuple[tuple[int, int], ...], ...] = ()) -> None:
-        if phase not in _BOARD_PHASES or rgb.shape != (1080, 1920, 3) or rgb.dtype != np.uint8:
+        if phase not in _BOARD_PHASES or (board := board_crop(rgb)) is None:
             return
         phase_key = phase, round_no
         if self._last is not None and phase_key != self._last:
@@ -48,7 +55,7 @@ class ClueFrameTrace:
         if self._epoch is None:
             self._epoch = captured_at
         # Keep only the calibrated board rectangle. The pixels remain local.
-        crop = cv2.resize(rgb[237:918, 267:1080], (408, 340), interpolation=cv2.INTER_AREA)
+        crop = cv2.resize(board, (408, 340), interpolation=cv2.INTER_AREA)
         ok, image = cv2.imencode('.jpg', cv2.cvtColor(crop, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 72])
         if not ok:
             return

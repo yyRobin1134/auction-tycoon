@@ -142,10 +142,11 @@ def _tile_brightness(frame):
                      np.percentile(edges, 85, axis=2)], axis=2)
 
 
-def _pulse_candidates(frames):
+def _pulse_candidates(frames, values=None):
     if len(frames) < 3:
         return None
-    values = [_tile_brightness(frame) for frame in frames]
+    if values is None:
+        values = [_tile_brightness(frame) for frame in frames]
     hits = set()
     usable = False
     for i in range(1, len(frames) - 1):
@@ -166,7 +167,8 @@ def _review_windows(match, annotations):
     rows = []
     for number, window in enumerate(match.get('clue_frame_windows', ()), 1):
         frames = window['frames']
-        hits = _pulse_candidates(frames)
+        brightness = [_tile_brightness(frame) for frame in frames]
+        hits = _pulse_candidates(frames, brightness)
         stable = next((frame for frame in reversed(frames)
                        if frame['outline_stable'] and frame['sequence'] > window['anchor_frame']), None)
         footprints = {tuple(sorted(map(tuple, shape))) for shape in (stable['stable_outlines'] if stable else ())
@@ -180,6 +182,9 @@ def _review_windows(match, annotations):
         rows.append({key: value for key, value in window.items() if key != 'frames'} | {
             'window': number, 'sampled_frames': len(frames), 'pulse_cells': hits,
             'candidate_footprints': sorted(footprints), 'stable_board_frame': stable['sequence'] if stable else None,
+            'frame_sequence': [frame['sequence'] for frame in frames],
+            'frame_elapsed_ms': [frame['elapsed_ms'] for frame in frames],
+            'brightness_bands': [value.round().astype(int).tolist() for value in brightness],
             'manual_label': label, 'target_comparison': score,
         })
     return rows
@@ -322,6 +327,7 @@ def evaluate(data_dir, cutoff, annotations=()):
         'A change on the first stable board can contain free reveals. The ledger leaves its attribution unknown.',
         'A post-settlement price oracle is a counterfactual. It does not enter the original decision.',
         'Pulse locations require manual labels before scoring. Missing clips and incomplete windows are unlabelled.',
+        'Brightness bands are per frame, row and column. The two values are the interior and edge 85th percentiles.',
         'Terminal half-strength calibration is a display-only offline candidate.',
     ]}
 

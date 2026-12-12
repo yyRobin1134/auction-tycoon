@@ -12,6 +12,14 @@ class AuctionSettingsFlyout(AppSettingFlyout):
     def _setup_ui(self, layout):
         self.cards = {
             'auto_actions': SwitchSettingCard(icon='', title='自动购买和出价', margins=self.card_margins),
+            'match_count': SpinBoxSettingCard(
+                icon='', title='循环局数', content='含当前局，1 局结束即停。多局需开启自动购买和出价',
+                minimum=1, maximum=99, step=1, margins=self.card_margins,
+            ),
+            'convert_collectibles': SwitchSettingCard(
+                icon='', title='循环时自动转换藏品', content='获拍后不保留藏品，关闭时由你手动处理',
+                margins=self.card_margins,
+            ),
             'auto_snipe': SwitchSettingCard(
                 icon='', title='信息优势自动抢拍', content='开启自动操作后，在确认费用和信息优势时尝试提前竞拍',
                 margins=self.card_margins,
@@ -39,7 +47,7 @@ class AuctionSettingsFlyout(AppSettingFlyout):
         config = self.ctx.run_context.get_config(APP_ID, self.ctx.current_instance_idx, self.group_id)
         defaults = Limits()
         for key, card in self.cards.items():
-            card.init_with_adapter(YamlConfigAdapter(config, key, default_val=getattr(defaults, key)))
+            card.init_with_adapter(YamlConfigAdapter(config, key, default_val=getattr(defaults, key, 1 if key == 'match_count' else False)))
 
 
 class AuctionAppSetting(AppSettingProvider):
