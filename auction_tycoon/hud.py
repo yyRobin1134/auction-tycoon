@@ -31,6 +31,7 @@ class HudSnapshot:
     status_hint: str = ""
     r2_prediction: int | None = None
     candidate_prediction: int | None = None
+    evidence_level: str = ""
 
 
 def format_hud_amount(value: int | float | None) -> str:
@@ -51,7 +52,8 @@ def format_hud_amount(value: int | float | None) -> str:
 def format_hud_lines(snapshot: HudSnapshot) -> tuple[str, ...]:
     """Return the four display lines without touching Qt or native APIs."""
     count = lambda value: "—" if value is None else str(value)
-    title = f"拍卖大亨 · {snapshot.phase_label or '等待'}"
+    heading = f"信息{snapshot.evidence_level}" if snapshot.evidence_level else "拍卖大亨"
+    title = f"{heading} · {snapshot.phase_label or '等待'}"
     title += f"  {count(snapshot.cells)}格 · {count(snapshot.z_count)}Z · {count(snapshot.facts_count)}线索"
     prediction = f"预测 {format_hud_amount(snapshot.prediction)}"
     if snapshot.candidate_prediction is not None:

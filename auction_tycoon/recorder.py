@@ -14,6 +14,7 @@ from .fact_precision import average_precision
 from .facts import Fact
 from .hud import HudSnapshot
 from .terminal_shadow import shadow_prediction
+from .synthetic_shadow import shadow as synthetic_shadow
 from .record_version import version_fields
 from .screen import ClueCard, View
 from .settlement import SettlementSummary
@@ -444,8 +445,11 @@ class MatchRecorder:
             'facts': [asdict(fact) for fact in known_facts],
         }
         entry['terminal_shadow'] = shadow_prediction(entry) if view.evidence.whole_total is None else None
-        if entry['terminal_shadow'] and getattr(hud, 'candidate_prediction', None) is not None:
-            entry['terminal_shadow']['aa54'] = hud.candidate_prediction
+        if entry['terminal_shadow'] and getattr(hud, 'evidence_level', ''):
+            entry['terminal_shadow']['aa57'] = hud.candidate_prediction or shown['prediction']
+            entry['terminal_shadow']['evidence_level'] = hud.evidence_level
+            entry['terminal_shadow'].update(synthetic_shadow(
+                entry['board'], entry['facts'], entry['terminal_shadow']['aa57']))
         self.final_snapshots.append(entry)
 
     def record_terminal_board_crop(self, screenshot: np.ndarray, source: int) -> None:

@@ -12,6 +12,10 @@ class AuctionSettingsFlyout(AppSettingFlyout):
     def _setup_ui(self, layout):
         self.cards = {
             'auto_actions': SwitchSettingCard(icon='', title='自动购买和出价', margins=self.card_margins),
+            'continuous': SwitchSettingCard(
+                icon='', title='持续循环', content='开启自动操作后忽略循环局数，按停止键结束（默认 F10）',
+                margins=self.card_margins,
+            ),
             'match_count': SpinBoxSettingCard(
                 icon='', title='循环局数', content='含当前局，1 局结束即停。多局需开启自动购买和出价',
                 minimum=1, maximum=99, step=1, margins=self.card_margins,

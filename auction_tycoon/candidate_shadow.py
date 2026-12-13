@@ -51,6 +51,41 @@ def calibrated_price(dist, catalog, baseline, board):
     return alternative_price(dist, catalog, baseline)
 
 
+# Ridge coefficients fitted to 122 archived boards, before the 1.2.39 live run.
+# Target is log(actual / previous prediction). See tools/audit_risk_adjustment.py.
+INTERCEPT = -0.3968406457216273
+COEFFICIENTS = (-.05577021, -.14652142, .14761784, .06358087, -.45745002,
+                .25147658, .42128114, -.00663903, .25782279, -.33623440, .47166917)
+
+
+def risk_features(dist, board, baseline):
+    known = max(1, sum(bool(j.grade) for j in board))
+    grades = [sum(j.grade == g for j in board) / known for g in 'CBASZ']
+    return [*grades, np.average(dist.projected, weights=dist.weights) / baseline,
+            np.average(dist.unseen_z_price, weights=dist.weights) / baseline,
+            len(board) - known, sum(j.cells == 1 for j in board) / len(board),
+            sum(j.cells == 4 for j in board) / len(board),
+            sum(j.grade == 'S' and j.cells == 1 for j in board) / known]
+
+
+def risk_adjusted_price(dist, catalog, baseline, board):
+    """Never compound discounts, raise a bid or replace a known total."""
+    prior = calibrated_price(dist, catalog, baseline, board)
+    if prior:
+        return prior
+    if (not isinstance(dist, ScenarioDistribution) or not board or not baseline or baseline < 1_000_000
+            or dist.whole_value is not None or not dist.sampled or dist.weights.sum() <= 0
+            or sum(j.grade == 'Z' for j in board) >= 2 or missing_z_display_floor(dist, catalog)):
+        return None
+    offset = INTERCEPT + np.dot(COEFFICIENTS, risk_features(dist, board, baseline))
+    if not np.isfinite(offset) or offset >= np.log(.97):
+        return None
+    prediction = max(int(dist.floor), round(baseline * np.exp(max(np.log(.80), offset))))
+    if prediction >= baseline:
+        return None
+    return dict(mode='risk_adjusted', prediction=prediction)
+
+
 def _estimate(dist, catalog, density=25000):
     if not isinstance(dist, ScenarioDistribution) or dist.whole_value is not None or not dist.sampled:
         return None

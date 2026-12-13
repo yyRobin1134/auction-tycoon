@@ -21,12 +21,13 @@ from zzz_od.application.zzz_application import ZApplication
 from .board import BoardItem, close_enclosed_dashed_items, read_board, revealed_target_item
 from .clue_policy import assess_clue, qualifies_for_final_bid_buffer, select_clue_plan
 from .config import AuctionConfig
-from .session import AuctionSession, read_research_next, research_page
+from .session import AuctionSession, expired_bid_button, read_research_next, research_page
 from .const import APP_ID, APP_NAME
 from .facts import (ALL_REVEAL_FIELDS, METRIC_NAMES, Fact, ParsedFact, clue_title_key, highest_value_reveal_fields,
                     is_highest_complete_clue, is_highest_shape_clue, is_highest_value_reveal_clue,
                     read_fact_details, read_facts, validate_fact)
-from .candidate_shadow import calibrated_price
+from .band_price import band_price, evidence_level
+from .residual_price import adjust, bid_signal
 from .hud import HudSnapshot, NullHud, create_hud, format_hud_amount
 from .item_priors import load_item_priors
 from .local_ai import LocalAiBundle, calibrated_display_prediction
@@ -192,12 +193,15 @@ class AuctionApp(ZApplication):
         target = getattr(self.auction_config, 'match_count', 1)
         if not self.limits.auto_actions or type(target) is not int or not 1 <= target <= 99:
             target = 1
+        if self.limits.auto_actions and getattr(self.auction_config, 'continuous', False) is True:
+            target = 0
         convert = self.limits.auto_actions and getattr(self.auction_config, 'convert_collectibles', False) is True
         self.session = AuctionSession(target, convert)
-        self.timeout_seconds = 420 * target + 120 * (target - 1 + int(convert))
+        self.timeout_seconds = self.session.timeout
         self._init_match()
 
     def _init_match(self) -> None:
+        self._expired_prompt = None
         self.previous: View | None = None
         self.last_phase = 'unknown'
         self.last_round_no: int | None = None
@@ -555,7 +559,7 @@ class AuctionApp(ZApplication):
             self.last_seen = monotonic()
             return self.round_wait('末局获拍，等待转换藏品', wait=0.4)
         self._init_match()
-        return self.round_wait(f'已完成 {session.completed}/{session.target} 局，等待下一局', wait=0.4)
+        return self.round_wait(f'已完成 {session.completed}/{session.target_label} 局，等待下一局', wait=0.4)
 
     @operation_node(name='读取拍卖盘面', is_start_node=True, mute=True, screenshot_before_round=False)
     def read_auction(self) -> OperationRoundResult:
@@ -619,6 +623,17 @@ class AuctionApp(ZApplication):
         text_map = self.ctx.ocr.run_ocr(screenshot, threshold=0.67)
         words = [Text(text, match.center.x, match.center.y)
                  for text, matches in text_map.items() for match in matches.arr]
+        expired = expired_bid_button(words)
+        previous_expired = getattr(self, '_expired_prompt', None)
+        self._expired_prompt = expired
+        if expired and self.limits.auto_actions:
+            self.final_anchors = None
+            self.previous = None
+            if (previous_expired and max(abs(a-b) for a, b in zip(previous_expired, expired)) <= 16
+                    and self.click(expired, captured_at)):
+                self._expired_prompt = None
+                log.info('竞拍条目已结束，关闭提示并重新读取盘面')
+            return self.round_wait('等待竞拍结束提示消失', wait=0.4)
         def read_highest() -> str:
             return self.ctx.ocr.run_ocr_single_line(screenshot[271:313, 1543:1710], threshold=0.80)
 
@@ -633,15 +648,15 @@ class AuctionApp(ZApplication):
         session = getattr(self, 'session', None)
         if session and session.target == 1 and session.convert and not session.finishing:
             session.playing = True
-        if session and (session.target > 1 or session.finishing) and not session.playing:
+        if session and (session.target != 1 or session.finishing) and not session.playing:
             if not session.finishing and (view.phase in ('buy', 'public', 'clue')
                                           or (not session.completed and view.phase == 'final')):
                 session.playing = True
                 session.candidate = None
-                log.info('拍卖循环：第 %d/%d 局', session.completed + 1, session.target)
+                log.info('拍卖循环：第 %d/%s 局', session.completed + 1, session.target_label)
             else:
                 if monotonic() - self.last_seen > 120:
-                    return self.round_fail(f'循环等待超时，已完成 {session.completed}/{session.target} 局，请检查大厅或藏品确认')
+                    return self.round_fail(f'循环等待超时，已完成 {session.completed}/{session.target_label} 局，请检查大厅或藏品确认')
                 if session.convert and view.phase == 'unknown' and session.last_action in ('', 'settled', '下一步'):
                     read_research_next(words, screenshot, self.ctx.ocr.run_ocr_single_line)
                 action = session.observe(words, view.phase, captured_at)
@@ -656,7 +671,7 @@ class AuctionApp(ZApplication):
                 if action and self.click(action[1], captured_at):
                     session.clicked(action[0], captured_at)
                     self.last_seen = monotonic()
-                    log.info('拍卖循环：%s，已完成 %d/%d 局', action[0], session.completed, session.target)
+                    log.info('拍卖循环：%s，已完成 %d/%s 局', action[0], session.completed, session.target_label)
                     if session.finishing and action[0] == '确认硬币到账':
                         return self.round_success('末局获拍，已确认竞拍硬币')
                     return self.round_wait(wait=1.2)
@@ -1248,7 +1263,8 @@ class AuctionApp(ZApplication):
         z_count = sum(item.grade == 'Z' for item in self.board)
         facts = len(self.known_facts)
         self.hud_valuation = HudSnapshot(
-            candidate_prediction=(self._candidate_forecast(display_estimate[1])
+            evidence_level=(evidence_level(self.board) if view.phase == 'final' else ''),
+            candidate_prediction=(self._candidate_forecast(display_estimate[1], view)
                                   if view.phase == 'final' and view.evidence.whole_total is None else None),
             prediction=display_estimate[1], raw_prediction=raw_forecast[1] if raw_forecast else estimate[1],
             r2_prediction=self._rival_display_r2_prediction if posterior is not None else display_prediction,
@@ -1958,15 +1974,34 @@ class AuctionApp(ZApplication):
             return None
         return ENTRY_FEE + max(view.spend, getattr(self, 'snipe_spend_floor', None) or 0)
 
-    def _candidate_forecast(self, baseline):
+    def _candidate_forecast(self, baseline, view=None):
         dist = getattr(self, 'scenario_dist', None)
         if dist is None:
             return None
         source, previous, value = getattr(self, '_candidate_cache', (None, None, None))
-        if source is not dist or previous != baseline:
-            result = calibrated_price(dist, self.catalog, baseline, self.board)
-            value = result['prediction'] if result else None
-            self._candidate_cache = (dist, baseline, value)
+        bounds = view.evidence.display_range if view else None
+        signal = bid_signal(getattr(getattr(self, 'recorder', None), 'rival_bids', ()),
+                            getattr(view, 'highest', None), getattr(view, 'leader_is_self', None),
+                            getattr(view, 'seconds', None))
+        key = (baseline, bounds, signal)
+        if source is not dist or previous != key:
+            try:
+                value = band_price(dist, self.catalog, baseline, self.board)
+            except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+                if not getattr(self, '_band_load_warned', False):
+                    log.warning('试算数据不可用，继续使用主预测', exc_info=True)
+                    self._band_load_warned = True
+                value = None
+            if value and view is not None:
+                try:
+                    value = adjust(value, self.board, dist, bounds, signal)
+                except (OSError, ValueError, KeyError, TypeError, ArithmeticError):
+                    if not getattr(self, '_residual_warned', False):
+                        log.warning('校正模型不可用，保留原试算', exc_info=True)
+                        self._residual_warned = True
+            if value == baseline:
+                value = None
+            self._candidate_cache = (dist, key, value)
         return value
 
     def _repeat_guard(self):

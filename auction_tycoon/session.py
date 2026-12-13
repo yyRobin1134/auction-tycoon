@@ -1,7 +1,17 @@
-"""Bounded auction sessions. Only act on repeated, unambiguous OCR observations."""
+"""Finite or continuous auction sessions. Only act on repeated, unambiguous OCR observations."""
 from dataclasses import dataclass
 
 from .screen import Text, clean
+
+
+def expired_bid_button(words):
+    message = ''.join(clean(w.value) for w in sorted(words, key=lambda w: w.x)
+                      if 580 <= w.x <= 1340 and 470 <= w.y <= 570)
+    if '竞拍条目已结束' not in message or '无法继续出价' not in message:
+        return None
+    buttons = [w.point for w in words if clean(w.value) in ('确定', '确认')
+               and 850 <= w.x <= 1070 and 590 <= w.y <= 670]
+    return buttons[0] if len(buttons) == 1 else None
 
 
 def research_page(text):
@@ -45,6 +55,16 @@ class AuctionSession:
     finishing: bool = False
     mismatch_count: int = 0
 
+    @property
+    def target_label(self):
+        return str(self.target) if self.target else '∞'
+
+    @property
+    def timeout(self):
+        if self.target == 0:
+            return -1
+        return 420 * self.target + 120 * (self.target - 1 + int(self.convert))
+
     def clicked(self, name, now):
         if name == '关闭客户端提示':
             self.mismatch_count += 1
@@ -61,7 +81,7 @@ class AuctionSession:
         self.clicked('settled', None)
         self.mismatch_count = 0
         self.finishing = self.completed == self.target and self.convert and won
-        return self.completed < self.target or self.finishing
+        return self.target == 0 or self.completed < self.target or self.finishing
 
     def observe(self, words, phase, now=None):
         action = self._action(words, phase)
@@ -78,7 +98,7 @@ class AuctionSession:
             return action
 
     def _action(self, words, phase):
-        if self.playing or (self.completed >= self.target and not self.finishing):
+        if self.playing or (self.target != 0 and self.completed >= self.target and not self.finishing):
             return None
         rows = [(clean(w.value), w.point) for w in words]
         text = ''.join(t for t, _ in rows)

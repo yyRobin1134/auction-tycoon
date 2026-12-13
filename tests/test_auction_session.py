@@ -4,6 +4,30 @@ from auction_tycoon.screen import Text
 
 
 class TestSession(unittest.TestCase):
+    def test_continuous_does_not_finish_at_99_or_after_win(self):
+        session = AuctionSession(0, True)
+        self.assertEqual(session.timeout, -1)
+        self.assertEqual(session.target_label, '∞')
+        for _ in range(101):
+            session.playing = True
+            self.assertTrue(session.finish(won=True))
+            self.assertFalse(session.finishing)
+            page = [Text('下一步', 960, 882)]
+            self.assertIsNone(session.observe(page, 'settlement'))
+            self.assertEqual(session.observe(page, 'settlement')[0], '下一步')
+        self.assertEqual(session.completed, 101)
+        self.assertEqual(AuctionSession(1).timeout, 420)
+        self.assertEqual(AuctionSession(99, True).timeout, 53460)
+
+    def test_expired_item_requires_specific_message_and_unique_button(self):
+        from auction_tycoon.session import expired_bid_button
+        msg = Text('该竞拍条目已结束，无法继续出价', 963, 525)
+        ok = Text('确定', 982, 628)
+        self.assertEqual(expired_bid_button([msg, ok]), ok.point)
+        self.assertIsNone(expired_bid_button([ok]))
+        self.assertIsNone(expired_bid_button([msg, ok, ok]))
+        self.assertIsNone(expired_bid_button([msg, Text('确认', 1600, 920)]))
+
     def test_three_games(self):
         s = AuctionSession(3)
         lobby = [Text('富豪场', 1200, 300), Text('开始拍卖', 1600, 930)]

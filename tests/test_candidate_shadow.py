@@ -63,6 +63,22 @@ class TestCandidate(unittest.TestCase):
                        side_effect=[[('x', 850000, 18, 27)], [('x', 850000, hits, 30)]]):
                 self.assertEqual(recognize_revealed(img, item) is not None, expected)
 
+    def test_risk_adjustment_is_bounded_and_never_stacks(self):
+        from auction_tycoon.candidate_shadow import risk_adjusted_price
+        cat = load_catalog()
+        item = BoardItem(0, 0, 1, 1, 1, 'C', None, ((0, 0),), True)
+        board = (item,)
+        dist = simulate_board_scenarios(board, (), cat)
+        with patch('auction_tycoon.candidate_shadow.INTERCEPT', -10):
+            self.assertEqual(risk_adjusted_price(dist, cat, 5000000, board)['prediction'], 4000000)
+            self.assertIsNone(risk_adjusted_price(replace(dist, whole_value=object()), cat, 5000000, board))
+            self.assertIsNone(risk_adjusted_price(dist, cat, 5000000, (replace(item, grade='Z'),)*2))
+            prior = dict(mode='discounted', prediction=4500000)
+            with patch('auction_tycoon.candidate_shadow.calibrated_price', return_value=prior):
+                self.assertEqual(risk_adjusted_price(dist, cat, 5000000, board), prior)
+        with patch('auction_tycoon.candidate_shadow.INTERCEPT', 10):
+            self.assertIsNone(risk_adjusted_price(dist, cat, 5000000, board))
+
     def test_hud_comparison_leaves_cap_alone(self):
         base = HudSnapshot(prediction=6000000, bid_cap=4000000, r2_used=True)
         lines = format_hud_lines(replace(base, candidate_prediction=5000000))
