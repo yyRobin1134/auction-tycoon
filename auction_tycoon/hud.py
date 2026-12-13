@@ -30,6 +30,7 @@ class HudSnapshot:
     clue_budget_left: int | float | None = None
     status_hint: str = ""
     r2_prediction: int | None = None
+    candidate_prediction: int | None = None
 
 
 def format_hud_amount(value: int | float | None) -> str:
@@ -53,7 +54,9 @@ def format_hud_lines(snapshot: HudSnapshot) -> tuple[str, ...]:
     title = f"拍卖大亨 · {snapshot.phase_label or '等待'}"
     title += f"  {count(snapshot.cells)}格 · {count(snapshot.z_count)}Z · {count(snapshot.facts_count)}线索"
     prediction = f"预测 {format_hud_amount(snapshot.prediction)}"
-    if snapshot.r2_used:
+    if snapshot.candidate_prediction is not None:
+        prediction += f"  试算 {format_hud_amount(snapshot.candidate_prediction)}"
+    elif snapshot.r2_used:
         prediction += f"  原{format_hud_amount(snapshot.raw_prediction)} · R2"
     risk = f"保守 {format_hud_amount(snapshot.low)}"
     risk += f" ~ {format_hud_amount(snapshot.upper)}｜限价 {format_hud_amount(snapshot.bid_cap)}"

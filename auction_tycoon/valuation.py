@@ -1175,6 +1175,81 @@ class ScenarioDistribution:
     complete_grades: frozenset[str] = frozenset()
 
 
+def locked_size_total(board, catalog, size, average, footprint):
+    """Infer a rounded subtotal only when no other matching rectangle can fit."""
+    items = [j for j in board if j.cells == size]
+    if not items or size <= 0 or average <= 0 or not all(j.outline_confirmed for j in items):
+        return None
+    shapes = {(r.width, r.height) for r in catalog if r.cells == size}
+    free = empty_board_mask(footprint)
+    if not shapes or any(placement_score(free, w, h) for w, h in shapes):
+        return None
+    occupied = set(footprint)
+    for item in board:
+        if item.cells is None:
+            rows = outline_candidates(item, catalog, occupied)
+            if not rows or any(r.cells == size for r in rows):
+                return None
+    # Reject inconsistent OCR, ambiguous rounded sums and expensive searches.
+    n = len(items)
+    target = average * n
+    sums = {0}
+    for item in items:
+        choices = {r.price for r in candidates(item, catalog)}
+        if item.exact_price is not None:
+            choices &= {item.exact_price}
+        if not choices or len(sums) * len(choices) > 16384:
+            return None
+        sums = {v + p for v in sums for p in choices if v + p <= target + n // 2}
+    feasible = [v for v in sums if 2 * abs(v - target) <= n]
+    return feasible[0] if len(feasible) == 1 else None
+
+
+def missing_z_display_floor(dist, catalog):
+    """Preserve the lower quartile when the clue requires multiple unlocated Z items."""
+    if not isinstance(dist, ScenarioDistribution) or dist.whole_value is not None or 'Z' in dist.absent_grades:
+        return None
+    metrics = next((m for scope, group, m, *_ in dist.groups if scope == 'grade' and group == 'Z'), {})
+    if set(metrics) != {'cells'} or 'Z' in dist.complete_grades:
+        return None
+    if any(not j.grade or (j.grade == 'Z' and not j.outline_confirmed) for j in dist.sampled):
+        return None
+    known = sum(j.cells or 0 for j in dist.sampled if j.grade == 'Z')
+    gap = metrics['cells'] - known
+    if not known or not 2 <= gap <= BOARD_CAPACITY - len(dist.visible_footprint):
+        return None
+    # Even allowing all categories and ignoring layout, can one item fill the gap?
+    sizes = {r.cells for r in catalog if r.grade == 'Z' and 0 < r.cells <= gap}
+    if gap in sizes or not any(gap - n in sizes for n in sizes):
+        return None
+    return weighted_percentile(dist.projected, dist.weights, .25)
+
+
+def repeat_price_guard(dist):
+    """Return display and bid ceilings for repeated, unresolved high-variance cohorts."""
+    if not isinstance(dist, ScenarioDistribution) or dist.whole_value is not None or not dist.sampled:
+        return None
+    groups = defaultdict(list)
+    for i, item in enumerate(dist.sampled):
+        if (item.category and item.outline_confirmed and item.cells and item.width and item.height
+                and item.exact_price is None):
+            groups[item.category, min(item.width, item.height), max(item.width, item.height)].append(i)
+    repeated = [idx for idx in groups.values() if len(idx) >= 2]
+    if not repeated or dist.weights.sum() <= 0:
+        return None
+    weights = dist.weights / dist.weights.sum()
+    projected_mean = float(weights @ dist.projected)
+    for idx in repeated:
+        prices = dist.corrected[:, idx]
+        spreads = np.sqrt(weights @ ((prices - weights @ prices) ** 2))
+        # Two or more volatile slots can dominate the entire error budget.
+        wide = spreads[spreads >= 0.8 * BID_STEP]
+        if len(wide) >= 2 and np.linalg.norm(wide) > 0.10 * projected_mean:
+            return (max(dist.floor, weighted_percentile(dist.projected, weights, .25)),
+                    max(dist.floor, weighted_percentile(dist.supported, weights, .05)))
+    return None
+
+
 def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, ...],
                              catalog: tuple[Collectible, ...], *,
                              item_priors: ItemPriors | None = None) -> ScenarioDistribution:
@@ -1317,6 +1392,9 @@ def simulate_board_scenarios(board: tuple['BoardItem', ...], facts: tuple[Fact, 
         if 'cells' in metrics:
             penalties += np.maximum(area - metrics['cells'], 0) * 0.65
         amount = known_scope_amount(metrics)
+        if (scope == 'size' and set(metrics) == {'per_item'} and len(sampled) == len(board)
+                and len(visible_footprint) == sum(len(item.visible_cells) for item in board)):
+            amount = locked_size_total(board, catalog, int(group), metrics['per_item'], visible_footprint)
         if amount is not None and np.any((prices * mask * fixed).sum(axis=1) > amount):
             # A conflicting subtotal cannot reduce confirmed individual prices.
             amount = None

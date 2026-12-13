@@ -26,6 +26,7 @@ from .const import APP_ID, APP_NAME
 from .facts import (ALL_REVEAL_FIELDS, METRIC_NAMES, Fact, ParsedFact, clue_title_key, highest_value_reveal_fields,
                     is_highest_complete_clue, is_highest_shape_clue, is_highest_value_reveal_clue,
                     read_fact_details, read_facts, validate_fact)
+from .candidate_shadow import calibrated_price
 from .hud import HudSnapshot, NullHud, create_hud, format_hud_amount
 from .item_priors import load_item_priors
 from .local_ai import LocalAiBundle, calibrated_display_prediction
@@ -40,7 +41,8 @@ from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, SNIPE_MIN_PROFIT, ST
                        should_trigger_snipe)
 from .valuation import (EARLY_RIVAL_SIGNAL_MIN_BID, RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution,
                         estimate_board, highest_outline_candidates, highest_value_candidates, load_catalog,
-                        possible_highest_grades, rival_display_estimate, simulate_board_scenarios,
+                        missing_z_display_floor, possible_highest_grades, repeat_price_guard, rival_display_estimate,
+                        simulate_board_scenarios,
                         summarize_distribution)
 
 
@@ -261,6 +263,7 @@ class AuctionApp(ZApplication):
         self.board_value: BoardValue | None = None
         self.report_forecast: tuple[ScenarioDistribution, BoardValue, ScenarioDistribution] | None = None
         self.scenario_dist: ScenarioDistribution | None = None
+        self._candidate_cache = (None, None, None)
         self.rival_highest: int | None = None
         self.last_rival_raise_at = 0.0
         self.reweighted_rival_highest: int | None = None
@@ -1232,12 +1235,21 @@ class AuctionApp(ZApplication):
         )
         display_estimate = (estimate[0], max(estimate[0], display_prediction
                                              if display_prediction is not None else estimate[1]))
+        if view.phase == 'final' and view.evidence.whole_total is None:
+            guard = self._repeat_guard()
+            if guard:
+                display_estimate = (estimate[0], max(estimate[0], min(display_estimate[1], guard[0])))
+            elif (z_floor := missing_z_display_floor(getattr(self, 'scenario_dist', None), self.catalog)):
+                display_estimate = (estimate[0], max(display_estimate[1], z_floor))
         upper = (self._rival_display_upper if posterior is not None
                  else max(display_estimate[1], forecast_board.upper or 0))
+        upper = max(upper or 0, display_estimate[1])
         raw_forecast = forecast_evidence.estimate()
         z_count = sum(item.grade == 'Z' for item in self.board)
         facts = len(self.known_facts)
         self.hud_valuation = HudSnapshot(
+            candidate_prediction=(self._candidate_forecast(display_estimate[1])
+                                  if view.phase == 'final' and view.evidence.whole_total is None else None),
             prediction=display_estimate[1], raw_prediction=raw_forecast[1] if raw_forecast else estimate[1],
             r2_prediction=self._rival_display_r2_prediction if posterior is not None else display_prediction,
             r2_used=calibrated, low=estimate[0], upper=upper, cells=board.cells, z_count=z_count, facts_count=facts,
@@ -1946,8 +1958,30 @@ class AuctionApp(ZApplication):
             return None
         return ENTRY_FEE + max(view.spend, getattr(self, 'snipe_spend_floor', None) or 0)
 
+    def _candidate_forecast(self, baseline):
+        dist = getattr(self, 'scenario_dist', None)
+        if dist is None:
+            return None
+        source, previous, value = getattr(self, '_candidate_cache', (None, None, None))
+        if source is not dist or previous != baseline:
+            result = calibrated_price(dist, self.catalog, baseline, self.board)
+            value = result['prediction'] if result else None
+            self._candidate_cache = (dist, baseline, value)
+        return value
+
+    def _repeat_guard(self):
+        dist = getattr(self, 'scenario_dist', None)
+        cache = getattr(self, '_repeat_cache', None)
+        if cache is None or cache[0] is not dist:
+            self._repeat_cache = (dist, repeat_price_guard(dist))
+        return self._repeat_cache[1]
+
     def _effective_final_cap(self, view: View, spend: int | None) -> int | None:
         cap = self._final_bid_cap(view.evidence, spend, view.balance)
+        if cap and spend is not None and view.evidence.whole_total is None:
+            guard = self._repeat_guard()
+            if guard:
+                cap = min(cap, max(0, guard[1] - max(ENTRY_FEE, spend) - self.limits.profit))
         snipe_cap = getattr(self, 'snipe_bid_cap', None)
         return min(cap, snipe_cap) if cap is not None and snipe_cap is not None else cap
 

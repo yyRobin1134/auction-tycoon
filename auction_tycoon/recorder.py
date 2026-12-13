@@ -444,6 +444,8 @@ class MatchRecorder:
             'facts': [asdict(fact) for fact in known_facts],
         }
         entry['terminal_shadow'] = shadow_prediction(entry) if view.evidence.whole_total is None else None
+        if entry['terminal_shadow'] and getattr(hud, 'candidate_prediction', None) is not None:
+            entry['terminal_shadow']['aa54'] = hud.candidate_prediction
         self.final_snapshots.append(entry)
 
     def record_terminal_board_crop(self, screenshot: np.ndarray, source: int) -> None:

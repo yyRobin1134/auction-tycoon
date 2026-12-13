@@ -311,7 +311,7 @@ def has_z_artwork(crop: np.ndarray, width: int, height: int, *, extra_atlas: Inc
 
 
 def recognize_revealed(
-    image: np.ndarray, item: 'BoardItem', *, extra_atlas: IncrementalAtlas | None = None, embedder=None,
+    image: np.ndarray, item: 'BoardItem', *, multiscale: bool = True, extra_atlas: IncrementalAtlas | None = None, embedder=None,
 ) -> RevealedMatch | None:
     """Recognize a complete board item from a normalized RGB client image.
 
@@ -365,6 +365,7 @@ def recognize_revealed(
         candidate = (support, total)
         if candidate > scores.get(key, (0, 0)):
             scores[key] = candidate
+    fallback = None
     if scores:
         ordered = sorted(scores.items(), key=lambda pair: pair[1], reverse=True)
         (category, price), (support, total) = ordered[0]
@@ -372,6 +373,24 @@ def recognize_revealed(
         if (support >= 10 and support / total >= .72 and support >= 2.1 * rival
                 and support - rival >= 5 and (item.category is None or item.category == category)):
             return RevealedMatch(price, category, item.grade, support / total)
+        # Small revealed artwork may have too few native SIFT locations.
+        # Recheck the same identity at a different scale, never a category icon.
+        eligible = (item.grade in ('A', 'B', 'C') and support >= 8 and support / total >= .55)
+        if item.grade == 'S':
+            eligible = support >= 15 and support / total >= .60 and support >= 3 * rival
+        if (multiscale and eligible
+                and support >= 2.1 * rival and support - rival >= 5
+                and (item.category is None or item.category == category)):
+            enlarged = cv2.resize(crop, None, fx=1.5, fy=1.5, interpolation=cv2.INTER_LINEAR)
+            second = sorted(_atlas_matches(enlarged, item.grade, item.width, item.height,
+                                          min_features=10, min_matches=3), key=lambda r: -r[2])
+            if second and second[0][:2] == (category, price):
+                hits, count = second[0][2:]
+                competing = max((r[2] for r in second if r[:2] != (category, price)), default=0)
+                strong = hits >= 20 and hits / count >= .60 and hits >= 3 * competing
+                if (hits >= 12 and hits >= 2.1 * competing and hits - competing >= 5
+                        and hits / count >= .50 and (item.grade != 'S' or strong)):
+                    fallback = RevealedMatch(price, category, item.grade, min(support / total, hits / count))
     if embedder is not None:
         # 带亮边的 Z 级实物裁掉外圈 6px 发光框，与图鉴卡一致聚焦中心图案本体。
         emb_crop = crop[6:-6, 6:-6] if (item.grade == 'Z' and bright_edge and min(crop.shape[:2]) > 36) else crop
@@ -379,4 +398,4 @@ def recognize_revealed(
                                   min_similarity=0.84, min_margin=0.20)
         if emb is not None:
             return RevealedMatch(emb.price, emb.category, emb.grade, emb.similarity)
-    return None
+    return fallback
