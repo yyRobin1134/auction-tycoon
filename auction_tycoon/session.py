@@ -12,16 +12,24 @@ def research_page(text):
 def read_research_next(words, image, read_line):
     """Full-screen OCR sometimes misses the white label beside the green check."""
     text = ''.join(clean(w.value) for w in words)
-    if not research_page(text) or '下一步' in text:
+    if not research_page(text) or any(clean(w.value) == '下一步' and w.x >= 960 and w.y >= 720
+                                      for w in words):
         return
     anchors = [w for w in words if clean(w.value) == '前往仓库' and 600 < w.x < 900 and w.y >= 720]
     if len(anchors) != 1:
         return
     anchor = anchors[0]
-    x, y = anchor.x + 450, anchor.y
-    label = read_line(image[y-32:y+32, x-85:x+85], threshold=0.5)
-    if clean(label or '') == '下一步':
-        words.append(Text('下一步', x, y))
+    # Mirror the left label about the 1080p screen center. Icon spacing
+    # shifts the text midpoint slightly right of the button pair's center.
+    y = anchor.y
+    mirrored = image.shape[1] - anchor.x + 20
+    legacy = anchor.x + 450
+    centers = (legacy,) if abs(mirrored - legacy) <= 12 else (mirrored, legacy)
+    for x in centers:
+        label = read_line(image[y-32:y+32, x-85:x+85], threshold=0.5)
+        if clean(label or '') == '下一步':
+            words.append(Text('下一步', x, y))
+            return
 
 
 @dataclass
@@ -86,7 +94,8 @@ class AuctionSession:
             return None
         if phase != 'unknown' or any(x in text for x in ('不足', '购买', '充值', '退出游戏')):
             return None
-        if '客户端' in text and '不一致' in text:
+        room_mismatch = '房间出现问题' in text and '双端不一致' in text
+        if room_mismatch or ('客户端' in text and '不一致' in text):
             if self.finishing or any(x in text for x in ('重启', '退出', '更新', '重新登录')):
                 return None
             ok = button('关闭客户端提示', ('确定', '确认', '知道了', '关闭'), 400)

@@ -21,7 +21,7 @@ from zzz_od.application.zzz_application import ZApplication
 from .board import BoardItem, close_enclosed_dashed_items, read_board, revealed_target_item
 from .clue_policy import assess_clue, qualifies_for_final_bid_buffer, select_clue_plan
 from .config import AuctionConfig
-from .session import AuctionSession, read_research_next
+from .session import AuctionSession, read_research_next, research_page
 from .const import APP_ID, APP_NAME
 from .facts import (ALL_REVEAL_FIELDS, METRIC_NAMES, Fact, ParsedFact, clue_title_key, highest_value_reveal_fields,
                     is_highest_complete_clue, is_highest_shape_clue, is_highest_value_reveal_clue,
@@ -642,6 +642,12 @@ class AuctionApp(ZApplication):
                 if session.convert and view.phase == 'unknown' and session.last_action in ('', 'settled', '下一步'):
                     read_research_next(words, screenshot, self.ctx.ocr.run_ocr_single_line)
                 action = session.observe(words, view.phase, captured_at)
+                if session.last_action == '下一步' and monotonic() - self.last_seen > 4 and not action:
+                    if monotonic() - getattr(self, '_recovery_log_at', 0) > 10:
+                        self._recovery_log_at = monotonic()
+                        log.info('获拍回收等待：自动转换=%s，画面=%s，研究站=%s，候选=%s，识别耗时=%.2f秒',
+                                 session.convert, view.phase, research_page(''.join(w.value for w in words)),
+                                 session.candidate, monotonic() - captured_at)
                 if action and action[0] == '关闭客户端提示' and session.mismatch_count >= 2:
                     return self.round_fail('客户端连续不一致，请检查游戏版本后再匹配')
                 if action and self.click(action[1], captured_at):
@@ -651,6 +657,9 @@ class AuctionApp(ZApplication):
                     if session.finishing and action[0] == '确认硬币到账':
                         return self.round_success('末局获拍，已确认竞拍硬币')
                     return self.round_wait(wait=1.2)
+                if action and action[0] == '转换' and monotonic() - getattr(self, '_recovery_log_at', 0) > 10:
+                    self._recovery_log_at = monotonic()
+                    log.info('获拍转换点击未执行：按钮=%s，截图距今=%.2f秒', action[1], monotonic() - captured_at)
                 return self.round_wait('等待富豪场大厅或下一局，获拍后请检查藏品确认', wait=0.35)
         previous, self.previous = self.previous, view
         if view.phase == 'settlement':

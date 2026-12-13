@@ -133,6 +133,23 @@ class TestRejectedMatch(unittest.TestCase):
         self.assertEqual(self.s.completed, 1)
 
 class TestResearchPage(unittest.TestCase):
+    def test_compact_pair_when_full_screen_ocr_misses_next(self):
+        import numpy as np
+        from auction_tycoon.session import read_research_next
+        words = [Text('未选择的物品也转化为竞拍硬币', 1202, 396),
+                 Text('放入研究站仓库', 680, 458), Text('前往仓库', 826, 905),
+                 Text('拍卖循环：下一步', 174, 901)]
+        image = np.zeros((1080, 1920), dtype=np.uint8)
+        image[905, 1131] = 1
+        read_research_next(words, image, lambda roi, threshold: '下一步' if roi.any() else '')
+        s = AuctionSession(99, True, 6, last_action='下一步')
+        self.assertIsNone(s.observe(words, 'unknown'))
+        action, (x, y) = s.observe(words, 'unknown')
+        self.assertEqual(action, '转换')
+        self.assertLess(abs(x - 1131), 25)
+        self.assertEqual(y, 905)
+        self.assertEqual(s.completed, 6)
+
     def test_research_next_requires_verified_label_and_opt_in(self):
         import numpy as np
         from auction_tycoon.session import read_research_next
@@ -168,6 +185,12 @@ class TestCoinReward(unittest.TestCase):
         self.assertEqual(s.completed, 3)
 
 class TestIssue2(unittest.TestCase):
+    def test_room_mismatch_after_ready(self):
+        session = AuctionSession(99, True, 7, last_action='准备')
+        words = [Text('房间出现问题，双端不一致', 960, 445), Text('确定', 980, 580)]
+        self.assertIsNone(session.observe(words, 'unknown'))
+        self.assertEqual(session.observe(words, 'unknown'), ('关闭客户端提示', (980, 580)))
+
     def test_client_mismatch_recovers_without_spending_game(self):
         s = AuctionSession(30, completed=7, last_action='准备')
         for text in ('客户端不一致', '客户端版本不一致'):
