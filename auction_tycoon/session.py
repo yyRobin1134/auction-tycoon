@@ -5,7 +5,8 @@ from .screen import Text, clean
 
 
 def research_page(text):
-    return '研究站' in text and '选择物品' in text and '竞拍硬币' in text
+    return ('研究站' in text and '竞拍硬币' in text
+            and ('选择物品' in text or ('前往仓库' in text and '未选择' in text)))
 
 
 def read_research_next(words, image, read_line):
@@ -33,20 +34,26 @@ class AuctionSession:
     candidate: tuple | None = None
     clicked_at: float | None = None
     requeued: bool = False
+    finishing: bool = False
+    mismatch_count: int = 0
 
     def clicked(self, name, now):
+        if name == '关闭客户端提示':
+            self.mismatch_count += 1
         self.last_action = name
         self.clicked_at = now
         self.candidate = None
         self.requeued = False
 
-    def finish(self):
+    def finish(self, won=False):
         if not self.playing:
             return False
         self.completed += 1
         self.playing = False
         self.clicked('settled', None)
-        return self.completed < self.target
+        self.mismatch_count = 0
+        self.finishing = self.completed == self.target and self.convert and won
+        return self.completed < self.target or self.finishing
 
     def observe(self, words, phase, now=None):
         action = self._action(words, phase)
@@ -63,7 +70,7 @@ class AuctionSession:
             return action
 
     def _action(self, words, phase):
-        if self.playing or self.completed >= self.target:
+        if self.playing or (self.completed >= self.target and not self.finishing):
             return None
         rows = [(clean(w.value), w.point) for w in words]
         text = ''.join(t for t, _ in rows)
@@ -79,7 +86,14 @@ class AuctionSession:
             return None
         if phase != 'unknown' or any(x in text for x in ('不足', '购买', '充值', '退出游戏')):
             return None
-        if self.convert and self.last_action in ('转换', '确认转换', '下一步', ''):
+        if '客户端' in text and '不一致' in text:
+            if self.finishing or any(x in text for x in ('重启', '退出', '更新', '重新登录')):
+                return None
+            ok = button('关闭客户端提示', ('确定', '确认', '知道了', '关闭'), 400)
+            if ok and 500 <= ok[1][0] <= 1420 and ok[1][1] <= 900:
+                return ok
+            return None
+        if self.convert and self.last_action in ('转换', '确认转换', '下一步', 'settled', ''):
             coins = [p for t, p in rows if t == '竞拍硬币']
             if len(coins) == 1:
                 x, y = coins[0]
@@ -100,7 +114,9 @@ class AuctionSession:
                 return button('确认转换' if self.last_action == '转换' else '转换',
                               ('确认', '确定', '确认转换', '确认出售', '全部转换', '下一步'))
             return None
-        joined = self.last_action in ('匹配', '开始', '确认入场', '准备', '重新匹配', '关闭匹配提示')
+        if self.finishing:
+            return None
+        joined = self.last_action in ('匹配', '开始', '确认入场', '准备', '重新匹配', '关闭匹配提示', '关闭客户端提示')
         if joined:
             retry = button('重新匹配', ('重新匹配', '再次匹配', '继续匹配'), 400)
             if retry:

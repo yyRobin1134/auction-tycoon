@@ -190,8 +190,9 @@ class AuctionApp(ZApplication):
         target = getattr(self.auction_config, 'match_count', 1)
         if not self.limits.auto_actions or type(target) is not int or not 1 <= target <= 99:
             target = 1
-        self.session = AuctionSession(target, getattr(self.auction_config, 'convert_collectibles', False) is True)
-        self.timeout_seconds = 420 * target + 120 * (target - 1)
+        convert = self.limits.auto_actions and getattr(self.auction_config, 'convert_collectibles', False) is True
+        self.session = AuctionSession(target, convert)
+        self.timeout_seconds = 420 * target + 120 * (target - 1 + int(convert))
         self._init_match()
 
     def _init_match(self) -> None:
@@ -541,6 +542,18 @@ class AuctionApp(ZApplication):
                      final_summary.total_cells, dict(final_summary.grade_counts).get('Z', 0),
                      '一致' if final_summary.reconciled else '未一致', final_summary.residual, data_dir)
 
+    def _finish_match(self, words, screenshot, summary):
+        self._finalize_settlement(words, screenshot, summary)
+        session = getattr(self, 'session', None)
+        if not session or not session.finish(won=summary.outcome == 'won'):
+            return self.round_success('拍卖结束，请查看结算')
+        if session.finishing:
+            self.settlement_last = None
+            self.last_seen = monotonic()
+            return self.round_wait('末局获拍，等待转换藏品', wait=0.4)
+        self._init_match()
+        return self.round_wait(f'已完成 {session.completed}/{session.target} 局，等待下一局', wait=0.4)
+
     @operation_node(name='读取拍卖盘面', is_start_node=True, mute=True, screenshot_before_round=False)
     def read_auction(self) -> OperationRoundResult:
         controller = self.ctx.controller
@@ -615,8 +628,11 @@ class AuctionApp(ZApplication):
         view = read_view(words, screenshot, read_highest, read_timer, read_spend,
                          expecting_snipe=getattr(self, 'snipe_pending', None) is not None)
         session = getattr(self, 'session', None)
-        if session and session.target > 1 and not session.playing:
-            if view.phase in ('buy', 'public', 'clue') or (not session.completed and view.phase == 'final'):
+        if session and session.target == 1 and session.convert and not session.finishing:
+            session.playing = True
+        if session and (session.target > 1 or session.finishing) and not session.playing:
+            if not session.finishing and (view.phase in ('buy', 'public', 'clue')
+                                          or (not session.completed and view.phase == 'final')):
                 session.playing = True
                 session.candidate = None
                 log.info('拍卖循环：第 %d/%d 局', session.completed + 1, session.target)
@@ -626,10 +642,14 @@ class AuctionApp(ZApplication):
                 if session.convert and view.phase == 'unknown' and session.last_action in ('', 'settled', '下一步'):
                     read_research_next(words, screenshot, self.ctx.ocr.run_ocr_single_line)
                 action = session.observe(words, view.phase, captured_at)
+                if action and action[0] == '关闭客户端提示' and session.mismatch_count >= 2:
+                    return self.round_fail('客户端连续不一致，请检查游戏版本后再匹配')
                 if action and self.click(action[1], captured_at):
                     session.clicked(action[0], captured_at)
                     self.last_seen = monotonic()
                     log.info('拍卖循环：%s，已完成 %d/%d 局', action[0], session.completed, session.target)
+                    if session.finishing and action[0] == '确认硬币到账':
+                        return self.round_success('末局获拍，已确认竞拍硬币')
                     return self.round_wait(wait=1.2)
                 return self.round_wait('等待富豪场大厅或下一局，获拍后请检查藏品确认', wait=0.35)
         previous, self.previous = self.previous, view
@@ -659,20 +679,12 @@ class AuctionApp(ZApplication):
             elapsed = now - self.settlement_started
             idle = now - (getattr(self, 'settlement_activity_at', None) or self.settlement_started)
             if stable or elapsed > 35.0 or idle > 18.0:
-                self._finalize_settlement(words, screenshot, summary)
-                if session and session.target > 1 and session.finish():
-                    self._init_match()
-                    return self.round_wait(f'已完成 {session.completed}/{session.target} 局，等待下一局', wait=0.4)
-                return self.round_success('拍卖结束，请查看结算')
+                return self._finish_match(words, screenshot, summary)
             return self.round_wait('等待结算画面完全揭晓', wait=0.4)
         if self.settlement_last is not None:
             self.final_anchors = None
             prev_summary, prev_words, prev_img = self.settlement_last
-            self._finalize_settlement(prev_words, prev_img, prev_summary)
-            if session and session.target > 1 and session.finish():
-                self._init_match()
-                return self.round_wait(f'已完成 {session.completed}/{session.target} 局，等待下一局', wait=0.4)
-            return self.round_success('拍卖结束，请查看结算')
+            return self._finish_match(prev_words, prev_img, prev_summary)
         if view.snipe_modal:
             self.last_seen = captured_at
             self.final_anchors = None

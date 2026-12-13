@@ -17,7 +17,7 @@ class AuctionSettingsFlyout(AppSettingFlyout):
                 minimum=1, maximum=99, step=1, margins=self.card_margins,
             ),
             'convert_collectibles': SwitchSettingCard(
-                icon='', title='循环时自动转换藏品', content='获拍后不保留藏品，关闭时由你手动处理',
+                icon='', title='获拍后自动转换藏品', content='获拍后不保留藏品，关闭时由你手动处理',
                 margins=self.card_margins,
             ),
             'auto_snipe': SwitchSettingCard(

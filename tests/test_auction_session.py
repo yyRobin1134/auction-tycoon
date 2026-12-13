@@ -166,3 +166,42 @@ class TestCoinReward(unittest.TestCase):
         s.observe(lobby, 'unknown')
         self.assertEqual(s.observe(lobby, 'unknown')[0], '匹配')
         self.assertEqual(s.completed, 3)
+
+class TestIssue2(unittest.TestCase):
+    def test_client_mismatch_recovers_without_spending_game(self):
+        s = AuctionSession(30, completed=7, last_action='准备')
+        for text in ('客户端不一致', '客户端版本不一致'):
+            words = [Text(text, 950, 420), Text('确认', 955, 690)]
+            self.assertIsNone(s.observe(words, 'unknown'))
+            action = s.observe(words, 'unknown')
+            self.assertEqual(action, ('关闭客户端提示', (955, 690)))
+            s.clicked(action[0], 1)
+            self.assertIsNone(s.observe(words, 'unknown'))
+            lobby = [Text('富豪场', 900, 200), Text('匹配', 1520, 820)]
+            s.observe(lobby, 'unknown')
+            s.clicked(s.observe(lobby, 'unknown')[0], 3)
+        self.assertEqual((s.completed, s.mismatch_count), (7, 2))
+        for text in ('客户端不一致，请重启', '客户端不一致，需要更新', '确认购买'):
+            words = [Text(text, 950, 420), Text('确认', 955, 690)]
+            for _ in range(2):
+                self.assertIsNone(s.observe(words, 'unknown'))
+
+    def test_last_win_conversion_never_starts_another_game(self):
+        for count in (1, 30):
+            s = AuctionSession(count, True, count - 1, playing=True)
+            self.assertTrue(s.finish(won=True))
+            self.assertTrue(s.finishing)
+            for phase, words, name in [
+                ('settlement', [Text('下一步', 960, 880)], '下一步'),
+                ('unknown', [Text('研究站 未选择的物品转化为竞拍硬币', 900, 210),
+                             Text('前往仓库', 742, 909), Text('下一步', 1192, 909)], '转换'),
+                ('unknown', [Text('获得', 674, 307), Text('竞拍硬币', 675, 618),
+                             Text('确认', 699, 774)], '确认硬币到账')]:
+                self.assertIsNone(s.observe(words, phase))
+                self.assertEqual(s.observe(words, phase)[0], name)
+                s.clicked(name, 1)
+            for _ in range(2):
+                self.assertIsNone(s.observe([Text('富豪场', 900, 200), Text('匹配', 1500, 900)], 'unknown'))
+            self.assertEqual(s.completed, count)
+        self.assertFalse(AuctionSession(1, False, playing=True).finish(won=True))
+        self.assertFalse(AuctionSession(1, True, playing=True).finish(won=False))
