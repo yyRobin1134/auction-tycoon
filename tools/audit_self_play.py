@@ -42,11 +42,28 @@ def main():
             report[str(seed)] = evaluate_arena(play.values,est,play.costs,model['policy'],
                                                 seed+1,openings,play.snipers)
     live = []
+    spatial = {'terminal': [], 'before_bid': []}
     for r in later:
         t = json.loads((args.data/'matches'/(r['stamp']+'.json')).read_bytes())
         shadow = t['final_snapshots'][-1].get('terminal_shadow') or {}
         if shadow.get('aa57') and shadow.get('aa58'):
             live.append(dict(r,base=shadow['aa57'],new=shadow['aa58']))
+        if r['stamp'] > '20261214_104811':
+            frames = t['final_snapshots']
+            prior = next((f for f in reversed(frames) if f.get('own_clicks_before') == 0), None)
+            for label, frame in [('terminal', frames[-1]), ('before_bid', prior if t.get('our_bids') else None)]:
+                trial = (frame or {}).get('terminal_shadow') or {}
+                if trial.get('aa57') and trial.get('aa60'):
+                    spatial[label].append(dict(r, board=frame['board'], facts=frame['facts'],
+                                               base=trial['aa57'], new=trial['aa60']))
+    report['spatial_live'] = {}
+    for label, cohort in spatial.items():
+        if cohort:
+            x, actual = arrays(cohort)
+            base, new = (np.array([r[k] for r in cohort]) for k in ('base', 'new'))
+            report['spatial_live'][label] = {k: paired(actual[m], base[m], new[m])
+                                             for k, m in groups(x).items() if m.any()}
+        print(label, len(cohort), 'aa60 live pairs')
     report['paired_live_games'] = len(live)
     if live:
         x,actual = arrays(live)

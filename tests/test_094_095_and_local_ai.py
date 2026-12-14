@@ -115,6 +115,28 @@ def _0857_final_board_and_facts() -> tuple[tuple[BoardItem, ...], tuple[Fact, ..
 
 
 class Test094095AndLocalAi(unittest.TestCase):
+    def test_auto_panel_close_rechecks_and_expires(self):
+        from unittest.mock import Mock
+        from auction_tycoon.screen import View
+        for kind in ('candidate_panel', 'clue_panel'):
+            app = object.__new__(AuctionApp)
+            app.click = Mock(return_value=True)
+            panel = View('unknown', Evidence(), detail_close=(1773, 64), **{kind: True})
+            def close(frame, now, opening=False):
+                app._board_frame_sequence = frame
+                return app._close_auto_panel(panel, now, opening=opening)
+            self.assertFalse(close(1, 0))
+            self.assertTrue(close(2, 1, True))
+            self.assertFalse(close(3, 1.2))
+            self.assertFalse(close(5, 3))
+            self.assertTrue(close(6, 3.3))
+            self.assertTrue(close(7, 5))
+            self.assertFalse(close(8, 7))
+            self.assertEqual(app.click.call_count, 3)
+            self.assertTrue(close(9, 8, True))
+            self.assertFalse(close(10, 17))
+            self.assertFalse(close(11, 18))
+
     @classmethod
     def setUpClass(cls) -> None:
         cls.catalog = load_catalog()

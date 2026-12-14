@@ -104,6 +104,14 @@ class Test1217Hud(unittest.TestCase):
             self.assertEqual((handle, snapshot.phase_label, snapshot.bid_cap, snapshot.remaining_bids),
                              (101, '终拍 8s', 3_300_000, 5))
             self.assertEqual(snapshot.prediction, 5_000_000)
+            app.recorder.final_snapshots.append(dict(highest=view.highest,
+                                                     terminal_shadow=dict(aa57=5_000_000, aa60=5_300_000)))
+            app._publish_hud(view)
+            trial = app.hud.update.call_args.args[0]
+            self.assertEqual((trial.prediction, trial.candidate_prediction, trial.bid_cap),
+                             (5_000_000, 5_300_000, 3_300_000))
+            self.assertIsNone(app.hud_valuation.candidate_prediction)
+            app.recorder.final_snapshots.clear()
 
             parent = type(app).__bases__[0]
             with patch.object(parent, 'handle_pause', create=True), patch.object(parent, 'handle_resume', create=True), \

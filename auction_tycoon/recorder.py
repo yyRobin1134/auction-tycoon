@@ -15,6 +15,7 @@ from .facts import Fact
 from .hud import HudSnapshot
 from .terminal_shadow import shadow_prediction
 from .synthetic_shadow import shadow as synthetic_shadow
+from .spatial_price import shadow as spatial_shadow
 from .record_version import version_fields
 from .screen import ClueCard, View
 from .settlement import SettlementSummary
@@ -450,6 +451,9 @@ class MatchRecorder:
             entry['terminal_shadow']['evidence_level'] = hud.evidence_level
             entry['terminal_shadow'].update(synthetic_shadow(
                 entry['board'], entry['facts'], entry['terminal_shadow']['aa57']))
+            entry['terminal_shadow'].update(spatial_shadow(
+                entry['board'], entry['facts'], entry['terminal_shadow']['aa57'], rival_max,
+                self.fact_display_precision, screen_sequence))
         self.final_snapshots.append(entry)
 
     def record_terminal_board_crop(self, screenshot: np.ndarray, source: int) -> None:

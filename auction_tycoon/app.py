@@ -283,6 +283,7 @@ class AuctionApp(ZApplication):
         self.last_clue_options: tuple | None = None
         self.pending_clue_options: tuple | None = None
         self.clue_scan: tuple[float, int] | None = None
+        self._panel_close = None
         self.scanned_clues: set[tuple] = set()
         self.continued_phases: set[tuple[str, int]] = set()
         pack = Path(__file__).parent
@@ -357,6 +358,14 @@ class AuctionApp(ZApplication):
                 final = view.phase == 'final'
                 if final:
                     label = f'终拍 {view.seconds}s' if view.seconds is not None else '终拍'
+                    frames = getattr(getattr(self, 'recorder', None), 'final_snapshots', ())
+                    if frames and view.evidence.whole_total is None:
+                        latest = frames[-1]
+                        trial = latest.get('terminal_shadow') or {}
+                        if (trial.get('aa60') and latest.get('highest') == view.highest
+                                and trial.get('aa57') == (valuation.candidate_prediction or valuation.prediction)):
+                            # Display only. Keep the recorder's original paired baseline and bid caps.
+                            valuation = replace(valuation, candidate_prediction=trial['aa60'])
                 elif view.phase == 'settlement':
                     label = '结算'
                 else:
@@ -645,6 +654,8 @@ class AuctionApp(ZApplication):
 
         view = read_view(words, screenshot, read_highest, read_timer, read_spend,
                          expecting_snipe=getattr(self, 'snipe_pending', None) is not None)
+        if not (view.clue_panel or view.candidate_panel) and view.phase != 'unknown':
+            self._panel_close = None
         session = getattr(self, 'session', None)
         if session and session.target == 1 and session.convert and not session.finishing:
             session.playing = True
@@ -657,8 +668,10 @@ class AuctionApp(ZApplication):
             else:
                 if monotonic() - self.last_seen > 120:
                     return self.round_fail(f'循环等待超时，已完成 {session.completed}/{session.target_label} 局，请检查大厅或藏品确认')
-                if session.convert and view.phase == 'unknown' and session.last_action in ('', 'settled', '下一步'):
+                if session.convert and view.phase == 'unknown' and session.last_action in ('', 'settled', '下一步', '转换'):
                     read_research_next(words, screenshot, self.ctx.ocr.run_ocr_single_line)
+                if session.returned_to_lobby(words, view.phase):
+                    return self.round_success('末局获拍，已确认竞拍硬币并返回大厅')
                 action = session.observe(words, view.phase, captured_at)
                 if session.last_action == '下一步' and monotonic() - self.last_seen > 4 and not action:
                     if monotonic() - getattr(self, '_recovery_log_at', 0) > 10:
@@ -672,8 +685,6 @@ class AuctionApp(ZApplication):
                     session.clicked(action[0], captured_at)
                     self.last_seen = monotonic()
                     log.info('拍卖循环：%s，已完成 %d/%s 局', action[0], session.completed, session.target_label)
-                    if session.finishing and action[0] == '确认硬币到账':
-                        return self.round_success('末局获拍，已确认竞拍硬币')
                     return self.round_wait(wait=1.2)
                 if action and action[0] == '转换' and monotonic() - getattr(self, '_recovery_log_at', 0) > 10:
                     self._recovery_log_at = monotonic()
@@ -735,13 +746,15 @@ class AuctionApp(ZApplication):
                 self._publish_hud(previous, '读取已有线索')
             if self.clue_scan is not None and view.detail_close:
                 started, frames = self.clue_scan
-                if frames >= 1 and self.click(view.detail_close, captured_at):
+                if frames >= 1 and self._close_auto_panel(view, captured_at, opening=True):
                     self.clue_scan = None
                 else:
                     self.clue_scan = (started, frames + 1)
+            elif self.clue_scan is None:
+                self._close_auto_panel(view, captured_at)
             return self.round_wait(wait_round_time=0.24)
         if view.candidate_panel:
-            if self.candidate_pending is not None and view.detail_close and self.click(view.detail_close, captured_at):
+            if self._close_auto_panel(view, captured_at, opening=self.candidate_pending is not None):
                 self.candidate_pending = None
             if view.evidence.candidate_average is not None:
                 self.candidate_average = view.evidence.candidate_average
@@ -1518,6 +1531,32 @@ class AuctionApp(ZApplication):
         if self.last_report != state:
             self.last_report = state
             log.info(message, *args)
+
+    def _close_auto_panel(self, view, captured_at, *, opening=False):
+        # Input delivery alone does not prove that the game closed this overlay.
+        # Never take ownership of panels opened manually.
+        panel = '已有线索' if view.clue_panel else '候选详情'
+        point = view.detail_close
+        if not point:
+            return False
+        attempts = 0
+        if not opening:
+            pending = getattr(self, '_panel_close', None)
+            if not pending or pending[:2] != (panel, point):
+                return False
+            _, _, sent, attempts, previous_frame = pending
+            if attempts >= 3 or captured_at - sent > 8:
+                self._panel_close = None
+                return False
+            self._panel_close = (panel, point, sent, attempts, self._board_frame_sequence)
+            if previous_frame != self._board_frame_sequence - 1 or captured_at - sent < 1.2:
+                return False
+        if not self.click(point, captured_at):
+            return False
+        self._panel_close = (panel, point, captured_at, attempts + 1, self._board_frame_sequence)
+        if attempts:
+            log.info('%s仍可见，重试关闭（%d/2）', panel, attempts)
+        return True
 
     def click(self, point: tuple[int, int], captured_at: float) -> bool:
         controller = self.ctx.controller

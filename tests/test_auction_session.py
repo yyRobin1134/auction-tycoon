@@ -4,6 +4,44 @@ from auction_tycoon.screen import Text
 
 
 class TestSession(unittest.TestCase):
+    def test_stuck_settlement_bounded_retries(self):
+        s = AuctionSession(0, True, last_action='settled')
+        page = [Text('下一步', 960, 882)]
+        for now in (1, 6, 11):
+            self.assertIsNone(s.observe(page, 'settlement', now))
+            self.assertEqual(s.observe(page, 'settlement', now + 1), ('下一步', (960, 882)))
+            s.clicked('下一步', now + 1)
+            self.assertIsNone(s.observe(page, 'settlement', now + 2))
+            self.assertIsNone(s.observe(page, 'settlement', now + 3))
+        for now in (17, 18, 60, 121):
+            self.assertIsNone(s.observe(page, 'settlement', now))
+
+    def test_retry_guards_and_last_win_return(self):
+        s = AuctionSession(1, True, playing=True)
+        s.finish(won=True)
+        pages = [('settlement', [Text('下一步', 960, 882)], '下一步'),
+                 ('unknown', [Text('研究站 未选择的物品转化为竞拍硬币', 900, 210),
+                              Text('前往仓库', 742, 909), Text('下一步', 1192, 909)], '转换'),
+                 ('unknown', [Text('获得', 674, 307), Text('竞拍硬币', 675, 618),
+                              Text('确认', 699, 774)], '确认硬币到账')]
+        for i, (phase, page, name) in enumerate(pages):
+            now = 20 * i
+            self.assertIsNone(s.observe(page, phase, now))
+            self.assertEqual(s.observe(page, phase, now + 1)[0], name)
+            s.clicked(name, now + 1)
+            moved = page[:-1] + [Text(page[-1].value, page[-1].point[0] + 50, page[-1].point[1])]
+            for t in (6, 7):
+                self.assertIsNone(s.observe(moved, phase, now + t))
+            self.assertFalse(s.returned_to_lobby(page, phase))
+            self.assertIsNone(s.observe(page, phase, now + 8))
+            self.assertEqual(s.observe(page, phase, now + 9)[0], name)
+            s.clicked(name, now + 9)
+        lobby = [Text('富豪场', 900, 200), Text('匹配', 1500, 900)]
+        self.assertTrue(s.returned_to_lobby(lobby, 'unknown'))
+        self.assertFalse(s.returned_to_lobby(lobby + page, 'unknown'))
+        self.assertIsNone(s.observe(lobby, 'unknown', 55))
+        self.assertIsNone(s.observe(lobby, 'unknown', 56))
+
     def test_continuous_does_not_finish_at_99_or_after_win(self):
         session = AuctionSession(0, True)
         self.assertEqual(session.timeout, -1)

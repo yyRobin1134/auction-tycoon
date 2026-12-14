@@ -1,5 +1,5 @@
 """Finite or continuous auction sessions. Only act on repeated, unambiguous OCR observations."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from .screen import Text, clean
 
@@ -54,6 +54,9 @@ class AuctionSession:
     requeued: bool = False
     finishing: bool = False
     mismatch_count: int = 0
+    retry_origin: str | None = None
+    retry_point: tuple[int, int] | None = None
+    retries: int = 0
 
     @property
     def target_label(self):
@@ -68,6 +71,12 @@ class AuctionSession:
     def clicked(self, name, now):
         if name == '关闭客户端提示':
             self.mismatch_count += 1
+        if name != self.last_action:
+            self.retries = 0
+            self.retry_origin = self.last_action
+            self.retry_point = self.candidate[1] if self.candidate and self.candidate[0] == name else None
+        else:
+            self.retries += 1
         self.last_action = name
         self.clicked_at = now
         self.candidate = None
@@ -83,13 +92,35 @@ class AuctionSession:
         self.finishing = self.completed == self.target and self.convert and won
         return self.target == 0 or self.completed < self.target or self.finishing
 
+    def returned_to_lobby(self, words, phase):
+        if not self.finishing or self.last_action != '确认硬币到账':
+            return False
+        # Recognize the lobby without allowing the real session to start a game.
+        lobby = replace(self, finishing=False, target=0)._action(words, phase)
+        return bool(lobby and lobby[0] in ('匹配', '开始', '选择富豪场')
+                    and not any(clean(w.value) == '获得' for w in words))
+
     def observe(self, words, phase, now=None):
         action = self._action(words, phase)
+        # Re-run the original page guards on fresh OCR. A different next action
+        # takes precedence. Never repeat bids or purchases through this path.
+        retry = False
+        if (now is not None and self.clicked_at is not None and now - self.clicked_at >= 4
+                and self.retries < 2 and self.retry_origin is not None and self.retry_point
+                and self.last_action in ('下一步', '确认硬币到账', '转换')
+                and (not action or action[0] == self.last_action)):
+            original = replace(self, last_action=self.retry_origin)._action(words, phase)
+            if (original and original[0] == self.last_action
+                    and (self.last_action != '转换' or (
+                        research_page(''.join(clean(w.value) for w in words))
+                        and any(clean(w.value) == '下一步' and w.point == original[1] for w in words)))
+                    and max(abs(a - b) for a, b in zip(original[1], self.retry_point)) <= 16):
+                action, retry = original, True
         previous, self.candidate = self.candidate, action
         if not action or not previous or action[0] != previous[0]:
             return None
         elapsed = now - self.clicked_at if now is not None and self.clicked_at is not None else 0
-        if action[0] == self.last_action and not (
+        if action[0] == self.last_action and not retry and not (
                 action[0] in ('匹配', '开始', '准备', '重新匹配') and (self.requeued or elapsed >= 6)):
             return None
         if self.last_action == '准备' and action[0] in ('选择富豪场', '匹配', '开始') and elapsed < 4:
