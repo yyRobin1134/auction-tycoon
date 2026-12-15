@@ -116,6 +116,7 @@ def main():
     frozen = train(past, 128, 60)
     history = spatial()['history'][:len(past)]
     report = dict(seed=args.seed, simulations_per_layout=args.games, split=SPLIT)
+    comparisons = POLICIES
     for phase in ('train', 'test'):
         training = phase == 'train'
         subset = [r for r in records if r['stamp'] >= START and (r['stamp'] < SPLIT) == training]
@@ -128,7 +129,7 @@ def main():
                 continue
             results.append(experiment(r, frame, data['limits']['profit'], model['models'],
                 args.games, args.seed+2*i+(0 if training else 100000),
-                [1.] if training else [.9, 1., 1.1], POLICIES if training else comparisons))
+                [1.] if training else [.9, 1., 1.1], comparisons))
         scores = aggregate(results, len(subset))
         if training:
             def objective(policy):
