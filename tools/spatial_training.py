@@ -4,7 +4,7 @@ from auction_tycoon.spatial_price import spatial, encode, complete_mask
 from tools.auction_boxes import validate_layout
 
 
-def simulate(records, repeats, seed):
+def simulate(records, repeats, seed, *, describe=spatial):
     rng = np.random.default_rng(seed)
     width = max(len(r['items']) for r in records)
     truth = np.zeros((len(records), width, 5), dtype=int)
@@ -43,7 +43,7 @@ def simulate(records, repeats, seed):
             if full:
                 mapped[dest, :3] = 1
         visible[:, :, :4] *= mapped
-        batches.append(spatial(visible, complete[plans]))
+        batches.append(describe(visible, complete[plans]))
     return np.vstack(batches), np.tile([r['actual'] for r in records], repeats)
 
 
@@ -65,17 +65,21 @@ def train(records, repeats=128, seed=60):
     if repeats < 1 or not records:
         raise ValueError('positive repeats and reconciled layouts required')
     x, y = simulate(records, repeats, seed)
+    return fit_features(records, x, y, repeats)
+
+
+def fit_features(records, x, y, repeats, penalty=.15, noise=.4):
     t = np.array([truth_facts(r['items']) for r in records])
     mean, scale = x.mean(0), np.maximum(.1, x.std(0))
     center, spread = t.mean(0), np.maximum(.1, t.std(0))
     u = np.column_stack([np.ones(len(y)), np.clip((x - mean) / scale, -4, 4)])
     v = np.tile(np.clip((t - center) / spread, -3, 3), (repeats, 1))
     # Schur complement: deploy one shared model for arbitrary subsets of clues.
-    gram = u.T @ u / len(y) + np.diag([0.] + [.15] * x.shape[1])
+    gram = u.T @ u / len(y) + np.diag([0.] + [penalty] * x.shape[1])
     cross = u.T @ v / len(y)
     coef = np.linalg.solve(gram, u.T @ (y / 1e6) / len(y))
     project = np.linalg.solve(gram, cross)
-    cov = v.T @ v / len(y) + .4 * np.eye(v.shape[1]) - cross.T @ project
+    cov = v.T @ v / len(y) + noise * np.eye(v.shape[1]) - cross.T @ project
     effects = v.T @ (y / 1e6) / len(y) - cross.T @ coef
     return dict(mean=mean, scale=scale, center=center, spread=spread, coef=coef,
                 project=project, cov=cov, effects=effects)

@@ -28,6 +28,10 @@ class AuctionSettingsFlyout(AppSettingFlyout):
                 icon='', title='信息优势自动抢拍', content='开启自动操作后，在确认费用和信息优势时尝试提前竞拍',
                 margins=self.card_margins,
             ),
+            'supplemental_bid': SwitchSettingCard(
+                icon='', title='终拍补价（实验）', content='仅自动限价时，多项估值支持时逐口跟价，最多补三次，保留最后一次，可能亏损',
+                margins=self.card_margins,
+            ),
             'show_hud': SwitchSettingCard(
                 icon='', title='显示悬浮估价看板', content='在游戏左上角显示估价、限价与剩余次数',
                 margins=self.card_margins,

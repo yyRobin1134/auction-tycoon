@@ -106,7 +106,8 @@ def _simulate(values, estimates, costs, policy, scenario, snipers=None):
             # Last-second confirmation is more likely to be missed.
             ready = latency[tick,rows,seat] < np.where(clock == 1, .72, .96)
             allowed = np.where(quote < threshold[rows,seat],1,window[rows,seat])
-            act = (ready & (clock > 0) & (clock <= allowed) &
+            # Only the first bidder can confirm against this tick's price.
+            act = (~extended & ready & (clock > 0) & (clock <= allowed) &
                    (leader != seat) & (bids[rows, seat] < MAX_FINAL_BIDS) &
                    (quote <= caps[rows, seat]))
             price[act] = quote[act]

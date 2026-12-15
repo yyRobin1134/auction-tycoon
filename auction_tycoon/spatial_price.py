@@ -114,6 +114,11 @@ def shadow(board, facts, base, quote, metadata=None, sequence=None):
         if trusted_bounds(bounds, base):
             result['aa60'] = min(bounds[1], max(bounds[0], result.get('aa60', base)))
             result['aa60_cell_bounds'] = list(bounds)
+        if 'aa60' in result:
+            result['aa61'] = result['aa60']
+            if ('aa60_cell_bounds' not in result and quote and 0 < quote <= 12_000_000
+                    and all(type(j.get('col')) is int for j in board)):
+                result['aa61'] = tail_trial(board, result['aa60'], quote, sim, point[3])
         return result
     except (KeyError, TypeError, IndexError, ArithmeticError, OSError, ValueError, np.linalg.LinAlgError):
         return {}
@@ -140,7 +145,7 @@ def trusted_bounds(bounds, base):
     return bounds and .65 * base <= bounds[0] <= bounds[1] <= 1.5 * base
 
 
-def unit_bounds(board, facts, metadata, sequence):
+def unit_bounds(board, facts, metadata, sequence, *, packed=False):
     """Only use precise whole-board tokens already seen by this screen."""
     if sequence is None:
         return None
@@ -152,4 +157,46 @@ def unit_bounds(board, facts, metadata, sequence):
               and r['first_screen_sequence'] <= sequence and r.get('raw_token')}
     if len(tokens) == 1:
         minimum = max(1, len({tuple(p) for j in board for p in j.get('visible_cells', ())}))
+        if packed:
+            # A contiguous row-major layout must reach its last visible cell.
+            for item in board:
+                for row, col in item.get('visible_cells', ()):
+                    if not (0 <= row < 10 and 0 <= col < 12):
+                        return None
+                    minimum = max(minimum, 12 * row + col + 1)
         return _unit_bounds(next(iter(tokens)), minimum)
+
+
+def packed_trial(frame, metadata):
+    """AA63 is a paired observation only. Never authorize bids with it."""
+    trial = frame.get('terminal_shadow') or {}
+    base = trial.get('aa61')
+    if not base or trial.get('aa60_cell_bounds'):
+        return base
+    bounds = unit_bounds(frame['board'], frame['facts'], metadata, frame.get('screen_sequence'),
+                         packed=True)
+    if trusted_bounds(bounds, base):
+        return min(bounds[1], max(bounds[0], base))
+    # Thin round-two boards showed unstable agreement across sessions.
+    if frame.get('round_no') not in (3, 4):
+        return base
+    quote, sim = frame.get('rival_highest_seen'), trial.get('aa60_sim')
+    if not quote or not 0 < quote <= 12_000_000 or not sim or sim <= 0:
+        return base
+    # Only move when the rival and the simulation agree on direction.
+    consensus = sorted((base, quote, sim))[1]
+    return round(base + .30 * max(-.25 * base, min(.25 * base, consensus - base)))
+
+
+def tail_trial(board, value, quote, sim, tail):
+    """Paired estimate only. Never used to authorize an extra bid."""
+    if not 4_000_000 <= quote <= 12_000_000:
+        return value
+    ranked = sorted((j for j in board if j.get('grade')),
+                    key=lambda j: (j['row'], j['col']), reverse=True)
+    weights = [.5 ** (i / 2) for i in range(len(ranked))]
+    recent = sum(w if j['grade'] in 'ASZ' else -w for j, w in zip(ranked, weights)) / (1 + sum(weights))
+    strength = np.tanh((quote / 1e6 + sim - 12.7) / 3)
+    gap = max(0, 9_500_000 - value) if strength > 0 else max(0, value - 4_000_000)
+    adjusted = value + strength * min(.45 * gap, .15 * value)
+    return round(adjusted * np.exp(np.clip(.07 * (recent - tail), -.055, .055)))

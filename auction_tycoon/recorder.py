@@ -9,18 +9,28 @@ import cv2
 import numpy as np
 
 from .board import BoardItem
+from .clue_model import annotate
 from .clue_frames import ClueFrameTrace, board_crop
 from .fact_precision import average_precision
 from .facts import Fact
 from .hud import HudSnapshot
 from .terminal_shadow import shadow_prediction
 from .synthetic_shadow import shadow as synthetic_shadow
-from .spatial_price import shadow as spatial_shadow
+from .spatial_price import packed_trial, shadow as spatial_shadow
+from .early_shadow import record_trial
 from .record_version import version_fields
 from .screen import ClueCard, View
 from .settlement import SettlementSummary
 from .strategy import MAX_FINAL_BIDS, Limits, final_bid_window
 from .valuation import BoardValue, ScenarioDistribution, summarize_scenario_distribution
+
+
+def last_active_trial(history, entry):
+    if (entry.get('seconds') or 0) > 0:
+        return entry if (entry.get('terminal_shadow') or {}).get('aa63') else None
+    return next((old for old in reversed(history)
+                 if (old.get('seconds') or 0) > 0
+                 and (old.get('terminal_shadow') or {}).get('aa63')), None)
 
 
 class MatchRecorder:
@@ -281,6 +291,8 @@ class MatchRecorder:
             ],
             'valuation': _valuation_summary(board_value, known_facts),
         }
+        if view.phase == 'clue':
+            annotate(entry['cards'], view.round_no)
         if extra_rankings:
             entry['extra_rankings'] = extra_rankings
         if decision_state is not None:
@@ -403,7 +415,8 @@ class MatchRecorder:
         sig = (effective_round, view.highest, view.leader_is_self, view.own_offer, view.remaining,
                view.seconds, view.starting, view.draft, view.confirm is not None, cap, basis, spend, view.balance,
                board_value.prediction if board_value else None, rival_max, shown, origin, self._own_final_clicks,
-               board_source_sequence)
+               board_source_sequence, est, getattr(hud, 'candidate_prediction', None),
+               tuple(known_facts), board, view.add is not None)
         if sig == self._last_final_signature:
             return
         self._last_final_signature = sig
@@ -435,6 +448,7 @@ class MatchRecorder:
             'spend': spend,
             'balance': view.balance,
             'cap': cap,
+            'risk_prediction': est[1] if est else None,
             'basis': basis,
             'display_range': list(view.evidence.display_range) if view.evidence.display_range else None,
             'valuation': _valuation_summary(board_value, known_facts, exact_priced=exact_cnt,
@@ -454,6 +468,15 @@ class MatchRecorder:
             entry['terminal_shadow'].update(spatial_shadow(
                 entry['board'], entry['facts'], entry['terminal_shadow']['aa57'], rival_max,
                 self.fact_display_precision, screen_sequence))
+            entry['terminal_shadow'].update(record_trial(entry))
+            price = packed_trial(entry, self.fact_display_precision)
+            if price:
+                entry['terminal_shadow']['aa63'] = price
+            # Keep the raw estimate for diagnostics, even on sold-overlay frames.
+            source = last_active_trial(self.final_snapshots, entry)
+            if source:
+                entry['terminal_shadow']['aa63_active'] = source['terminal_shadow']['aa63']
+                entry['terminal_shadow']['aa63_source_sequence'] = source['sequence']
         self.final_snapshots.append(entry)
 
     def record_terminal_board_crop(self, screenshot: np.ndarray, source: int) -> None:

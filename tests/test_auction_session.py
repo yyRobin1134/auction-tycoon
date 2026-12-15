@@ -4,6 +4,22 @@ from auction_tycoon.screen import Text
 
 
 class TestSession(unittest.TestCase):
+    def test_timeout_reconnect_preserves_settlement(self):
+        s = AuctionSession(0, True, last_action='settled')
+        page = [Text('服务器连接超时，是否继续尝试连接？',960,525),
+                Text('重新登录',830,630), Text('继续连接',1130,630)]
+        for bad in (page[:2],page[1:],page+[page[-1]],page+[Text('充值',810,600)]):
+            self.assertIsNone(s._action(bad,'unknown'))
+        for t in (0,10,20):
+            self.assertIsNone(s.observe(page,'unknown',t))
+            self.assertEqual(s.observe(page,'unknown',t+1),('继续连接',(1130,630)))
+            s.clicked('继续连接',t+1)
+            self.assertIsNone(s.observe(page,'unknown',t+3))
+            self.assertIsNone(s.observe(page,'unknown',t+4))
+        for t in (40,41):
+            self.assertIsNone(s.observe(page,'unknown',t))
+        self.assertEqual(s._action([Text('下一步',960,882)],'settlement'),('下一步',(960,882)))
+
     def test_stuck_settlement_bounded_retries(self):
         s = AuctionSession(0, True, last_action='settled')
         page = [Text('下一步', 960, 882)]

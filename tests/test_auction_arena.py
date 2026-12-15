@@ -35,6 +35,16 @@ class ArenaTests(unittest.TestCase):
         self.assertTrue(np.all((price == 0) | ((price - STARTING_BID) % BID_STEP == 0)))
         np.testing.assert_allclose(net, settle(self.values, price, self.costs, won))
 
+    def test_one_confirmation_per_quote(self):
+        scenario = _scenario(1, 2, _RIVALS)
+        scenario[2][:] = 3
+        scenario[4][:] = 1
+        scenario[4][0] = 0
+        _, _, price, bids = _simulate(np.array([5e6]), np.full((1, 4), 10e6),
+                                      np.zeros(1), dict(BASELINE, window=3), scenario)
+        self.assertEqual(bids.sum(), 1)
+        self.assertEqual(price[0], STARTING_BID)
+
     def test_compensation(self):
         self.assertEqual(settle(3199000, 5078000, 152000, False), 355750)
         self.assertEqual(settle(3199000, 5078000, 152000, True), -2031000)

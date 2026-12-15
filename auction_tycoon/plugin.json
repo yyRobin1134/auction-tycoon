@@ -1,9 +1,9 @@
 {
   "id": "auction_tycoon",
   "name": "拍卖大亨",
-  "version": "1.2.47",
-  "versionCode": 57,
-  "summary": "富豪场图标定价、盘面与均价线索贝叶斯收缩、低覆盖提前终拍适应、VOI 右尾选线索与结算对账。",
+  "version": "1.2.52",
+  "versionCode": 62,
+  "summary": "富豪场盘面估价、线索价值与竞得概率分析、可选终拍补价及结算对账。",
   "author": {
     "name": "yyRobin1134",
     "url": "https://github.com/yyRobin1134"

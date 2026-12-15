@@ -2,6 +2,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .board import BoardItem
+from .clue_model import tie_score
 from .facts import (COMPLEMENT, METRIC_NAMES, Fact, assessed_clue, clue_scope, clue_title_key,
                     highest_value_reveal_fields, is_all_grade_outlines,
                     is_highest_complete_clue, is_highest_grade_question, is_highest_shape_clue,
@@ -304,6 +305,7 @@ def select_clue_plan(
     remaining: int, clue_budget: int, tracked_slot: int | None = None, reserved: int = 0,
     decision_cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None, phase: Phase | None = None,
     revealed_hv_fields: frozenset[str] = frozenset(),
+    active_slots: frozenset[int] | None = None,
     profit_floor: int = 500_000, bid_ceiling: int = int(VOI_BID_GRID[-1]),
     bid_balance: int | None = None,
 ) -> ClueSelectionPlan:
@@ -460,6 +462,8 @@ def select_clue_plan(
     all_modeled_negative = used_voi and not any(ev.supported and ev.net_value > 0 for ev in voi_evals.values())
     opening_blind_floor = bool(round_no == 1 and visible < 20 and all_modeled_negative and not low_value_late_stop)
     opening_floor_cap = min(6_000, clue_budget)
+    if active_slots is None:
+        active_slots = frozenset(c.slot for c in clues if c.highest)
     for row in clues:
         l_prio, l_reason, l_limit = assessments[row.text]
         ev = voi_evals[row.slot]
@@ -509,7 +513,10 @@ def select_clue_plan(
                 adjustments[row.slot].append(f'确认无Z低值盒第{round_no}轮早停省预算')
             price_limits[row.text] = lim
             sort_keys[row.slot] = (
-                2, ev.net_value, ev.voi, 1 if '随机' not in row.text else 0,
+                2, ev.net_value, ev.voi,
+                1 if '随机' not in row.text else 0,
+                tie_score(row.text, row.price, round_no, row.highest, len(active_slots - {row.slot}))
+                if phase == 'clue' and ev.net_value > 0 else 0,
                 clue_reveal_count(row.text), l_prio, -row.price, -row.slot,
             )
         else:

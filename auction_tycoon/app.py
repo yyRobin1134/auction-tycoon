@@ -39,7 +39,7 @@ from .settlement import SettlementSummary, parse_settlement_summary, reconcile_s
 from .simulator import ev_optimal_bid_cap, fit_rival_distribution
 from .strategy import (BID_STEP, ENTRY_FEE, MAX_FINAL_BIDS, SNIPE_MIN_PROFIT, STARTING_BID, Clue, Evidence, Phase, choose_clue,
                        clue_priority, clue_rejection, clue_reveal_count, clue_sort_key, final_bid_window, next_bid, next_bid_price,
-                       should_trigger_snipe)
+                       should_trigger_snipe, supplemental_quote)
 from .valuation import (EARLY_RIVAL_SIGNAL_MIN_BID, RIVAL_SIGNAL_MIN_BID, BoardValue, ScenarioDistribution,
                         estimate_board, highest_outline_candidates, highest_value_candidates, load_catalog,
                         missing_z_display_floor, possible_highest_grades, repeat_price_guard, rival_display_estimate,
@@ -273,6 +273,8 @@ class AuctionApp(ZApplication):
         self.reweighted_rival_highest: int | None = None
         self.catalog = load_catalog()
         self.last_valuation_report: tuple | None = None
+        self._extra_used = 0
+        self._extra_previous = None
         self.last_bid_breakdown: tuple | None = None
         self.last_final_wait: tuple | None = None
         self.last_final_wait_at = 0.0
@@ -781,7 +783,7 @@ class AuctionApp(ZApplication):
         )
         self._observe_board_frame(visible, frame_id=self._board_frame_sequence)
         self._terminal_board_source = self._board_frame_sequence if view.phase == 'final' and visible else None
-        if self._terminal_board_source is not None:
+        if self._terminal_board_source is not None and (view.seconds or 0) > 0:
             self.recorder.record_terminal_board_crop(screenshot, self._terminal_board_source)
         visible = self._try_restore_runtime_state(view, visible)
         self.stable_board = visible if visible == self.visible_board else ()
@@ -1693,6 +1695,7 @@ class AuctionApp(ZApplication):
             self.limits.clue_budget, self.clue_slot, self.clue_offer, decision_cost=decision_cost,
             round_no=view.round_no or self.last_round_no, phase=view.phase,
             revealed_hv_fields=self.revealed_hv_fields,
+            active_slots=frozenset(c.slot for c in view.clue_cards if c.highest),
             profit_floor=self.limits.profit, bid_ceiling=bid_ceiling, bid_balance=bid_balance,
         )
         assessments = plan.assessments
@@ -1733,6 +1736,7 @@ class AuctionApp(ZApplication):
                         self.limits.clue_budget, self.clue_slot, self.clue_offer, decision_cost=decision_cost,
                         round_no=view.round_no or self.last_round_no, phase=view.phase,
                         revealed_hv_fields=self.revealed_hv_fields,
+                        active_slots=frozenset(c.slot for c in view.clue_cards if c.highest),
                         profit_floor=self.limits.profit, bid_ceiling=bid_ceiling, bid_balance=bid_balance,
                     )
                     old_rej = clue_rejection(
@@ -1775,6 +1779,7 @@ class AuctionApp(ZApplication):
                 self.limits.clue_budget, None, 0, decision_cost=decision_cost,
                 round_no=view.round_no or self.last_round_no, phase=view.phase,
                 revealed_hv_fields=self.revealed_hv_fields,
+                active_slots=frozenset(c.slot for c in view.clue_cards if c.highest),
                 profit_floor=self.limits.profit, bid_ceiling=bid_ceiling, bid_balance=bid_balance,
             )
             assessments = plan.assessments
@@ -1827,6 +1832,7 @@ class AuctionApp(ZApplication):
                                 'VOI 净值较低',
                                 'VOI 绝对值较低',
                                 '确定性口径优先于随机揭示',
+                                '同净值同价下，本口竞得概率较低',
                                 '可揭示件数较少',
                                 '规则优先级较低',
                                 '报价较高',
@@ -2212,6 +2218,28 @@ class AuctionApp(ZApplication):
         self.last_rival_raise_at = captured_at
         return True
 
+    def _extra_quote(self, view, cap, spend):
+        if (cap != 0 or self.limits.bid_limit or self.final_locked
+                or getattr(self, '_extra_used', 0) >= 3 or self.final_remaining < 2
+                or self.pending_bid is not None or view.leader_is_self is not False
+                or view.evidence.whole_total is not None or self._repeat_guard()
+                or getattr(self, 'snipe_bid_cap', None) is not None
+                or not self.recorder.final_snapshots):
+            return None
+        frame = self.recorder.final_snapshots[-1]
+        if (frame.get('highest'), frame.get('spend'), frame.get('seconds'), frame.get('remaining')) != (
+                view.highest, spend, view.seconds, view.remaining):
+            return None
+        target = supplemental_quote(frame, self.limits.profit)
+        estimate = view.evidence.estimate()
+        if not target or not estimate or estimate[1] < target + spend + self.limits.profit:
+            return None
+        # Preserve the opportunity independently of whether the user allows
+        # extra bids. A qualified quote is not proof the button was clickable.
+        frame['supplemental_candidate'] = target
+        frame['supplemental_ready'] = bool(view.confirm and view.draft == target and view.add)
+        return target if self.limits.auto_actions and self.limits.supplemental_bid else None
+
     def handle_final(self, view: View, previous: View | None, captured_at: float) -> None:
         last_capture = getattr(self, '_last_final_capture', None)
         fast = last_capture is not None and 0 < captured_at - last_capture <= 0.25
@@ -2226,6 +2254,8 @@ class AuctionApp(ZApplication):
         estimate = view.evidence.estimate()
         cap = self._effective_final_cap(view, spend)
         self.final_hud_cap = cap
+        if self.final_hud_reason == '实验补价':
+            self.final_hud_reason = '观望补偿' if cap == 0 else ''
         basis = view.evidence.bid_value()
         breakdown = (cap, basis, spend)
         if breakdown != self.last_bid_breakdown:
@@ -2251,6 +2281,14 @@ class AuctionApp(ZApplication):
                                          observed_outlines=(tuple(item.visible_cells for item in self.visible_board
                                                                   if item.outline_confirmed)
                                                             if board_source is not None else None))
+        prior_extra = getattr(self, '_extra_previous', None)
+        extra = self._extra_quote(view, cap, spend)
+        self._extra_previous = (view, extra) if extra else None
+        if extra:
+            snap = self.recorder.final_snapshots[-1]
+            snap.update(base_cap=cap, cap=extra, supplemental_target=extra)
+            cap = self.final_hud_cap = extra
+            self.final_hud_reason = '实验补价'
         if (view.remaining is not None and previous is not None and previous.phase == 'final'
                 and previous.remaining == view.remaining):
             self.final_remaining = min(self.final_remaining, view.remaining)
@@ -2275,7 +2313,7 @@ class AuctionApp(ZApplication):
         idle_reason = None
         if remaining == 0:
             idle_reason = '出价次数已用完，等待结算'
-        elif self.final_hud_reason:
+        elif self.final_hud_reason and not extra:
             idle_reason = 'EV 转观望吃补偿'
         elif next_price and cap is not None and next_price > cap:
             idle_reason = f'下一口 {format_hud_amount(next_price)} 超过限价，继续观望'
@@ -2355,6 +2393,11 @@ class AuctionApp(ZApplication):
             return
         previous_spend = self._final_spend(previous)
         previous_cap = self._effective_final_cap(previous, previous_spend)
+        if extra:
+            if not prior_extra or prior_extra[0] is not previous or prior_extra[1] != extra or previous_cap != 0:
+                self.report_final_wait('等待连续两帧确认补价条件', view, target)
+                return
+            previous_cap = extra
         previous_target = next_bid(previous.highest, previous.starting, previous_cap, remaining, own)
         if previous_cap is None or aim > previous_cap or (target is not None and previous_target != target):
             self.report_final_wait('上一帧限价或目标价格未确认', view, aim)
@@ -2392,6 +2435,8 @@ class AuctionApp(ZApplication):
                          f'{view.draft:,}', f'{expected:,}', sent_clicks, view.seconds, self._final_quote_tag(view))
             else:
                 self.report_final_wait('调整按钮不可用或点击被拦截', view, target)
+        elif extra and view.seconds > 1:
+            self.report_final_wait('补价仅在最后一秒确认', view, target)
         elif view.seconds > window:
             self.report_final_wait(f'等待进入最后 {window} 秒确认窗', view, target)
         elif (view.seconds == 2 and fast and window == 2 and target is not None
@@ -2403,6 +2448,10 @@ class AuctionApp(ZApplication):
             self.report_final_wait('对手刚抬价，短暂观望其他对手跟价', view, target)
         elif target is not None and remaining and view.confirm is not None and previous.confirm and previous.draft == target:
             if self.click(view.confirm, captured_at):
+                if extra:
+                    self.recorder.final_snapshots[-1]['supplemental_submitted'] = True
+                    self._extra_used += 1
+                    log.info('终拍实验补价：已提交 %s，已补 %d/3 次', target, self._extra_used)
                 self.recorder.record_final_decision('点击确认', target, can_confirm=True, submitted=True)
                 self.final_remaining = remaining - 1
                 self.pending_bid = PendingBid(target, view.remaining, monotonic(), own_before=own)

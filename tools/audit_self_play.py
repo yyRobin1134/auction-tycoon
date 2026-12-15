@@ -7,6 +7,7 @@ import sys
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from auction_tycoon.spatial_price import coordinates, tail_trial
 from tools.train_role_play import estimates
 from tools.train_self_play import default_data_dir, load, score, arrays, groups, Generator
 from tools.auction_arena import evaluate_arena
@@ -43,6 +44,7 @@ def main():
                                                 seed+1,openings,play.snipers)
     live = []
     spatial = {'terminal': [], 'before_bid': []}
+    tail = {'terminal': [], 'before_bid': []}
     for r in later:
         t = json.loads((args.data/'matches'/(r['stamp']+'.json')).read_bytes())
         shadow = t['final_snapshots'][-1].get('terminal_shadow') or {}
@@ -56,6 +58,15 @@ def main():
                 if trial.get('aa57') and trial.get('aa60'):
                     spatial[label].append(dict(r, board=frame['board'], facts=frame['facts'],
                                                base=trial['aa57'], new=trial['aa60']))
+                    quote = frame.get('rival_highest_seen')
+                    value = trial['aa60']
+                    if trial.get('aa60_sim') and quote and frame.get('board'):
+                        sim = trial['aa60_sim']/1e6
+                        point = coordinates(frame['board'], trial['aa57'], quote, sim)
+                        candidate = value if trial.get('aa60_cell_bounds') else tail_trial(
+                            frame['board'], value, quote, sim, point[3])
+                        tail[label].append((r['actual'], value, candidate))
+    report['tail_replay'] = {k: paired(*np.asarray(v).T) for k, v in tail.items() if v}
     report['spatial_live'] = {}
     for label, cohort in spatial.items():
         if cohort:

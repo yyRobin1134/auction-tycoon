@@ -57,6 +57,8 @@ class AuctionSession:
     retry_origin: str | None = None
     retry_point: tuple[int, int] | None = None
     retries: int = 0
+    reconnects: int = 0
+    reconnect_at: float | None = None
 
     @property
     def target_label(self):
@@ -69,6 +71,13 @@ class AuctionSession:
         return 420 * self.target + 120 * (self.target - 1 + int(self.convert))
 
     def clicked(self, name, now):
+        if name == '继续连接':
+            self.reconnects += 1
+            self.reconnect_at = now
+            self.candidate = None
+            return  # Preserve the interrupted settlement or lobby step.
+        self.reconnects = 0
+        self.reconnect_at = None
         if name == '关闭客户端提示':
             self.mismatch_count += 1
         if name != self.last_action:
@@ -102,6 +111,10 @@ class AuctionSession:
 
     def observe(self, words, phase, now=None):
         action = self._action(words, phase)
+        if action and action[0] == '继续连接' and (self.reconnects >= 3 or (
+                self.reconnect_at is not None and (now is None or now - self.reconnect_at < 8))):
+            self.candidate = None
+            return None
         # Re-run the original page guards on fresh OCR. A different next action
         # takes precedence. Never repeat bids or purchases through this path.
         retry = False
@@ -133,6 +146,13 @@ class AuctionSession:
             return None
         rows = [(clean(w.value), w.point) for w in words]
         text = ''.join(t for t, _ in rows)
+        if '服务器连接超时' in text or '继续连接' in text:
+            message = ''.join(t for t,(x,y) in rows if 580 <= x <= 1340 and 460 <= y <= 570)
+            buttons = [p for t,p in rows if t == '继续连接' and 990 <= p[0] <= 1260 and 590 <= p[1] <= 680]
+            if ('服务器连接超时' in message and '是否继续尝试连接' in message
+                    and len(buttons) == 1 and not any(k in text for k in ('购买','充值','退出游戏'))):
+                return '继续连接', buttons[0]
+            return None
 
         def button(name, labels, min_y=550, min_x=0):
             points = [p for t, p in rows if t in labels and p[1] >= min_y and p[0] >= min_x]

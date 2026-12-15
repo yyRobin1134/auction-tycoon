@@ -104,6 +104,7 @@ class Limits:
     profit: int = 500_000
     show_hud: bool = True
     auto_snipe: bool = True
+    supplemental_bid: bool = False
 
     def cap(self, evidence: Evidence, spend: int | None, balance: int | None) -> int | None:
         usable = evidence.bid_value()
@@ -222,3 +223,32 @@ def next_bid(highest: int | None, starting: int | None, cap: int | None,
         return None
     target = next_bid_price(highest, starting, own_highest)
     return target if target is not None and target <= cap else None
+
+
+def supplemental_quote(frame, profit):
+    """One legal step only when the normal automatic policy would pass."""
+    quote = frame.get('highest')
+    if (frame.get('base_cap', frame.get('cap')) != 0 or frame.get('leader_is_self') is not False
+            or (frame.get('valuation') or {}).get('whole_total') is not None
+            or not quote or quote < 4_100_000 or (quote - STARTING_BID) % BID_STEP
+            or quote != frame.get('rival_highest_seen') or not 1 <= (frame.get('seconds') or 0) <= 5
+            or not 2 <= (frame.get('remaining') or 0) <= MAX_FINAL_BIDS
+            or frame.get('spend') is None or frame['spend'] < ENTRY_FEE):
+        return None
+    target = quote + BID_STEP
+    if (frame.get('balance') or 0) < target or (frame.get('own_offer') or 0) >= quote:
+        return None
+    trial = frame.get('terminal_shadow') or {}
+    scenario = frame.get('scenario_summary') or {}
+    hud = frame.get('hud') or {}
+    cost = target + frame['spend']
+    # Keep the user's profit reserve even in the lower tenth of projected
+    # scenarios and discount half the contribution from unseen Z items.
+    conservative = (scenario.get('p10') or 0) - .5 * (scenario.get('unseen_z_mean') or 0)
+    if 'risk_prediction' in frame and (frame['risk_prediction'] or 0) < cost + profit:
+        return None
+    if min(conservative, hud.get('prediction') or 0) < cost + profit:
+        return None
+    if min(trial.get('aa60') or 0, trial.get('aa60_sim') or 0) < cost + max(profit, 2 * BID_STEP):
+        return None
+    return target

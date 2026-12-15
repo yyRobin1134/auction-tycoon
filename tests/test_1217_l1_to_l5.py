@@ -160,6 +160,79 @@ class Test1217Hud(unittest.TestCase):
             self.assertIn('1Z', visible[0])
             self.assertIn('DEBUG 估价：1 件完整轮廓', path.read_text(encoding='utf-8'))
 
+    def test_supplement_requires_two_frames_and_never_spends_last_bid(self):
+        with TemporaryDirectory() as tmp:
+            app = self.make_app(tmp)
+            app.limits = Limits(auto_actions=True, supplemental_bid=True)
+            view = View('final', replace(self.evidence, board_prediction=8300000),
+                        round_no=4, seconds=1, highest=5100000,
+                        starting=600000, remaining=3, spend=0, balance=10000000, leader_is_self=False,
+                        draft=5600000, add=(1, 1), subtract=(2, 2), confirm=(3, 3))
+            def record(*args, **kwargs):
+                app.recorder.final_snapshots.append(dict(
+                    sequence=len(app.recorder.final_snapshots)+1, cap=0, highest=view.highest,
+                    spend=100000, seconds=1, remaining=3,
+                    leader_is_self=False, rival_highest_seen=view.highest, balance=view.balance,
+                    scenario_summary=dict(p10=8000000), hud=dict(prediction=8300000),
+                    terminal_shadow=dict(aa60=8100000, aa60_sim=8500000)))
+            with patch.object(app, '_effective_final_cap', return_value=0), patch.object(
+                    app.recorder, 'record_final_state', side_effect=record), patch.object(
+                    app, 'click', return_value=True) as click:
+                app.handle_final(view, None, 10.)
+                click.assert_not_called()
+                app.handle_final(replace(view), view, 10.1)
+                click.assert_called_once_with(view.confirm, 10.1)
+                self.assertTrue(app.recorder.final_snapshots[-1]['supplemental_submitted'])
+                self.assertEqual(app._extra_used, 1)
+                app.pending_bid = None
+                app.final_remaining = 1
+                self.assertIsNone(app._extra_quote(view, 0, 100000))
+                app.final_remaining = 3
+                self.assertIsNone(app._extra_quote(replace(view, evidence=self.evidence), 0, 100000))
+                app._extra_used = 3
+                self.assertIsNone(app._extra_quote(view, 0, 100000))
+                app._extra_used = 1
+                app.limits = replace(app.limits, supplemental_bid=False)
+                record()
+                self.assertIsNone(app._extra_quote(view, 0, 100000))
+                observed = app.recorder.final_snapshots[-1]
+                self.assertEqual(observed['supplemental_candidate'], 5600000)
+                self.assertTrue(observed['supplemental_ready'])
+                self.assertEqual(observed['cap'], 0)
+                self.assertNotIn('supplemental_submitted', observed)
+                app.limits = replace(app.limits, supplemental_bid=True, bid_limit=5000000)
+                self.assertIsNone(app._extra_quote(view, 0, 100000))
+
+    def test_supplement_prepares_then_confirms_only_at_one_second(self):
+        with TemporaryDirectory() as tmp:
+            app = self.make_app(tmp)
+            app.limits = Limits(auto_actions=True, supplemental_bid=True)
+            start = View('final', replace(self.evidence, board_prediction=8300000),
+                         round_no=4, seconds=4, highest=5600000, starting=600000, remaining=5,
+                         spend=6000, balance=10000000, leader_is_self=False, draft=5600000,
+                         add=(1, 1), subtract=(2, 2), confirm=None)
+
+            def record(view, cap, basis, spend, *args, **kwargs):
+                app.recorder.final_snapshots.append(dict(
+                    sequence=len(app.recorder.final_snapshots)+1, cap=cap, highest=view.highest,
+                    spend=spend, seconds=view.seconds, remaining=view.remaining, draft=view.draft,
+                    leader_is_self=False, rival_highest_seen=view.highest, balance=view.balance,
+                    scenario_summary=dict(p10=8000000), hud=dict(prediction=8300000),
+                    terminal_shadow=dict(aa60=8100000, aa60_sim=8500000)))
+
+            ready = replace(start, seconds=2, draft=6100000, confirm=(3, 3))
+            with patch.object(app, '_effective_final_cap', return_value=0), patch.object(
+                    app.recorder, 'record_final_state', side_effect=record), patch.object(
+                    app, 'click', return_value=True) as click:
+                previous = None
+                for i, view in enumerate((start, replace(start, seconds=3), ready, replace(ready, seconds=1))):
+                    app.handle_final(view, previous, 10. + i)
+                    previous = view
+                    self.assertEqual(click.call_count, (0, 1, 1, 2)[i])
+                self.assertEqual([c.args[0] for c in click.call_args_list], [start.add, ready.confirm])
+                self.assertEqual(app.pending_bid.amount, 6100000)
+                self.assertEqual(app.final_remaining, 4)
+
     def test_final_wait_and_over_cap_share_one_throttle(self):
         with TemporaryDirectory() as tmp:
             app = self.make_app(tmp)
