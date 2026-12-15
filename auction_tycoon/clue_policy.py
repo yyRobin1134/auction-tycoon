@@ -326,7 +326,7 @@ def select_clue_plan(
     voi_evals = (
         rank_clues_by_voi(clues, scenario_dist, board, known_facts, catalog, cost=decision_cost, round_no=round_no,
                          revealed_hv_fields=revealed_hv_fields, profit_floor=profit_floor, bid_ceiling=bid_ceiling,
-                         bid_ceilings=bid_ceilings)
+                         bid_ceilings=bid_ceilings, phase=phase, available=remaining + reserved)
         if scenario_dist is not None and scenario_dist.priced and scenario_dist.whole_value is None
         else {}
     )
@@ -405,6 +405,8 @@ def select_clue_plan(
                 'execution_limit': execution_limit,
                 'strategy_adjustments': adjustments[row.slot],
                 'valuation_error_reduction': valuation_gain,
+                'forward_bonus': ev.forward_bonus if ev else 0,
+                'later_opportunities': ev.later_opportunities if ev else 0,
             }
         voi_ranking = tuple(
             {
@@ -429,6 +431,11 @@ def select_clue_plan(
         return ClueSelectionPlan(chosen, enriched, voi_evals, priorities, price_limits,
                                  sort_keys, voi_ranking, legacy_ranking, used_voi)
 
+    if (scenario_dist is not None and scenario_dist.whole_value is not None
+            and scenario_dist.whole_value.prediction is not None):
+        blocked = {row.text: 0 for row in clues}
+        reasons = {row.text: '已有整盒价值' for row in clues}
+        return finish(None, blocked, blocked)
     if bid_ceiling < STARTING_BID or (voi_evals and all(ev.kind == 'bid_unactionable' for ev in voi_evals.values())):
         for row in clues:
             reasons[row.text] = f'可出价档位内无可改善的终拍动作｜{reasons[row.text]}'
@@ -479,7 +486,7 @@ def select_clue_plan(
             lim = min(clue_budget, ev.voi)
             reasons[row.text] = f'{ev.reason}｜{l_reason}'
             if (phase == 'clue' and round_no is not None and round_no <= 2 and visible < 45
-                    and ev.voi >= 15_000 and not low_value_late_stop):
+                    and ev.voi - ev.forward_bonus >= 15_000 and not low_value_late_stop):
                 margin = min(6_000, ev.voi // 4)
                 boosted = min(clue_budget, ev.voi + margin)
                 if boosted > lim:
@@ -489,7 +496,7 @@ def select_clue_plan(
             if (phase == 'clue' and round_no in (3, 4) and not low_value_late_stop
                     and not r4_rational_cap and not confirmed_no_z and p80_val >= 6_000_000
                     and ev.kind in ('grade_Z_count', 'grade_Z_cells', 'grade_Z_total')
-                    and ev.voi >= 15_000 and remaining >= row.price + 15_000):
+                    and ev.voi - ev.forward_bonus >= 15_000 and remaining >= row.price + 15_000):
                 margin = min(6_000, ev.voi // 4)
                 boosted = min(clue_budget, ev.voi + margin)
                 if boosted > lim:

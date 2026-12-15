@@ -38,6 +38,8 @@ class VoiEvaluation:
     reason: str
     supported: bool = True
     valuation_error_reduction: int | None = None
+    forward_bonus: int = 0
+    later_opportunities: int = 0
 
 
 @dataclass(frozen=True)
@@ -866,14 +868,9 @@ def _partition_keys_for_clue(
         if axis == 'all':
             if metric == 'total':
                 return [round(float(v) / 450_000) for v in values], 'all_total', True
-            if metric in ('per_item', 'per_cell'):
-                paired = ('all', '', 'count' if metric == 'per_item' else 'cells') in already
-                step = 450_000 if paired else 650_000
-                return [round(float(v) / step) for v in values], f'all_{metric}', True
-            if metric in ('count', 'cells'):
-                ans = [round(float(dist.used_cells[s] + dist.non_z_missing[s] + dist.unseen_z_cells[s])) // 6
-                       for s in range(SCENARIOS)]
-                return ans, f'all_{metric}', True
+            if metric in COMPLEMENT:
+                # Price the answer actually displayed, not an oracle for total value.
+                return _whole_valuation_answer_keys(metric, dist, context), f'all_{metric}', True
         elif axis == 'grade' and group in GRADE_ORDER:
             if group in dist.complete_grades and metric in ('count', 'cells'):
                 return None, f'grade_{group}_{metric}_known', True
@@ -1483,10 +1480,10 @@ def _early_coverage_option_bonus(title: str, kind: str, dist: ScenarioDistributi
 
 def _pairing_option_bonus(
     title: str, base_voi: int, dist: ScenarioDistribution, known_facts: tuple[Fact, ...],
-    context: VoiContext, round_no: int | None,
+    context: VoiContext, round_no: int | None, reach: float | None = None,
 ) -> int:
-    """首二回合抽到可两步凑整总价的计数/均价卡时，附加前瞻配对期权 VOI。"""
-    if round_no is None or round_no > 2:
+    """按剩余可达线索窗口折算配对机会，缺少阶段记录时沿用旧回放口径。"""
+    if round_no not in (1, 2, 3, 4) or (reach is None and round_no > 2) or reach == 0:
         return 0
     line = clue_title_key(title)
     if '随机' in line:
@@ -1496,9 +1493,12 @@ def _pairing_option_bonus(
     if scope not in (('all', ''), ('grade', 'S'), ('grade', 'Z')) or metric not in ('count', 'cells', 'per_item', 'per_cell'):
         return 0
     already = {(fact.scope, fact.group, fact.metric) for fact in known_facts}
-    if COMPLEMENT.get(metric) in {m for sc, gr, m in already if (sc, gr) == scope}:
+    if {COMPLEMENT.get(metric), 'total', metric} & {m for sc, gr, m in already if (sc, gr) == scope}:
         return 0
     axis, group = scope
+    if axis != 'all' and len(context.values) != len(dist.qualities):
+        # A resampled decision matrix has no aligned per-item draws.
+        return 0
     if axis == 'all':
         total_keys = [round(float(v) / 450_000) for v in context.values]
     elif group == 'Z':
@@ -1513,8 +1513,9 @@ def _pairing_option_bonus(
         totals = (dist.corrected * mask).sum(axis=1) + context.nz_grade_values[:, gi]
         total_keys = _adaptive_value_bins(totals, context.weights, total=True)
     total_voi = _eval_partition_cv(context, total_keys)
-    cap = 8_000 if round_no == 1 else 4_500
-    return min(cap, round(0.09 * max(0, total_voi - base_voi)))
+    cap = (8_000, 4_500, 3_000, 1_500)[round_no - 1]
+    weight = 1. if reach is None else min(1., reach / 4)
+    return min(round(cap * weight), round(.09 * weight * max(0, total_voi - base_voi)))
 
 
 def _whole_valuation_answer_keys(metric: str, dist: ScenarioDistribution, context: VoiContext) -> list[object]:
@@ -1534,27 +1535,88 @@ def _whole_valuation_answer_keys(metric: str, dist: ScenarioDistribution, contex
                                    minimum_span=2.0, max_bins=5)
 
 
-def _numeric_valuation_gain(
-    scope: tuple[str, str], metric: str, keys: list[object] | None, kind: str,
-    supported: bool, dist: ScenarioDistribution, context: VoiContext,
-) -> int | None:
+def _numeric_answer_keys(
+    scope: tuple[str, str], metric: str, keys: list[object] | None, kind: str, supported: bool,
+) -> list[object] | None:
     if not supported:
         return None
     if keys is None:
-        return 0
+        return []
     axis, group = scope
     expected_kind = '_'.join(part for part in (axis, group, metric) if part)
     if kind != expected_kind:
         return None
-    if axis == 'all' and metric != 'total':
-        keys = _whole_valuation_answer_keys(metric, dist, context)
     if metric == 'count' and axis in ('category', 'size'):
         # Their current decision proxy exposes cells, so keep the count score unmodeled.
         return None
     if axis == 'grade' and group == 'Z' and isinstance(keys[0], list):
         # The fallbacks here observe simulated value with noise, without modeling an actual answer.
         return None
-    return _valuation_gain_cv(context, keys)
+    return keys
+
+
+def _later_opportunities(round_no: int | None, phase: str | None, available: int) -> int:
+    """Count remaining buy/auction windows, limited by affordable 6k follow-ups."""
+    if round_no not in (1, 2, 3, 4) or phase not in ('buy', 'clue'):
+        return 0
+    windows = 2 * (4 - round_no) + int(phase == 'buy')
+    return min(windows, max(0, available) // 6_000)
+
+
+def _expected_windows(round_no: int | None, phase: str | None, windows: int) -> float:
+    """217 historical games reached rounds 1..4 in counts 217/217/135/105.
+
+    Condition on this round being reached. A same-round auction precedes
+    the next round, even when the game then ends early.
+    """
+    if not windows or round_no not in (1, 2, 3, 4):
+        return 0.
+    reached = (217, 217, 135, 105)
+    stages = ([1.] if phase == 'buy' else [])
+    for count in reached[round_no:]:
+        stages.extend([count / reached[round_no - 1]] * 2)
+    return sum(stages[:windows])
+
+
+def _forward_value(ctx, dist, answers, gain, scope, metric, facts, reach):
+    """Conservative decision-value floor, not a payout prediction.
+
+    Compare the card with and without a later reading of board coverage.
+    Subtract what that reading alone would tell us. Only use simulated
+    observations, never the actual next board or settlement.
+    """
+    if not answers or not gain or gain <= 0 or isinstance(answers[0], list):
+        return 0
+    known = {f.metric for f in facts if (f.scope, f.group) == scope}
+    if metric in known or 'total' in known:
+        return 0
+    whole = scope == ('all', '')
+    paired = COMPLEMENT.get(metric) in known
+    direct = whole and (metric in ('per_cell', 'per_item', 'total') or paired)
+    # Don't pay for a second copy of known coverage. As outlines fill in,
+    # less new information can arrive from a further coverage reading.
+    dimension = 'count' if metric == 'per_item' else 'cells'
+    unknown = max(0., min(1., float(np.mean(dist.non_z_missing + dist.unseen_z_cells)) / 90))
+    if (reach and unknown and len(ctx.values) == len(dist.used_cells)
+            and not paired and not (whole and metric == 'total') and metric != dimension
+            and dimension not in dist.whole and not any(
+                f.scope == 'all' and f.metric == dimension for f in facts)):
+        later = _whole_valuation_answer_keys(dimension, dist, ctx)
+        if len(set(later)) > 1:
+            joint = _valuation_gain_cv(ctx, list(zip(answers, later)))
+            marginal = max(0, joint - _valuation_gain_cv(ctx, later))
+            # Discount for early termination, competing bidders and overlap.
+            chance = unknown * (1 - .85 ** reach)
+            gain += chance * (min(2 * gain, marginal) - gain)
+    # Only a small part of a reduction in absolute error translates into
+    # avoided overpayment. Cap any increase even for very uncertain boards.
+    if direct:
+        rate, cap = .04, 20_000
+    elif paired or metric == 'total':
+        rate, cap = .025, 14_000
+    else:
+        rate, cap = .016, 10_000
+    return min(cap, round(rate * gain))
 
 
 def evaluate_clue_voi(
@@ -1562,6 +1624,7 @@ def evaluate_clue_voi(
     known_facts: tuple[Fact, ...], catalog: tuple[Collectible, ...],
     cost: int = ENTRY_FEE + 12_000, context: VoiContext | None = None, *, round_no: int | None = None,
     revealed_hv_fields: frozenset[str] = frozenset(),
+    phase: str | None = None, available: int = 100_000,
 ) -> VoiEvaluation:
     """估算单张候选线索对终拍决策的期望信息价值（金币）。"""
     if dist.whole_value is not None or not dist.priced:
@@ -1576,7 +1639,8 @@ def evaluate_clue_voi(
         return VoiEvaluation(title, 'bid_unactionable', 0, -price, unavailable_reason)
     keys, kind, supported = _partition_keys_for_clue(title, dist, board, known_facts, ctx, revealed_hv_fields,
                                                     round_no=round_no)
-    valuation_gain = _numeric_valuation_gain(scope, metric, keys, kind, supported, dist, ctx) if metric and scope else None
+    answers = _numeric_answer_keys(scope, metric, keys, kind, supported) if metric and scope else None
+    valuation_gain = None if answers is None else (_valuation_gain_cv(ctx, answers) if answers else 0)
     if not can_gain_from_bidding:
         return VoiEvaluation(title, 'bid_unactionable', 0, -price, unavailable_reason,
                              valuation_error_reduction=valuation_gain)
@@ -1597,18 +1661,28 @@ def evaluate_clue_voi(
             quantity_card = re.fullmatch(r'grade_[SABC]_(?:count|cells)', kind) is not None
             voi = _eval_partition_cv(ctx, keys, pooled_bid_weight=0.20 if quantity_card else 0.0,
                                      random_answers=kind == 'max_cells_value')
-    pairing_bonus = _pairing_option_bonus(title, voi, dist, known_facts, ctx, round_no)
+    windows = _later_opportunities(round_no, phase, available - price)
+    reach = _expected_windows(round_no, phase, windows)
+    pairing_bonus = _pairing_option_bonus(title, voi, dist, known_facts, ctx, round_no,
+                                          reach if phase is not None else None)
     coverage_bonus = _early_coverage_option_bonus(title, kind, dist, ctx, round_no)
     voi += pairing_bonus + coverage_bonus
+    forward = 0
+    if phase in ('buy', 'clue') and round_no in (1, 2, 3, 4) and valuation_gain and voi < 20_000:
+        floor = _forward_value(ctx, dist, answers, valuation_gain, scope, metric, known_facts, reach)
+        forward = max(0, floor - voi)
+        voi += forward
     net = voi - price
     components = []
     if pairing_bonus:
         components.append(f'配对期权 +{pairing_bonus:,}')
     if coverage_bonus:
         components.append(f'早期覆盖期权 +{coverage_bonus:,}')
+    if forward:
+        components.append(f'终拍估价保护 +{forward:,}，后续可负担线索窗口 {windows}')
     suffix = f'（含{"、".join(components)}）' if components else ''
     return VoiEvaluation(title, kind, voi, net, f'VOI {voi:,}{suffix}，净值 {net:+,}',
-                         valuation_error_reduction=valuation_gain)
+                         valuation_error_reduction=valuation_gain, forward_bonus=forward, later_opportunities=windows)
 
 
 def rank_clues_by_voi(
@@ -1617,6 +1691,7 @@ def rank_clues_by_voi(
     cost: int = ENTRY_FEE + 12_000, *, round_no: int | None = None, revealed_hv_fields: frozenset[str] = frozenset(),
     profit_floor: int = 500_000, bid_ceiling: int = int(VOI_BID_GRID[-1]),
     bid_ceilings: Mapping[int, int] | None = None,
+    phase: str | None = None, available: int = 100_000,
 ) -> dict[int, VoiEvaluation]:
     """批量评估一轮候选线索的 VOI 与净值，返回按 slot 索引的结果。"""
     if not clues or dist.whole_value is not None or not dist.priced:
@@ -1628,6 +1703,6 @@ def rank_clues_by_voi(
     return {
         c.slot: evaluate_clue_voi(c.text, c.price, dist, board, known_facts, catalog, cost,
                                  replace(ctx, bid_ceiling=bid_ceilings[c.slot]) if bid_ceilings else ctx, round_no=round_no,
-                                 revealed_hv_fields=revealed_hv_fields)
+                                 revealed_hv_fields=revealed_hv_fields, phase=phase, available=available)
         for c in clues
     }

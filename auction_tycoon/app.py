@@ -20,6 +20,7 @@ from zzz_od.application.zzz_application import ZApplication
 
 from .board import BoardItem, close_enclosed_dashed_items, read_board, revealed_target_item
 from .clue_policy import assess_clue, qualifies_for_final_bid_buffer, select_clue_plan
+from .clue_decision import record_recommendation, select_guarded
 from .config import AuctionConfig
 from .session import AuctionSession, expired_bid_button, read_research_next, research_page
 from .const import APP_ID, APP_NAME
@@ -1786,6 +1787,16 @@ class AuctionApp(ZApplication):
             price_limits = plan.price_limits
             priorities = plan.priorities
             clue = plan.chosen
+        shadow = record_recommendation(
+            view.clues, self.board, self.known_facts, view.round_no or self.last_round_no,
+            view.phase, remaining, self.limits.clue_budget, plan, eligible,
+            self.clue_slot, self.clue_offer)
+        enabled = self.limits.learned_clues and self.clue_slot is None
+        clue = select_guarded(plan.chosen, eligible, shadow, enabled)
+        if shadow:
+            shadow.update(mode='guarded' if enabled else 'shadow',
+                          original_slot=plan.chosen.slot if plan.chosen else None,
+                          changed=clue != plan.chosen)
         if plan.used_voi:
             voi_desc = ' > '.join(
                 f'{entry["slot"] + 1}:{entry["kind"]}({entry["net_value"]:+,})'
@@ -1812,7 +1823,10 @@ class AuctionApp(ZApplication):
         for row in view.clues:
             priority, reason, _ = assessments[row.text]
             if row == clue:
-                decision = '优先选择' if self.clue_slot is None else '继续跟拍'
+                decision = ('模拟训练模型优选' if clue != plan.chosen else
+                            '优先选择' if self.clue_slot is None else '继续跟拍')
+            elif row == plan.chosen and clue != plan.chosen:
+                decision = '原策略首选，模型选择了报价不更高的其他线索'
             elif row not in eligible:
                 decision = '等待同一张线索刷新报价'
             else:
@@ -1850,6 +1864,8 @@ class AuctionApp(ZApplication):
             if plan.used_voi or plan.legacy_ranking
             else None
         )
+        if extra_rankings is not None and shadow:
+            extra_rankings['decision_model'] = shadow
         eligible_slots = tuple(candidate.slot for candidate in eligible)
         candidate_event = self.recorder.record_clue_round(
             replace(view, round_no=view.round_no or self.last_round_no), reasons,

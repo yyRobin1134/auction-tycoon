@@ -105,6 +105,7 @@ class Limits:
     show_hud: bool = True
     auto_snipe: bool = True
     supplemental_bid: bool = False
+    learned_clues: bool = False
 
     def cap(self, evidence: Evidence, spend: int | None, balance: int | None) -> int | None:
         usable = evidence.bid_value()

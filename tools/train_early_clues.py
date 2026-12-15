@@ -1,42 +1,17 @@
 """Early termination experiments. Never add simulated clues to logged observations."""
 import argparse
 from collections import Counter
-from functools import lru_cache
 import json
 from pathlib import Path
-import re
 import sys
 
 import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from auction_tycoon.facts import clue_scope, question_metric, scoped_reveal
+from auction_tycoon.clue_decision import parse
 from auction_tycoon.synthetic_shadow import CATEGORIES, GRADES
 from tools.train_masked_price import (FACT_KEYS, encode, truth_facts, descriptor, prior,
                                       vector, score, load, default_data_dir, frozen, evaluate)
-
-# The policy sees title, price, visible categories and previous answers only.
-@lru_cache(None)
-def parse(title):
-    text = title.lower()
-    scope = clue_scope(text)
-    if scope and (*scope, question_metric(text)) in FACT_KEYS:
-        return ('fact', FACT_KEYS.index((*scope, question_metric(text))), 0)
-    bits = 15 if '完整' in text else sum(v for k,v in [('品质',1),('品类',2),('轮廓',4)]
-                                    if k in text.split('藏品')[-1])
-    if not bits:
-        return None
-    if scoped_reveal(text) and scope and scope[0] in ('category','grade'):
-        return (*scope, bits | (1 if scope[0] == 'grade' else 2))
-    if '随机选择1种品类' in text:
-        return ('random_category', 1, bits)
-    for key, kind in [('最高价值','price'),('最高品质','grade_max'),('占格最多','size')]:
-        if key in text:
-            return (kind,1,bits)
-    count = re.search(r'随机显示([1-9])件藏品',text)
-    if count:
-        return ('random', int(count[1]), bits)
-
 
 def menus(data, last_round, cutoff):
     def clock(t):
