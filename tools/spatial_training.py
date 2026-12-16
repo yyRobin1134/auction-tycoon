@@ -4,7 +4,7 @@ from auction_tycoon.spatial_price import spatial, encode, complete_mask
 from tools.auction_boxes import validate_layout
 
 
-def simulate(records, repeats, seed, *, describe=spatial):
+def simulate(records, repeats, seed, *, describe=spatial, on_mask=None):
     rng = np.random.default_rng(seed)
     width = max(len(r['items']) for r in records)
     truth = np.zeros((len(records), width, 5), dtype=int)
@@ -44,6 +44,10 @@ def simulate(records, repeats, seed, *, describe=spatial):
                 mapped[dest, :3] = 1
         visible[:, :, :4] *= mapped
         batches.append(describe(visible, complete[plans]))
+        if on_mask is not None:
+            # Keep learning targets out of the observation features.
+            unseen = ~visible[:,:,:4].any(2) & valid[ids]
+            on_mask(plans, (truth[ids,:,3]*unseen).sum(1))
     return np.vstack(batches), np.tile([r['actual'] for r in records], repeats)
 
 

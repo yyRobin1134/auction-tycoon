@@ -173,7 +173,11 @@ class AuctionSession:
             if ok and 500 <= ok[1][0] <= 1420 and ok[1][1] <= 900:
                 return ok
             return None
-        if self.convert and self.last_action in ('转换', '确认转换', '下一步', 'settled', ''):
+        # Daily rollover can interrupt the lobby even after room selection.
+        daily_reward = (self.last_action in ('选择富豪场', '匹配', '开始', '准备', '重新匹配')
+                        and any(t.replace(',', '') == '300000' and 860 <= x <= 1060
+                                and 550 <= y <= 620 for t, (x, y) in rows))
+        if self.convert and (daily_reward or self.last_action in ('转换', '确认转换', '下一步', 'settled', '')):
             coins = [p for t, p in rows if t == '竞拍硬币']
             if len(coins) == 1:
                 x, y = coins[0]

@@ -62,6 +62,17 @@ class TestDecisionActionSpace(unittest.TestCase):
             self.assertGreater(funded.voi_evals[0].voi, candidate.price)
             self.assertEqual(funded.chosen, candidate)
 
+    def test_hot_reload_with_previous_limits(self):
+        from types import SimpleNamespace
+        with TemporaryDirectory() as tmp, patch.object(LocalAiBundle, 'load', return_value=LocalAiBundle()):
+            app, _ = _make_app(self.catalog, Path(tmp))
+            app.limits = SimpleNamespace(**{k:v for k,v in vars(app.limits).items()
+                                           if k not in ('learned_clues', 'supplemental_bid')})
+            app.last_phase, app.last_round_no, app.base_spend = 'buy', 1, 0
+            view = View('buy', Evidence(), round_no=1, seconds=12, spend=0, balance=8000000,
+                        clues=(Clue(0, self.title, 6000, (100, 100)),))
+            app.handle_clue(view, view, monotonic())
+
     def test_rejected_raise_preserves_the_accepted_auction_action(self):
         with TemporaryDirectory() as tmp, patch.object(LocalAiBundle, 'load', return_value=LocalAiBundle()):
             app, clicks = _make_app(self.catalog, Path(tmp))

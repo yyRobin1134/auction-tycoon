@@ -62,7 +62,8 @@ def start_round(truth, roles, seen, complete, category_order, counts, r, rng):
         reveal(ELLEN,picks,FULL)
 
 
-def simulate(truth, roles, rounds, rng, *, snipers=None, free_schedule=(2,1,0,0)):
+def simulate(truth, roles, rounds, rng, *, snipers=None, free_schedule=(2,1,0,0),
+             trigger_after_buy=False, before_bonus=None):
     n,m,_ = truth.shape
     if (roles.shape != (n,4) or np.any((roles<0)|(roles>=len(NAMES))) or
             rounds.shape != (n,) or np.any((rounds<1)|(rounds>4))):
@@ -108,12 +109,14 @@ def simulate(truth, roles, rounds, rng, *, snipers=None, free_schedule=(2,1,0,0)
                 available = [v[a,other] for v in history if v[a,other].any()]
                 if available:
                     seen[a,b] |= available[rng.integers(len(available))]
+        # A purchase-stage trigger preempts both later phases for all seats.
+        continuing = active & ~((snipers >= 0) & (rounds == r) & trigger_after_buy)
         public = rng.integers(len(DECK),size=(n,1))
-        seen |= clue(rng,public,m)*active[:,None,None]
-        bought[row,seat,np.broadcast_to(public,roles.shape)] |= active[:,None]
+        seen |= clue(rng,public,m)*continuing[:,None,None]
+        bought[row,seat,np.broadcast_to(public,roles.shape)] |= continuing[:,None]
         # At most one premium clue per bidder. Resolve collisions by offered price.
         targets = rng.integers(3,size=(n,4))
-        amounts = rng.choice([0,12000,24000,36000],size=(n,4))*active[:,None]
+        amounts = rng.choice([0,12000,24000,36000],size=(n,4))*continuing[:,None]
         wins = np.zeros((n,4),bool)
         for slot in range(3):
             bid = np.where(targets==slot,amounts,0)
@@ -126,6 +129,8 @@ def simulate(truth, roles, rounds, rng, *, snipers=None, free_schedule=(2,1,0,0)
         special = wins & (actor==SETH)
         seen |= np.where(subset(rng,np.ones_like(seen,bool),2) & special[...,None],FULL,0).astype(np.uint8)
         sniped = (snipers[:,None]==seat)&(rounds[:,None]==r)
+        if before_bonus is not None and sniped.any():
+            before_bonus(seen.copy(),complete.copy(),counts.copy(),costs.copy())
         costs += sniped*{1:0,2:150000,3:100000,4:50000}[r]
         for i in range(3):
             grant = sniped & ((i==0)|(roles==FIONI))

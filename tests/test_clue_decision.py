@@ -9,7 +9,7 @@ from auction_tycoon.clue_decision import (FACT_KEYS, inputs, parse, load_policy,
                                            record_recommendation, advantage)
 from auction_tycoon.strategy import Clue, Limits
 from auction_tycoon.clue_decision import select_guarded
-from tools.train_clue_decision import episode
+from tools.train_clue_decision import compensation, episode
 
 
 class DecisionModelTests(unittest.TestCase):
@@ -46,6 +46,25 @@ class DecisionModelTests(unittest.TestCase):
         with patch('auction_tycoon.clue_decision.load_policy',side_effect=OSError):
             self.assertIsNone(record_recommendation(self.cards,(),(),1,'buy',100000,
                                                     100000,self.plan,self.cards))
+
+    def test_compensation_is_truncated_and_never_negative(self):
+        np.testing.assert_array_equal(compensation(4253650, np.array([5512000, 4100000])),
+                                      [314587, 0])
+
+    def test_horizons_do_not_discount_actions_not_yet_offered(self):
+        title = self.avg.text
+        card = (title,6000,parse(title))
+        row = dict(rounds=4,budget=6000,items=[dict(row=0,col=0,grade='S',category='音像文件',
+                   width=1,height=1,price=250000)],actual=250000,
+                   menu={(2,'buy'):[card],(4,'clue'):[card]}, public={},
+                   resolved={(4,title,6000):False})
+        def terminal(r,visible,closed,facts,spend,evaluator,rivals):
+            return (facts.sum(1)*closed.sum(1))[:,None]
+        with patch('tools.train_clue_decision.finish',side_effect=terminal):
+            _,samples = episode(row,Counter(),None,8,1,'skip',True,
+                                horizons={(2,False):3,(4,True):1})
+        np.testing.assert_allclose(samples[0][1],2.25)
+        np.testing.assert_allclose(samples[1][1],3)
 
     def test_paired_branches_share_draws_and_no_charge_on_loss(self):
         title = self.avg.text

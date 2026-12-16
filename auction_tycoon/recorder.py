@@ -18,6 +18,8 @@ from .terminal_shadow import shadow_prediction
 from .synthetic_shadow import shadow as synthetic_shadow
 from .spatial_price import packed_trial, shadow as spatial_shadow
 from .early_shadow import record_trial
+from .hidden_tail import trial as hidden_tail_trial
+from .tier_completion import final_trial
 from .record_version import version_fields
 from .screen import ClueCard, View
 from .settlement import SettlementSummary
@@ -68,6 +70,7 @@ class MatchRecorder:
         self.valuation_history: list[dict] = []
         self.highest_bindings: list[dict] = []
         self.snipe_events: list[dict] = []
+        self.snipe_checks: list[dict] = []
         self.settlement: dict | None = None
         self._last_clue_signature: tuple | None = None
         self._last_final_signature: tuple | None = None
@@ -213,7 +216,7 @@ class MatchRecorder:
             self._decision_sequence += 1
         state = (round_no, view.phase, board, facts, view.evidence.display_range,
                  round_quote, view.spend, view.balance, view.remaining, shown, reuse_hud, origin,
-                 self._decision_sequence)
+                 self._decision_sequence, view.snipe_button is not None, view.snipe_cost)
         if state == self._round_input:
             return
         self._round_input = state
@@ -237,6 +240,7 @@ class MatchRecorder:
             'clue_action_states': actions, 'clue_settlements_before': len(self.clue_settlements),
             'snipe_events_before': len(self.snipe_events),
             'round_no': round_no, 'phase': view.phase, 'seconds': view.seconds,
+            'snipe_available': view.snipe_button is not None, 'snipe_cost': view.snipe_cost,
             'highest': view.highest, 'starting': view.starting, 'remaining': view.remaining,
             'own_offer': view.own_offer, 'leader_is_self': view.leader_is_self,
             'rival_highest_seen': rival_highest,
@@ -472,10 +476,13 @@ class MatchRecorder:
             price = packed_trial(entry, self.fact_display_precision)
             if price:
                 entry['terminal_shadow']['aa63'] = price
+                entry['terminal_shadow'].update(hidden_tail_trial(entry))
             # Keep the raw estimate for diagnostics, even on sold-overlay frames.
             source = last_active_trial(self.final_snapshots, entry)
             if source:
                 entry['terminal_shadow']['aa63_active'] = source['terminal_shadow']['aa63']
+                if 'aa68' in source['terminal_shadow']:
+                    entry['terminal_shadow']['aa68_active'] = source['terminal_shadow']['aa68']
                 entry['terminal_shadow']['aa63_source_sequence'] = source['sequence']
         self.final_snapshots.append(entry)
 
@@ -508,6 +515,18 @@ class MatchRecorder:
             self._own_final_clicks += 1
         if submitted or any(last.get(key) != value for key, value in entry.items()):
             self.final_decisions.append({**entry, 'at': datetime.now().strftime('%H:%M:%S.%f')[:-3]})
+
+    def check_snipe(self, view, reason, **signals):
+        """Record gate changes without counting a check as an attempted action."""
+        row = dict(round_no=view.round_no, phase=view.phase, reason=reason,
+                   button=view.snipe_button is not None, cost=view.snipe_cost,
+                   spend=view.spend, **signals)
+        if self.snipe_checks and self.snipe_checks[-1]['signals'] == row:
+            return
+        if len(self.snipe_checks) >= 96:
+            self.snipe_checks.pop(0)
+        self.snipe_checks.append(dict(seconds=view.seconds, signals=row,
+                                      round_snapshots_before=len(self.round_snapshots)))
 
     def record_snipe(self, action: str, round_no: int | None, cost: int | None, cap: int | None) -> None:
         self.snipe_events.append({
@@ -581,6 +600,7 @@ class MatchRecorder:
             'valuation_history': self.valuation_history,
             'highest_bindings': self.highest_bindings,
             'snipe_events': self.snipe_events,
+            'snipe_checks': self.snipe_checks,
             'fact_anomalies': self.fact_anomalies,
             'fact_raw_tokens': self.fact_raw_tokens,
             'fact_display_precision': self.fact_display_precision,
@@ -601,6 +621,8 @@ class MatchRecorder:
         matches_dir.mkdir(parents=True, exist_ok=True)
         out = matches_dir / f'{self.stamp}.json'
         payload = self._build_payload()
+        # Keep sampling off the bid and clue decision paths.
+        payload['tier_trial'] = final_trial(self.final_snapshots)
         out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
         summary_path = matches_dir / f'{self.stamp}_summary.md'
         summary_path.write_text(render_match_review(payload), encoding='utf-8')

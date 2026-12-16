@@ -9,7 +9,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from auction_tycoon.clue_decision import inputs, advantage, parse
-from auction_tycoon.strategy import ENTRY_FEE, scenario_bid_prices
+from auction_tycoon.strategy import ENTRY_FEE, scenario_bid_prices, scenario_rival_quotes
 from tools.train_early_clues import (FACT_KEYS, CATEGORIES, GRADES, encode, truth_facts,
     descriptor, prior, play, priority, assemble, model_fit, enrich, predict, chance, read)
 
@@ -63,6 +63,10 @@ def reveal_mask(truth, spec, rank, cat):
     return eligible & ((rank+~eligible).argsort(axis=1).argsort(axis=1)<arg)
 
 
+def compensation(actual, rival_spend):
+    return np.maximum(0, rival_spend-actual)//4
+
+
 def finish(r, visible, closed, facts, spend, evaluator, rivals):
     table, center, scale, model = evaluator
     answer = np.array(truth_facts(r['items']))
@@ -77,12 +81,14 @@ def finish(r, visible, closed, facts, spend, evaluator, rivals):
     pay = scenario_bid_prices(rivals)
     cap = estimate - ENTRY_FEE - spend - 500000
     won = cap[:,None] >= pay
-    profit = np.where(won,r['actual']-pay,0).mean(1)-ENTRY_FEE-spend
+    # A rival's clue fees are hidden. Use entry + quote as a lower bound.
+    rebate = compensation(r['actual'],scenario_rival_quotes(rivals)+ENTRY_FEE)
+    profit = np.where(won,r['actual']-pay,rebate).mean(1)-ENTRY_FEE-spend
     downside = np.where(won,np.maximum(0,pay-r['actual']),0).mean(1)
     return np.column_stack((error,profit/1000,downside/1000,spend/1000,won.mean(1)))
 
 
-def episode(r, rates, evaluator, n, seed, policy, branch=False, menu=None):
+def episode(r, rates, evaluator, n, seed, policy, branch=False, menu=None, horizons=None):
     """Branch once per decision. Later choices react to each branch's observed state."""
     rng = np.random.default_rng(seed)
     menu = r['menu'] if menu is None else menu
@@ -98,12 +104,24 @@ def episode(r, rates, evaluator, n, seed, policy, branch=False, menu=None):
     budget = np.full(m,r['budget'],int)
     links = []
     offset = n
+    checkpoints = []
+    rivals = np.r_[np.arange(3500000,8000001,500000),r['actual']*np.array([.65,.8,.95,1.1])]
+    def checkpoint(mass):
+        if not mass:
+            return
+        prefix = np.broadcast_to(truth,(offset,*truth.shape)).copy()
+        prefix[:,:,:4] *= (observed[:offset,:,None] & [1,2,4,8])>0
+        partial = finish(r,prefix,closed[:offset],facts[:offset],
+                         r['budget']-budget[:offset],evaluator,rivals)
+        checkpoints.append((mass, partial))
     for t in range(1,r['rounds']+1):
         if t <= 3:
             cat = order[ids,t-1]
             closed[np.arange(m),cat] = True
             observed[truth[None,:,1] == cat[:,None]+1] |= 7
         for phase in ('buy','clue'):
+            if horizons and branch and phase == 'clue':
+                checkpoint(horizons.get((t,False),0))
             if phase == 'clue':
                 for k in r['public'].get(t,{}):
                     facts[:,k] = True
@@ -164,25 +182,46 @@ def episode(r, rates, evaluator, n, seed, policy, branch=False, menu=None):
                     observed[act[:,None]&reveal] |= bits
                     if kind=='category' and bits&7 == 7:
                         closed[act,CATEGORIES.index(arg)] = True
+        if horizons and branch and 2 <= t < r['rounds']:
+            # Future branches have not acted yet. Evaluate the prefix once per
+            # possible stopping round using identical random draws for all actions.
+            checkpoint(horizons.get((t,True),0))
     assert budget.min() >= 0 and offset == m
     visible = np.broadcast_to(truth,(m,*truth.shape)).copy()
     visible[:,:,:4] *= (observed[:,:,None] & [1,2,4,8])>0
-    rivals = np.r_[np.arange(3500000,8000001,500000),r['actual']*np.array([.65,.8,.95,1.1])]
     outcomes = finish(r,visible,closed,facts,r['budget']-budget,evaluator,rivals)
-    samples = [(x,outcomes[idx+delta]-outcomes[idx],price) for x,idx,delta,price in links if len(idx)]
+    samples = []
+    for x,idx,delta,price in links:
+        if not len(idx):
+            continue
+        diff = outcomes[idx+delta]-outcomes[idx]
+        if checkpoints:
+            weight = horizons[r['rounds'],True]
+            total = weight * diff
+            for mass, partial in checkpoints:
+                if (idx+delta).max() < len(partial):
+                    total += mass * (partial[idx+delta]-partial[idx])
+                    weight += mass
+            diff = total / weight
+        samples.append((x,diff,price))
     return outcomes[:n],samples
 
-def collect(rows,rates,evaluator,n,seed,policy=None,augment=False):
+def collect(rows,rates,evaluator,n,seed,policy=None,augment=False,mix_horizons=False):
     rng = np.random.default_rng(seed)
     pools = {p:[v for r in rows for (_,phase),v in r['menu'].items() if phase==p and v]
              for p in ('buy','clue')}
     samples = []
+    horizons = Counter({(4,True):1})
+    horizons.update((r['rounds'],(r['rounds'],'clue') in r['menu']) for r in rows)
     for i,r in enumerate(rows):
         menu = None
+        mix = augment and mix_horizons
+        if mix:
+            r = dict(r, rounds=4)
         if augment:
             menu = {(t,p):pool[rng.integers(len(pool))] for t in range(1,r['rounds']+1)
                     for p,pool in pools.items()}
-        _,links = episode(r,rates,evaluator,n,seed+i,policy,True,menu)
+        _,links = episode(r,rates,evaluator,n,seed+i,policy,True,menu,horizons if mix else None)
         samples.extend(links)
     return (np.vstack([j[0] for j in samples]),np.vstack([j[1] for j in samples]),
             np.concatenate([np.full(len(x),p/1000) for x,_,p in samples]))
@@ -216,12 +255,20 @@ def main():
     parser.add_argument('--seed',type=int,default=64)
     parser.add_argument('--out',type=Path,default=Path('dist/q64'))
     parser.add_argument('--test',action='store_true')
+    parser.add_argument('--cutoff', help='First held-out match timestamp. Use a fresh cache directory.')
+    parser.add_argument('--dev-count',type=int,default=55)
+    parser.add_argument('--epochs',type=int,choices=(1,3,6,10),default=10)
+    parser.add_argument('--mix-horizons',action='store_true',
+                        help='Average simulated action values over possible stopping rounds.')
     args = parser.parse_args()
     out = args.out
     out.mkdir(parents=True,exist_ok=True)
     rows = records(out.parent/'q64rows.json')
-    old = [r for r in rows if r['stamp'] < '20261214_233125']
-    warm, train, dev, test = old[:85], old[85:180], old[180:], rows[len(old):]
+    old = [r for r in rows if r['stamp'] < (args.cutoff or '20261214_233125')]
+    split = len(old)-args.dev_count if args.cutoff else 180
+    if not 85 < split < len(old) or (args.test and len(old)==len(rows)):
+        parser.error('empty training, validation or requested test group')
+    warm, train, dev, test = old[:85], old[85:split], old[split:], rows[len(old):]
     rates = sum((r['rates'] for r in warm),Counter())
     evaluator = judge(warm,rates,args.seed)
     print('split',list(map(len,(warm,train,dev,test))),flush=True)
@@ -229,9 +276,9 @@ def main():
     candidates = []
     base = evaluate(dev,rates,evaluator,32,927,None)
     print('reference',report(base),flush=True)
-    for epoch in range(10):
+    for epoch in range(args.epochs):
         policy = max(candidates,key=lambda c:c[0])[1] if candidates else None
-        data.append(collect(train,rates,evaluator,args.reps,args.seed+epoch*1000,policy,epoch>0))
+        data.append(collect(train,rates,evaluator,args.reps,args.seed+epoch*1000,policy,epoch>0,args.mix_horizons))
         if epoch not in (0, 2, 5, 9):
             continue
         batch = [np.concatenate(part) for part in zip(*data)]

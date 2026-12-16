@@ -290,7 +290,9 @@ class AuctionApp(ZApplication):
         self.scanned_clues: set[tuple] = set()
         self.continued_phases: set[tuple[str, int]] = set()
         pack = Path(__file__).parent
-        revisions = {name: asset_revision(pack / name) for name in ('catalog.json', 'item_priors.json', 'revealed_atlas.npz')}
+        revisions = {name: asset_revision(pack / name) for name in (
+            'catalog.json', 'item_priors.json', 'revealed_atlas.npz', 'hidden_tail.npz',
+            'tier_completion.npz')}
         revisions.update(getattr(self.local_ai, 'asset_revisions', None) or {})
         if self.extra_atlas is not None:
             revisions['incremental_atlas_manifest'] = sha256(self.extra_atlas.manifest_sig.encode('utf-8')).hexdigest()
@@ -1791,7 +1793,8 @@ class AuctionApp(ZApplication):
             view.clues, self.board, self.known_facts, view.round_no or self.last_round_no,
             view.phase, remaining, self.limits.clue_budget, plan, eligible,
             self.clue_slot, self.clue_offer)
-        enabled = self.limits.learned_clues and self.clue_slot is None
+        # Hot reload may retain the previous plugin's Limits instance.
+        enabled = getattr(self.limits, 'learned_clues', False) is True and self.clue_slot is None
         clue = select_guarded(plan.chosen, eligible, shadow, enabled)
         if shadow:
             shadow.update(mode='guarded' if enabled else 'shadow',
@@ -1940,15 +1943,23 @@ class AuctionApp(ZApplication):
         return False
 
     def maybe_snipe(self, view: View, previous: View | None, captured_at: float) -> bool:
-        if (view.phase not in ('buy', 'public', 'clue') or view.round_no not in (2, 3)
-                or view.snipe_button is None or view.snipe_cost is None or view.spend is None or view.balance is None
-                or view.seconds is None or view.seconds <= 1 or previous is None or self.snipe_attempted
-                or self.clue_settlement is not None or (view.phase == 'clue' and self.clue_offer)
+        if view.phase not in ('buy', 'public', 'clue') or view.round_no not in (2, 3) or self.snipe_attempted:
+            return False
+        if view.snipe_button is None or view.snipe_cost is None:
+            self.recorder.check_snipe(view, 'missing_button_or_fee')
+            return False
+        if (view.spend is None or view.balance is None or view.seconds is None
+                or view.seconds <= 1 or previous is None):
+            self.recorder.check_snipe(view, 'missing_funds_or_time')
+            return False
+        if (self.clue_settlement is not None or (view.phase == 'clue' and self.clue_offer)
                 or self.highest_outline_offer is not None or self.board_value is None):
+            self.recorder.check_snipe(view, 'pending_clue_or_board')
             return False
         if (view.phase, view.round_no, view.snipe_button, view.snipe_cost) != (
             previous.phase, previous.round_no, previous.snipe_button, previous.snipe_cost,
         ):
+            self.recorder.check_snipe(view, 'unstable')
             return False
         private_wins = 0
         for row in self.recorder.clue_settlements:
@@ -1959,6 +1970,7 @@ class AuctionApp(ZApplication):
                     or (clue_reveal_count(name) >= 3 and ('轮廓' in name or '完整信息' in name))):
                 private_wins += 1
         if not private_wins:
+            self.recorder.check_snipe(view, 'no_private_advantage')
             return False
 
         value = self.board_value
@@ -1973,12 +1985,16 @@ class AuctionApp(ZApplication):
         exact_total = sum(item.exact_price or 0 for item in self.board)
         hard_value = max(bid_value or 0, view.evidence.whole_total or 0, exact_total)
         cap = min(ev_cap, hard_value - total_spend - SNIPE_MIN_PROFIT) if ev_cap is not None else None
-        if not should_trigger_snipe(
+        eligible = should_trigger_snipe(
             round_no=view.round_no, board_cells=value.cells, has_large_spread=has_large_spread,
             private_clue_wins=private_wins, bid_value=bid_value, ev_cap=cap,
             balance=view.balance, snipe_cost=cost, spend=spend,
             whole_total=view.evidence.whole_total, exact_total=exact_total,
-        ):
+        )
+        self.recorder.check_snipe(view, 'eligible' if eligible else 'risk_limit',
+                                  cells=value.cells, spread=has_large_spread, private_wins=private_wins,
+                                  bid_value=bid_value, cap=cap, exact_total=exact_total, committed=spend)
+        if not eligible:
             return False
 
         if not (self.limits.auto_actions and self.limits.auto_snipe):
@@ -2254,7 +2270,7 @@ class AuctionApp(ZApplication):
         # extra bids. A qualified quote is not proof the button was clickable.
         frame['supplemental_candidate'] = target
         frame['supplemental_ready'] = bool(view.confirm and view.draft == target and view.add)
-        return target if self.limits.auto_actions and self.limits.supplemental_bid else None
+        return target if self.limits.auto_actions and getattr(self.limits, 'supplemental_bid', False) is True else None
 
     def handle_final(self, view: View, previous: View | None, captured_at: float) -> None:
         last_capture = getattr(self, '_last_final_capture', None)

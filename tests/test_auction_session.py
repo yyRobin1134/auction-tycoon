@@ -246,6 +246,19 @@ class TestResearchPage(unittest.TestCase):
             self.assertEqual(s.completed, 7)
 
 class TestCoinReward(unittest.TestCase):
+    def test_daily_reward_during_lobby(self):
+        words = [Text('获得', 960, 422), Text('300000', 960, 598),
+                 Text('竞拍硬币', 960, 626), Text('确认', 977, 730)]
+        for origin in ('选择富豪场', '匹配', '准备'):
+            s = AuctionSession(0, True, 140, last_action=origin)
+            for frame in (words[:1] + words[2:], words + [Text('购买', 800, 400)]):
+                for _ in range(2):
+                    self.assertIsNone(s.observe(frame, 'unknown'))
+            self.assertIsNone(s.observe(words, 'unknown'))
+            self.assertEqual(s.observe(words, 'unknown'), ('确认硬币到账', (977, 730)))
+            s.clicked('确认硬币到账', 1)
+            self.assertEqual(s.completed, 140)
+
     def test_reward_then_lobby(self):
         words = [Text('获得', 674, 307), Text('2689150', 674, 575),
                  Text('竞拍硬币', 675, 618), Text('确认', 699, 774)]
