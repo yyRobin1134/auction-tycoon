@@ -1,6 +1,6 @@
 # 拍卖大亨
-![GitHub all releases](https://shields.io)
-![GitHub License](https://shields.io)
+<img alt="Downloads" src="https://shields.io">
+<img alt="License" src="https://shields.io">
 
 绝区零一条龙的富豪场拍卖插件。结合盘面、图鉴和已确认线索估价，在预算内选择线索。默认只分析，可在应用设置中启用自动购买和限价跟拍。
 
