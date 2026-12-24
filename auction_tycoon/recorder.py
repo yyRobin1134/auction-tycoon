@@ -20,6 +20,7 @@ from .spatial_price import packed_trial, shadow as spatial_shadow
 from .early_shadow import record_trial
 from .hidden_tail import trial as hidden_tail_trial
 from .tier_completion import final_trial
+from .board_balance import offered_z
 from .record_version import version_fields
 from .screen import ClueCard, View
 from .settlement import SettlementSummary
@@ -463,6 +464,7 @@ class MatchRecorder:
             'board': [asdict(item) for item in board],
             'facts': [asdict(fact) for fact in known_facts],
         }
+        entry['z_card_offered'] = offered_z(self.clue_events, effective_round or 0)
         entry['terminal_shadow'] = shadow_prediction(entry) if view.evidence.whole_total is None else None
         if entry['terminal_shadow'] and getattr(hud, 'evidence_level', ''):
             entry['terminal_shadow']['aa57'] = hud.candidate_prediction or shown['prediction']
@@ -622,7 +624,7 @@ class MatchRecorder:
         out = matches_dir / f'{self.stamp}.json'
         payload = self._build_payload()
         # Keep sampling off the bid and clue decision paths.
-        payload['tier_trial'] = final_trial(self.final_snapshots)
+        payload['tier_trial'] = final_trial(self.final_snapshots, self.fact_display_precision)
         out.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
         summary_path = matches_dir / f'{self.stamp}_summary.md'
         summary_path.write_text(render_match_review(payload), encoding='utf-8')

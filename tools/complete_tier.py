@@ -15,6 +15,7 @@ from auction_tycoon.tier_completion import Completion
 
 class Pools(Completion):
     def __init__(self, rows, generated=()):
+        self.pooled = False
         self.through = max(t['stamp'] for t in rows)
         self.weights = fit(rows).tolist()
         self.gaps = {True: [], False: []}
@@ -54,7 +55,7 @@ class Pools(Completion):
     def save(self, path):
         np.savez_compressed(path, weights=self.weights, tiers=self.tiers, mass=self.mass,
                             market=self.market, early=self.gaps[True], normal=self.gaps[False],
-                            items=self.items, shapes=self.shapes, through=self.through)
+                            items=self.items, shapes=self.shapes, through=self.through, pooled=self.pooled)
 
 
 if __name__ == '__main__':

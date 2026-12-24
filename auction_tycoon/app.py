@@ -32,6 +32,7 @@ from .residual_price import adjust, bid_signal
 from .hud import HudSnapshot, NullHud, create_hud, format_hud_amount
 from .item_priors import load_item_priors
 from .local_ai import LocalAiBundle, calibrated_display_prediction
+from .live_price import LiveEstimator, guarded_cap
 from .record_version import asset_revision
 from .recorder import MatchRecorder
 from .revealed_matcher import load_incremental_atlas, recognize_revealed
@@ -202,6 +203,7 @@ class AuctionApp(ZApplication):
         self._init_match()
 
     def _init_match(self) -> None:
+        self._reset_live_price()
         self._expired_prompt = None
         self.previous: View | None = None
         self.last_phase = 'unknown'
@@ -292,7 +294,7 @@ class AuctionApp(ZApplication):
         pack = Path(__file__).parent
         revisions = {name: asset_revision(pack / name) for name in (
             'catalog.json', 'item_priors.json', 'revealed_atlas.npz', 'hidden_tail.npz',
-            'tier_completion.npz')}
+            'tier_completion.npz', 'pooled_tier.npz', 'placement.npz', 'sequence_price.npz', 'board_balance.npz')}
         revisions.update(getattr(self.local_ai, 'asset_revisions', None) or {})
         if self.extra_atlas is not None:
             revisions['incremental_atlas_manifest'] = sha256(self.extra_atlas.manifest_sig.encode('utf-8')).hexdigest()
@@ -318,6 +320,7 @@ class AuctionApp(ZApplication):
         log.info('%s：%s', APP_NAME, '自动购买和出价' if self.limits.auto_actions else '只分析')
 
     def handle_pause(self) -> None:
+        self._reset_live_price()
         self.snipe_pending = None
         with self._hud_lock:
             self._hud_paused = True
@@ -330,6 +333,7 @@ class AuctionApp(ZApplication):
             self._hud_paused = False
 
     def after_operation_done(self, result) -> None:
+        self._reset_live_price()
         self._close_hud()
         super().after_operation_done(result)
 
@@ -339,6 +343,13 @@ class AuctionApp(ZApplication):
         with self._hud_lock:
             self._hud_paused = True
             self.hud.close()
+
+    def _reset_live_price(self) -> None:
+        prior = getattr(self, '_live_estimator', None)
+        if prior is not None:
+            prior.close()
+        self._live_estimator = LiveEstimator()
+        self._live_view = self._live_price = None
 
     def _hide_hud(self) -> None:
         if (hud := getattr(self, 'hud', None)) is not None:
@@ -364,7 +375,13 @@ class AuctionApp(ZApplication):
                 if final:
                     label = f'终拍 {view.seconds}s' if view.seconds is not None else '终拍'
                     frames = getattr(getattr(self, 'recorder', None), 'final_snapshots', ())
-                    if frames and view.evidence.whole_total is None:
+                    if getattr(self, '_live_view', None) is view and self._live_price:
+                        valuation = replace(valuation, prediction=self._live_price, candidate_prediction=None,
+                                            r2_used=False, low=min(valuation.low, self._live_price)
+                                            if valuation.low is not None else None,
+                                            upper=max(valuation.upper or 0, self._live_price))
+                        label = '实时' + label
+                    elif frames and view.evidence.whole_total is None:
                         latest = frames[-1]
                         trial = latest.get('terminal_shadow') or {}
                         if (trial.get('aa60') and latest.get('highest') == view.highest
@@ -2099,6 +2116,8 @@ class AuctionApp(ZApplication):
 
     def _final_quote_tag(self, view: View) -> str:
         prediction = self.hud_valuation.prediction
+        if getattr(self, '_live_view', None) is view and self._live_price:
+            prediction = self._live_price
         if prediction is None and (estimate := view.evidence.estimate()) is not None:
             prediction = estimate[1]
         signal = ' 含对手信号' if self.hud_rival_signal else ''
@@ -2264,13 +2283,42 @@ class AuctionApp(ZApplication):
             return None
         target = supplemental_quote(frame, self.limits.profit)
         estimate = view.evidence.estimate()
-        if not target or not estimate or estimate[1] < target + spend + self.limits.profit:
+        if (not target or not estimate or estimate[1] < target + spend + self.limits.profit
+                or (getattr(self, '_live_view', None) is view
+                    and guarded_cap(target, self._live_price, spend, self.limits.profit) < target)):
             return None
         # Preserve the opportunity independently of whether the user allows
         # extra bids. A qualified quote is not proof the button was clickable.
         frame['supplemental_candidate'] = target
         frame['supplemental_ready'] = bool(view.confirm and view.draft == target and view.add)
         return target if self.limits.auto_actions and getattr(self.limits, 'supplemental_bid', False) is True else None
+
+    def _apply_live_price(self, view, cap, spend):
+        self._live_view, self._live_price = view, None
+        estimator = getattr(self, '_live_estimator', None)
+        if (estimator is None or not self.recorder.final_snapshots or view.evidence.whole_total is not None
+                or (view.seconds or 0) <= 0):
+            return cap
+        frame = self.recorder.final_snapshots[-1]
+        if (frame.get('seconds'), frame.get('highest')) != (view.seconds, view.highest):
+            return cap
+        result = estimator.poll(frame, self.recorder.fact_display_precision)
+        if not result:
+            return cap
+        value = result['aa74']
+        evidence = view.evidence
+        if value < max(evidence.largest_item, sum(evidence.grade_totals.values()),
+                       sum(evidence.category_totals.values())):
+            return cap
+        repeat = self._repeat_guard()
+        if repeat:
+            value = min(value, max(repeat[0], (evidence.estimate() or (0, 0))[0]))
+        self._live_price = value
+        guarded = guarded_cap(cap, value, spend)
+        # Keep the original HUD and shadow features intact for paired replay.
+        frame['live_price'] = dict(result, shown=value, original_cap=cap, cap=guarded)
+        frame['cap'] = guarded
+        return guarded
 
     def handle_final(self, view: View, previous: View | None, captured_at: float) -> None:
         last_capture = getattr(self, '_last_final_capture', None)
@@ -2285,11 +2333,25 @@ class AuctionApp(ZApplication):
         spend = self._final_spend(view)
         estimate = view.evidence.estimate()
         cap = self._effective_final_cap(view, spend)
+        basis = view.evidence.bid_value()
+        board_source = getattr(self, '_terminal_board_source', None)
+        self.recorder.record_final_state(view, cap, basis, spend, self.board_value, self.board, self.known_facts,
+                                         scenario_dist=getattr(self, 'scenario_dist', None),
+                                         round_no=self.final_round_no or self.last_round_no,
+                                         hud=self.hud_valuation, rival_signal_used=self.hud_rival_signal,
+                                         screen_sequence=getattr(self, '_board_frame_sequence', None),
+                                         board_source_sequence=board_source,
+                                         observed_outlines=(tuple(item.visible_cells for item in self.visible_board
+                                                                  if item.outline_confirmed)
+                                                            if board_source is not None else None))
+        previous_price = (getattr(self, '_live_price', None)
+                          if getattr(self, '_live_view', None) is previous else None)
+        original_cap = cap
+        cap = self._apply_live_price(view, cap, spend)
         self.final_hud_cap = cap
         if self.final_hud_reason == '实验补价':
             self.final_hud_reason = '观望补偿' if cap == 0 else ''
-        basis = view.evidence.bid_value()
-        breakdown = (cap, basis, spend)
+        breakdown = (cap, basis, spend, self._live_price)
         if breakdown != self.last_bid_breakdown:
             self.last_bid_breakdown = breakdown
             self.final_hud_reason = ''
@@ -2303,18 +2365,8 @@ class AuctionApp(ZApplication):
             if cap is not None:
                 _log_valuation_detail('自动限价 %s，计价 %s，实际费用 %s，预留利润 %s，风控预测 %s',
                                       cap, basis, spend, self.limits.profit, estimate[1] if estimate else None)
-        board_source = getattr(self, '_terminal_board_source', None)
-        self.recorder.record_final_state(view, cap, basis, spend, self.board_value, self.board, self.known_facts,
-                                         scenario_dist=getattr(self, 'scenario_dist', None),
-                                         round_no=self.final_round_no or self.last_round_no,
-                                         hud=self.hud_valuation, rival_signal_used=self.hud_rival_signal,
-                                         screen_sequence=getattr(self, '_board_frame_sequence', None),
-                                         board_source_sequence=board_source,
-                                         observed_outlines=(tuple(item.visible_cells for item in self.visible_board
-                                                                  if item.outline_confirmed)
-                                                            if board_source is not None else None))
         prior_extra = getattr(self, '_extra_previous', None)
-        extra = self._extra_quote(view, cap, spend)
+        extra = self._extra_quote(view, cap, spend) if original_cap == cap else None
         self._extra_previous = (view, extra) if extra else None
         if extra:
             snap = self.recorder.final_snapshots[-1]
@@ -2425,8 +2477,10 @@ class AuctionApp(ZApplication):
             return
         previous_spend = self._final_spend(previous)
         previous_cap = self._effective_final_cap(previous, previous_spend)
+        previous_cap = guarded_cap(previous_cap, previous_price, previous_spend)
         if extra:
-            if not prior_extra or prior_extra[0] is not previous or prior_extra[1] != extra or previous_cap != 0:
+            if (not prior_extra or prior_extra[0] is not previous or prior_extra[1] != extra or previous_cap != 0
+                    or guarded_cap(extra, previous_price, previous_spend, self.limits.profit) < extra):
                 self.report_final_wait('等待连续两帧确认补价条件', view, target)
                 return
             previous_cap = extra

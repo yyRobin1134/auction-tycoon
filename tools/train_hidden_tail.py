@@ -1,5 +1,6 @@
 """Chronological replay and masked training for the recording-only tail model."""
 import argparse
+from datetime import datetime
 import json
 import sys
 from pathlib import Path
@@ -7,6 +8,7 @@ import numpy as np
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from auction_tycoon.hidden_tail import combine, context, observed, infer
+from auction_tycoon.board_balance import offered_z
 from auction_tycoon.spatial_price import packed_trial
 from tools.train_masked_price import prior
 from tools.train_self_play import load, default_data_dir, score
@@ -84,11 +86,31 @@ def train(rows):
 
 
 
+def live_card(events, frame):
+    """Recover menu evidence from older logs without looking beyond the timed frame."""
+    def seconds(stamp):
+        return datetime.strptime(stamp, '%H:%M:%S.%f')
+    try:
+        now = seconds(frame['at'])
+    except (KeyError, TypeError, ValueError):
+        return False
+    for event in events:
+        try:
+            age = (now - seconds(event['at'])).total_seconds() % 86400
+        except (KeyError, TypeError, ValueError):
+            continue
+        if age <= 900 and offered_z([event], frame.get('round_no') or 0):
+            return True
+    return False
+
+
 def read(root):
     for row in load(root):
         data=json.loads((root/'matches'/(row['stamp']+'.json')).read_bytes())
         live=next((s for s in reversed(data['final_snapshots']) if (s.get('seconds') or 0)>0),None)
         if live is not None:
+            if 'z_card_offered' not in live:
+                live = dict(live, z_card_offered=live_card(data.get('clue_events') or (), live))
             yield dict(row,f=live,meta=data.get('fact_display_precision') or {})
 
 
